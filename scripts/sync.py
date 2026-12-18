@@ -270,217 +270,34 @@ def platform_of(src):
 
 
 def load_archive_from_d1(src_id):
-    """从 D1 读取该源已同步的视频 ID，生成 yt-dlp archive 文件"""
+    """从 D1 读取该源已同步的视频，生成 yt-dlp archive 文件（行格式: extractor id）。"""
     rows = d1_exec('SELECT item_key,title FROM synced_items WHERE source_id=?', (src_id,)).get('result', [{}])[0].get('results', [])
     p = WORKDIR / f'archive_{src_id}.txt'
     lines = []
     for r in rows:
-        key = r.get('item_key') or ''
-        title = (r.get('title') or '').replace('\t', ' ')
+        key = (r.get('item_key') or '').strip()
         if key:
-            lines.append(f'{key}\t{title}')
+            lines.append(key.split('\t')[0].strip())  # 兼容旧格式 key\ttitle
     p.write_text('\n'.join(lines) + ('\n' if lines else ''), encoding='utf-8')
     return p
 
 
-def save_archive_to_d1(src_id, archive_path):
-    """下载后把 archive 里的 ID 写回 D1（增量去重持久化）"""
+def save_archive_to_d1(src_id, archive_path, titles=None):
+    """把 yt-dlp archive 文件里的增删记录写回 D1（item_key = 'extractor id' 行）。"""
     if not Path(archive_path).exists():
         return 0
+    titles = titles or {}
     n = 0
     for line in Path(archive_path).read_text(encoding='utf-8').splitlines():
-        if '\t' not in line:
+        key = line.strip()
+        if not key:
             continue
-        key, title = line.split('\t', 1)
-        if not key.strip():
-            continue
+        vid = key.split()[-1]
+        title = titles.get(vid, '')
         d1_exec('INSERT OR IGNORE INTO synced_items(source_id,item_key,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?)',
-                (src_id, key.strip(), title.strip(), 'synced', time.strftime('%Y-%m-%d %H:%M:%S'), time.strftime('%Y-%m-%d %H:%M:%S')))
+                (src_id, key, title, 'synced', time.strftime('%Y-%m-%d %H:%M:%S'), time.strftime('%Y-%m-%d %H:%M:%S')))
         n += 1
     return n
-
-
-def fix_single_page_names(out):
-    """单P视频的 yt-dlp 命名会得到 PNA.<title>（playlist_index=NA），
-    对齐 bili-sync-up：单P应该用 page_name 模板重命名。"""
-    import re
-    tpl = (SETTINGS.get('page_name') or '{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}').strip()
-    for jf in list(out.rglob('*.info.json')):
-        try:
-            info = json.loads(jf.read_text(encoding='utf-8'))
-        except Exception:
-            continue
-        if info.get('playlist_index') not in (None, '', 'NA'):
-            continue
-        def repl(m):
-            base = m.group(1).strip().split('|')[0].strip()
-            val = {
-                'upper_name': info.get('uploader') or info.get('channel') or '',
-                'title': info.get('title') or '',
-                'show_title': info.get('title') or '',
-                'pubtime': info.get('upload_date') or '',
-                'bvid': info.get('id') or '',
-            }.get(base, '')
-            return str(val)
-        new_base = re.sub(r'\{\{([^}]+)\}\}', repl, tpl).replace('/', '_').replace('\\', '_').strip()
-        old_base = jf.name[:-len('.info.json')]
-        if not new_base or new_base == old_base:
-            continue
-        d = jf.parent
-        for f in list(d.iterdir()):
-            if f.name == old_base or f.name.startswith(old_base + '.'):
-                suffix = f.name[len(old_base):]
-                try:
-                    f.rename(f.with_name(new_base + suffix))
-                except Exception:
-                    pass
-
-
-def generate_nfo_and_covers(local_dir, src=None):
-    """下载后处理：把 yt-dlp 产物对齐 bili-sync-up 的附属文件结构。
-    - info.json -> NFO（普通视频 movie.nfo；合集/番剧 tvshow.nfo+season.nfo+episode.nfo）
-    - 封面图 -> poster.jpg（每个视频目录）
-    - 目录级 folder.jpg（取第一个封面）
-    """
-    import nfo as _nfo
-    src = src or {}
-    cfg = SETTINGS
-    infos = []
-    for jf in list(local_dir.rglob('*.info.json')):
-        try:
-            info = json.loads(jf.read_text(encoding='utf-8'))
-        except Exception:
-            continue
-        infos.append((jf, info))
-    series = src.get('type') in ('collection', 'bangumi', 'favorite') or src.get('season_structure')
-    if series and infos:
-        # 合集/番剧：写剧集级 NFO + 每集 episode.nfo
-        try:
-            _nfo.write_series_nfos(local_dir, src, infos, cfg)
-        except Exception as e:
-            warn_msg = f'分季NFO生成失败: {e}'
-            log(warn_msg)
-            # 回退到普通 movie.nfo
-            for jf, info in infos:
-                Path(str(jf).replace('.info.json', '.nfo')).write_text(_nfo.movie_nfo(info, cfg), encoding='utf-8')
-    else:
-        # 普通视频：movie.nfo
-        for jf, info in infos:
-            Path(str(jf).replace('.info.json', '.nfo')).write_text(_nfo.movie_nfo(info, cfg), encoding='utf-8')
-    # 封面 -> poster.jpg（yt-dlp 封面与 info.json 同名，或任意 jpg/png/webp）
-    covers = [f for f in local_dir.rglob('*')
-              if f.suffix.lower() in ('.jpg', '.png', '.webp')
-              and f.name.lower() not in ('poster.jpg', 'folder.jpg', 'fanart.jpg')]
-    for c in covers:
-        poster = c.with_name('poster.jpg')
-        if c != poster and not poster.exists():
-            try:
-                poster.write_bytes(c.read_bytes())
-            except Exception:
-                pass
-    # 目录级 folder.jpg（每个含视频的目录取第一个 poster）
-    for vdir in {f.parent for f in local_dir.rglob('*') if f.suffix.lower() in ('.mp4','.mkv','.flv','.webm')}:
-        posters = list(vdir.glob('poster.jpg'))
-        folder = vdir / 'folder.jpg'
-        if posters and not folder.exists():
-            try:
-                folder.write_bytes(posters[0].read_bytes())
-            except Exception:
-                pass
-
-
-def scan_source_deleted(src, cloud, remote_root, platform, stats):
-    """扫描源侧已删除视频：yt-dlp 列出源当前视频ID，与 synced_items 对比，
-    删除源里已不存在但云盘还留着的视频（对齐 bili-sync-up 的 scan_deleted_videos）。"""
-    # 只支持可全量枚举的源；增量/缓存类源跳过（与 bili-sync-up 一致）
-    if src.get('type') in ('watch_later', 'collection', 'favorite', 'submission', 'youtube', 'bangumi'):
-        pass  # 这些可枚举
-    else:
-        return
-    url = src.get('source_id') or ''
-    if not url:
-        return
-    # 构造 yt-dlp 命令（带凭证）
-    cmd = ['yt-dlp', '--flat-playlist', '--dump-single-json', '--no-warnings']
-    cred = src_credential(src, platform)
-    cf = None
-    if cred:
-        cf = write_cookie_file(cred, platform)
-        if cf:
-            cmd += ['--cookies', str(cf)]
-    elif platform == 'B站':
-        _ck = bili_cookie_str()
-        cf = write_cookie_file(_ck, 'bili') if _ck else None
-        if cf:
-            cmd += ['--cookies', str(cf)]
-    proxy = SETTINGS.get('network_proxy')
-    if proxy:
-        cmd += ['--proxy', str(proxy)]
-    cmd.append(url)
-    try:
-        r = subprocess.run(cmd, check=True, timeout=600, capture_output=True, text=True)
-        info = json.loads(r.stdout)
-        current_ids = set()
-        for e in (info.get('entries') or []):
-            if e and e.get('id'):
-                current_ids.add(str(e['id']))
-        if not current_ids:
-            log(f'源 {src["name"]} 枚举为空，跳过删除扫描')
-            return
-    except Exception as e:
-        log(f'源 {src["name"]} 枚举失败，跳过删除扫描: {e}')
-        return
-    # 查该源已同步的视频
-    rows = d1_exec('SELECT id,item_key,title FROM synced_items WHERE source_id=?', (src['id'],)).get('result', [{}])[0].get('results', [])
-    to_delete = [(r['id'], r.get('item_key'), r.get('title')) for r in rows if r.get('item_key') and r['item_key'] not in current_ids]
-    if not to_delete:
-        return
-    # 云盘目录：优先 cloud_dir
-    custom = (src.get('cloud_dir') or '').strip()
-    sub_dir = custom if custom else f'{platform}/{src["name"]}'
-    rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
-    # 逐视频删：按 title 找云盘文件（本地路径已不在，走反向同步逻辑删云盘文件）
-    deleted = 0
-    for row_id, key, title in to_delete:
-        # 从 cloud_files 按 title 匹配该目录下的文件
-        maps = d1_exec('SELECT id,remote_file_id,file_name FROM cloud_files WHERE remote_path=?', (rel_dir,)).get('result', [{}])[0].get('results', [])
-        # 该视频的文件名通常含 title，找到后删
-        fids = [m['remote_file_id'] for m in maps if title and title in (m.get('file_name') or '')]
-        mapids = [m['id'] for m in maps if title and title in (m.get('file_name') or '')]
-        if fids:
-            try:
-                cloud.remove(fids)
-                time.sleep(2)
-                for mid in mapids:
-                    d1_exec('DELETE FROM cloud_files WHERE id=?', (mid,))
-                deleted += len(fids)
-            except Exception as e:
-                log(f'删除源侧已下架视频失败 {title}: {e}')
-        d1_exec('DELETE FROM synced_items WHERE id=?', (row_id,))
-    if deleted:
-        cloud.cleanup_empty_dirs(rel_dir)
-        log(f'源 {src["name"]} 扫描已删除：删除 {deleted} 个云盘文件')
-        stats['deleted'] += deleted
-
-
-def write_cookie_file(content, name):
-    """把 Cookie 内容写成 Netscape 格式临时文件（yt-dlp --cookies 用）。"""
-    if not content:
-        return None
-    p = WORKDIR / f'cookies_{name}.txt'
-    text = content.strip()
-    if not text.startswith('# Netscape HTTP Cookie File'):
-        # 是原始 Cookie 字符串（k=v; k2=v2），合成简化 Netscape 文件
-        lines = ['# Netscape HTTP Cookie File', '# This is a generated file!']
-        domain = {'bili': '.bilibili.com', 'youtube': '.youtube.com', 'douyin': '.douyin.com', 'tiktok': '.tiktok.com'}.get(name, '.bilibili.com')
-        for pair in text.split(';'):
-            pair = pair.strip()
-            if '=' in pair:
-                k, v = pair.split('=', 1)
-                lines.append(f'{domain}\tTRUE\t/\tFALSE\t0\t{k.strip()}\t{v.strip()}')
-        text = '\n'.join(lines) + '\n'
-    p.write_text(text, encoding='utf-8')
-    return p
 
 
 def bili_cookie_str():
@@ -728,6 +545,15 @@ def main():
             if not downloaded:
                 log(f'源 {src["name"]} 无新视频（或已全部同步）')
                 continue
+            # 记录本轮下载视频的 id->标题（供 archive 写回 D1 用，上传后本地文件会删除）
+            archive_titles = {}
+            for _jf in out.rglob('*.info.json'):
+                try:
+                    _info = json.loads(_jf.read_text(encoding='utf-8'))
+                    if _info.get('id'):
+                        archive_titles[str(_info['id'])] = _info.get('title') or ''
+                except Exception:
+                    pass
             # 单P命名对齐 page_name 模板（yt-dlp 单P会得到 PNA.xxx）
             fix_single_page_names(out)
             # 生成 NFO + 规范封面命名（对齐 bili-sync-up 的附属文件）
@@ -781,7 +607,7 @@ def main():
             # 清理云盘上该源目录下的空目录（继承 bili-sync-up 逻辑）
             cloud.cleanup_empty_dirs(rel_dir)
             # 把本轮下载的 ID 持久化到 D1（增量去重跨 runner 有效）
-            save_archive_to_d1(src['id'], WORKDIR / f'archive_{src["id"]}.txt')
+            save_archive_to_d1(src['id'], WORKDIR / f'archive_{src["id"]}.txt', archive_titles)
             stats['videos'].append(f'{platform}/{src["name"]}')
         except Exception as e:
             log(f'源 {src["name"]} 处理失败: {e}')

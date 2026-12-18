@@ -5,6 +5,7 @@
  */
 import { qrStart, qrPoll } from "./qr139";
 import { biliQrGenerate, biliQrPoll } from "./qr_bili";
+import { resolveSourceName } from "./bili_meta";
 import { makeToken, verifyToken, bearer } from "./auth";
 
 export interface Env {
@@ -73,6 +74,18 @@ export default {
 
 async function handleApi(request: Request, env: Env, path: string, method: string, url: URL): Promise<Response> {
   const db = env.DB;
+
+  // 解析视频源名称（输入ID/链接自动获取名称）
+  if (path === "/api/sources/resolve" && method === "GET") {
+    const type = url.searchParams.get("type") || "";
+    const rawId = url.searchParams.get("id") || "";
+    try {
+      const name = await resolveSourceName(type, rawId);
+      return json({ success: true, name });
+    } catch (e) {
+      return json({ success: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
 
   // 视频源列表
   if (path === "/api/sources" && method === "GET") {
@@ -394,11 +407,11 @@ async function api(p,o){o=o||{};o.headers=o.headers||{};if(typeof Headers==='fun
 function renderNav(){document.getElementById('nav').innerHTML=PAGES.map(p=>'<div class="nav-item '+(p.id===current?'active':'')+'" onclick="go(\\''+p.id+'\\')"><span class="ico">'+p.ico+'</span>'+p.name+'</div>').join('');
 document.getElementById('tabbar').innerHTML=PAGES.map(p=>'<div class="tab '+(p.id===current?'active':'')+'" onclick="go(\\''+p.id+'\\')"><span class="ico">'+p.ico+'</span>'+p.name+'</div>').join('')}
 function go(id){current=id;renderNav();renderPage()}
-function renderPage(){if(!loggedIn){showLogin();return}const p=PAGES.find(x=>x.id===current);document.getElementById('pages').innerHTML='<div class="page-head"><h1>'+p.title+'</h1><p>'+p.desc+'</p></div>'+p.render()}
+function renderPage(){if(!loggedIn){showLogin();return}const p=PAGES.find(x=>x.id===current);document.getElementById('pages').innerHTML='<div class="page-head"><h1>'+p.title+'</h1><p>'+p.desc+'</p></div>'+p.render();if(current==='sources')setTimeout(updateSrcHint,0)}
 function renderSync(){const last=JOBS[0];return '<div class="card"><h2>🚀 立即同步</h2><p class="muted">排队后由 GitHub Actions 定时执行（每6小时）。4平台分开同步到云盘。</p><button onclick="triggerSync()">立即同步</button> <span id="syncMsg" class="muted"></span></div>'+
 '<div class="card"><h2>📊 概览</h2><div class="stat"><div class="box"><b>'+SOURCES.length+'</b><span>视频源</span></div><div class="box"><b>'+FILES.length+'</b><span>云盘文件</span></div><div class="box"><b>'+(last?esc(last.status):'-')+'</b><span>最近状态</span></div></div></div>'+
 '<div class="card"><h2>📋 最近任务</h2>'+(JOBS.length?'<table><tr><th>时间</th><th>状态</th><th>触发</th></tr>'+JOBS.slice(0,8).map(j=>'<tr><td>'+esc(j.started_at)+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
-function renderSources(){return '<div class="card"><h2>➕ 添加视频源</h2><div class="hint">云盘目录留空 → 自动按平台分（B站/YouTube/抖音/TikTok）。</div><div class="row"><select id="sType"><option value="submission">B站-UP主投稿</option><option value="favorite">B站-收藏夹</option><option value="watch_later">B站-稍后再看</option><option value="collection">B站-合集</option><option value="bangumi">B站-番剧</option><option value="youtube">YouTube</option><option value="douyin">抖音</option><option value="tiktok">TikTok</option></select><input id="sName" placeholder="源名称"><input id="sId" placeholder="源ID/链接"></div><div class="row" style="margin-top:10px"><input id="sCloudDir" placeholder="云盘目录（可选）"><div class="act"><button onclick="addSource()">添加</button></div></div></div>'+
+function renderSources(){return '<div class="card"><h2>➕ 添加视频源</h2><div class="hint">填写 ID/链接 即可，名称留空会自动从B站获取；云盘目录留空按平台自动分。</div><div class="row"><select id="sType" onchange="updateSrcHint()"><option value="submission">B站-UP主投稿</option><option value="favorite">B站-收藏夹</option><option value="watch_later">B站-稍后再看</option><option value="collection">B站-合集</option><option value="bangumi">B站-番剧</option><option value="youtube">YouTube</option><option value="douyin">抖音</option><option value="tiktok">TikTok</option></select><input id="sId" placeholder="源ID/链接" oninput="updateSrcHint()"><input id="sName" placeholder="源名称（留空自动获取）"></div><div class="hint" id="srcHint"></div><div class="row"><input id="sCloudDir" placeholder="云盘目录（可选）"><div class="act"><button class="ghost" onclick="resolveNameBtn()">获取名称</button></div><div class="act"><button onclick="addSource()">添加</button></div></div></div>'+
 '<div class="card"><h2>📺 视频源列表</h2>'+(SOURCES.length?'<table><tr><th>平台/类型</th><th>名称</th><th>云盘目录</th><th>状态</th><th>操作</th></tr>'+SOURCES.map(s=>'<tr><td>'+esc(s.type)+'</td><td>'+esc(s.name)+'</td><td class="muted">'+esc(s.cloud_dir||(platformName(s.type)+' / '+s.name))+'</td><td>'+(s.enabled?'<span class="badge ok">启用</span>':'<span class="badge">停用</span>')+'</td><td><button class="ghost" onclick="editSource('+s.id+')">编辑</button> <button class="danger" onclick="delSource('+s.id+')">删</button></td></tr>').join('')+'</table>':'<p class="muted">还没有视频源</p>')+'</div><div id="editBox"></div>'}
 function platformName(t){return ['submission','favorite','watch_later','collection','bangumi'].includes(t)?'B站':t==='youtube'?'YouTube':t==='douyin'?'抖音':t==='tiktok'?'TikTok':t}
 function renderSettings(){const g=SETGROUPS.find(x=>x.id===setGroup)||SETGROUPS[0];return '<div class="setlayout" style="display:flex;gap:16px"><div class="setnav" style="width:150px;flex-shrink:0">'+SETGROUPS.map(x=>'<div class="nav-item '+(x.id===setGroup?'active':'')+'" onclick="setGroup=\\''+x.id+'\\';renderPage()"><span class="ico">'+x.ico+'</span>'+x.name+'</div>').join('')+'</div>'+
@@ -425,7 +438,10 @@ async function cleanDB(code){const map={LOG:'logs',JOB:'jobs',ORPHAN:'orphan_fil
 
 async function loadAll(){const [s,j,f,src,v,l,ds]=await Promise.all([api('/api/settings'),api('/api/jobs'),api('/api/cloud-files'),api('/api/sources'),api('/api/videos'),api('/api/logs'),api('/api/db/stats')]);ST=s||{};JOBS=j||[];FILES=f||[];SOURCES=src||[];VIDEOS=v||[];LOGS=l||[];DBSTATS=ds||{};applyTheme();renderPage()}
 async function triggerSync(){document.getElementById('syncMsg').textContent='触发中...';const d=await api('/api/sync/trigger',{method:'POST'});document.getElementById('syncMsg').textContent=d.message||d.error||'';setTimeout(loadAll,800)}
-async function addSource(){await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:document.getElementById('sType').value,name:document.getElementById('sName').value,source_id:document.getElementById('sId').value,cloud_dir:document.getElementById('sCloudDir').value,enabled:true})});loadAll()}
+const SRC_HINTS={submission:'UP主投稿：填 UP主空间链接（space.bilibili.com/12345）或 mid 数字',favorite:'收藏夹：填收藏夹链接（.../favlist?fid=123）或 media_id 数字',watch_later:'稍后再看：无需填 ID，直接添加',collection:'合集：填含 mid 与 sid 的合集链接（space.bilibili.com/xxx/channel/collectiondetail?sid=yyy）',bangumi:'番剧：填 ss 号（如 ss12345）或番剧链接',youtube:'YouTube：填频道/播放列表/视频链接（自动取标题名称）',douyin:'抖音：填主页/视频链接',tiktok:'TikTok：填链接或用户名'};
+function updateSrcHint(){const t=document.getElementById('sType').value;const el=document.getElementById('srcHint');if(el)el.textContent=SRC_HINTS[t]||''}
+async function resolveNameBtn(){const type=document.getElementById('sType').value;const sid=document.getElementById('sId').value.trim();if(!sid&&type!=='watch_later'){alert('请先填写源ID/链接');return}try{const d=await api('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name){document.getElementById('sName').value=d.name;updateSrcHint();document.getElementById('srcHint').textContent='已获取名称：'+d.name}else{alert('获取失败：'+(d&&d.error||'未知错误'))}}catch(e){alert('获取失败：'+e)}}
+async function addSource(){const type=document.getElementById('sType').value;const sid=document.getElementById('sId').value.trim();let name=document.getElementById('sName').value.trim();if(!name&&(sid||type==='watch_later')){try{const d=await api('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name)name=d.name}catch(e){}}if(!name&&type==='watch_later')name='稍后再看';if(!name){alert('无法自动获取名称，请手动填写源名称');return}await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,name:name,source_id:sid,cloud_dir:document.getElementById('sCloudDir').value,enabled:true})});loadAll()}
 async function delSource(id){if(!confirm('删除该视频源？'))return;await fetch('/api/sources/'+id,{method:'DELETE'});loadAll()}
 function editSource(id){const s=SOURCES.find(x=>x.id===id);if(!s)return;let p={};try{p=JSON.parse(s.property||'{}')}catch{}
 const cb=(k,label)=>'<label class="row" style="margin:8px 0"><input type="checkbox" id="e_'+k+'" '+(s[k]?'checked':'')+' style="width:auto"> '+label+'</label>';

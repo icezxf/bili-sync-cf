@@ -5,10 +5,19 @@
  */
 import { qrStart, qrPoll } from "./qr139";
 import { biliQrGenerate, biliQrPoll } from "./qr_bili";
+import { makeToken, verifyToken, bearer } from "./auth";
 
 export interface Env {
   DB: D1Database;
   APP_TITLE: string;
+}
+
+const DEFAULT_PASSWORD = "admin123";
+
+async function getPassword(env: Env): Promise<string> {
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key='admin_password'").first<{ value: string }>();
+  if (!row) return DEFAULT_PASSWORD;
+  try { return JSON.parse(row.value) || DEFAULT_PASSWORD; } catch { return row.value || DEFAULT_PASSWORD; }
 }
 
 function json(data: unknown, status = 200): Response {
@@ -30,6 +39,20 @@ export default {
 
     // ===== API =====
     if (path.startsWith("/api/")) {
+      // 登录接口免鉴权
+      if (path === "/api/login" && method === "POST") {
+        try {
+          const body = await request.json() as any;
+          const pwd = await getPassword(env);
+          if ((body.password || "") !== pwd) return json({ success: false, error: "密码错误" }, 401);
+          return json({ success: true, token: await makeToken(pwd) });
+        } catch (e) { return json({ success: false, error: String(e) }, 500); }
+      }
+      // 校验 token
+      const pwd = await getPassword(env);
+      if (!(await verifyToken(bearer(request), pwd))) {
+        return json({ success: false, error: "未登录或已过期", unauthorized: true }, 401);
+      }
       try {
         return await handleApi(request, env, path, method);
       } catch (e) {
@@ -83,6 +106,18 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const id = path.split("/")[3];
     await db.prepare("DELETE FROM sources WHERE id=?").bind(id).run();
     return json({ success: true });
+  }
+
+  // 修改登录密码
+  if (path === "/api/password" && method === "POST") {
+    const body = await request.json() as any;
+    const newPwd = (body.password || "").trim();
+    if (!newPwd) return json({ success: false, error: "密码不能为空" }, 400);
+    await db.prepare(
+      `INSERT INTO settings(key,value,updated_at) VALUES('admin_password',?,?)
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`
+    ).bind(JSON.stringify(newPwd), now()).run();
+    return json({ success: true, token: await makeToken(newPwd), message: "密码已修改，请用新密码重新登录" });
   }
 
   // 设置读写
@@ -239,17 +274,20 @@ const SETGROUPS=[
  {id:'risk',ico:'🛡️',name:'风控设置',fields:[['source_delay','源之间延迟（秒）','number','2'],['request_delay','请求间隔（毫秒）','number','200'],['max_retries','最大重试','number','3']]},
  {id:'notify',ico:'🔔',name:'推送通知',fields:[['notify_channel','渠道','select:none,serverchan,serverchan3,wecom,webhook'],['serverchan_key','Server酱 SendKey','password'],['serverchan3_uid','Server酱3 UID','text'],['serverchan3_sendkey','Server酱3 SendKey','password'],['wecom_webhook','企业微信 Webhook','text'],['webhook_url','Webhook URL','text'],['webhook_bearer','Bearer Token','password'],['webhook_body','自定义 Body','textarea'],['notify_min_videos','最少新增视频','number','1']]},
  {id:'ai',ico:'🤖',name:'AI重命名',fields:[['ai_rename_enabled','启用','bool'],['ai_provider','提供商','select:deepseek_web,deepseek,custom'],['ai_token','DeepSeek Web Token','password'],['ai_base_url','API Base URL','text','https://api.deepseek.com/v1'],['ai_api_key','API Key','password'],['ai_model','模型','text','deepseek-v4-flash'],['ai_timeout','超时（秒）','number','20'],['ai_video_prompt','命名提示词','textarea']]},
- {id:'system',ico:'⚙️',name:'系统设置',fields:[['interval','扫描间隔（秒）','number','21600'],['theme','主题','select:auto,light,dark']]},
+ {id:'system',ico:'⚙️',name:'系统设置',fields:[['interval','扫描间隔（秒）','number','21600'],['theme','主题','select:auto,light,dark'],['admin_password','登录密码（修改后立即生效）','password','']]},
 ];
-let current='sync',setGroup='cloud',ST={},JOBS=[],FILES=[],SOURCES=[],qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
+let loggedIn=false,current='sync',setGroup='cloud',ST={},JOBS=[],FILES=[],SOURCES=[],qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function toggleTheme(){const d=document.documentElement.dataset.theme==='dark'?'':'dark';document.documentElement.dataset.theme=d;localStorage.setItem('theme',d)}
 function applyTheme(){let t=ST.theme||'auto';if(t==='auto')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t==='dark'?'dark':''}
-async function api(p,o){const r=await fetch(p,o);const d=await r.json();return d.data??d}
+let TOKEN=localStorage.getItem('bscf_token')||'';
+function showLogin(msg){document.getElementById('pages').innerHTML='<div class="card" style="max-width:380px;margin:60px auto"><h2>🔒 登录</h2><p class="muted">'+(msg||'请输入访问密码')+'</p><label>访问密码</label><input id="loginPwd" type="password" placeholder="默认 admin123" onkeydown="if(event.key==='Enter')doLogin()"><button style="margin-top:14px;width:100%" onclick="doLogin()">登录</button></div>'}
+async function doLogin(){const pwd=document.getElementById('loginPwd').value;const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pwd})});const d=await r.json();if(d.success){TOKEN=d.token;localStorage.setItem('bscf_token',TOKEN);loggedIn=true;loadAll()}else{showLogin(d.error||'密码错误')}}
+async function api(p,o){o=o||{};o.headers=o.headers||{};if(typeof Headers==='function'&&!(o.headers instanceof Headers)){}o.headers['Authorization']='Bearer '+TOKEN;const r=await fetch(p,o);const d=await r.json();if(d.unauthorized||r.status===401){loggedIn=false;showLogin(d.error);throw new Error('unauthorized')}return d.data??d}
 function renderNav(){document.getElementById('nav').innerHTML=PAGES.map(p=>'<div class="nav-item '+(p.id===current?'active':'')+'" onclick="go(\\''+p.id+'\\')"><span class="ico">'+p.ico+'</span>'+p.name+'</div>').join('');
 document.getElementById('tabbar').innerHTML=PAGES.map(p=>'<div class="tab '+(p.id===current?'active':'')+'" onclick="go(\\''+p.id+'\\')"><span class="ico">'+p.ico+'</span>'+p.name+'</div>').join('')}
 function go(id){current=id;renderNav();renderPage()}
-function renderPage(){const p=PAGES.find(x=>x.id===current);document.getElementById('pages').innerHTML='<div class="page-head"><h1>'+p.title+'</h1><p>'+p.desc+'</p></div>'+p.render()}
+function renderPage(){if(!loggedIn){showLogin();return}const p=PAGES.find(x=>x.id===current);document.getElementById('pages').innerHTML='<div class="page-head"><h1>'+p.title+'</h1><p>'+p.desc+'</p></div>'+p.render()}
 function renderSync(){const last=JOBS[0];return '<div class="card"><h2>🚀 立即同步</h2><p class="muted">排队后由 GitHub Actions 定时执行（每6小时）。4平台分开同步到云盘。</p><button onclick="triggerSync()">立即同步</button> <span id="syncMsg" class="muted"></span></div>'+
 '<div class="card"><h2>📊 概览</h2><div class="stat"><div class="box"><b>'+SOURCES.length+'</b><span>视频源</span></div><div class="box"><b>'+FILES.length+'</b><span>云盘文件</span></div><div class="box"><b>'+(last?esc(last.status):'-')+'</b><span>最近状态</span></div></div></div>'+
 '<div class="card"><h2>📋 最近任务</h2>'+(JOBS.length?'<table><tr><th>时间</th><th>状态</th><th>触发</th></tr>'+JOBS.slice(0,8).map(j=>'<tr><td>'+esc(j.started_at)+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
@@ -282,5 +320,5 @@ async function startBiliQr(){biliQrMsg='生成中...';biliQrImg='';renderPage();
 async function pollBiliQr(){try{const d=await api('/api/bili/qr/poll',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:biliQrToken})});biliQrMsg=d.message||'';if(d.status==='success'){clearInterval(biliQrTimer);biliQrTimer=null;biliQrImg='';await loadAll();biliQrMsg='登录成功，B站凭证已保存'}else if(d.status==='expired'||d.status==='failed'){clearInterval(biliQrTimer);biliQrTimer=null}renderPage()}catch{}}
 async function startQr(){qrMsg='生成中...';qrImg='';renderPage();try{const d=await api('/api/qr/start',{method:'POST'});qrToken=d.token;qrMsg=d.message||'请用移动云盘 App 扫码';qrImg='https://api.qrserver.com/v1/create-qr-code/?size=220x220&data='+encodeURIComponent(d.qr_url)+'&qrUrl='+encodeURIComponent(d.qr_url);renderPage();if(qrTimer)clearInterval(qrTimer);qrTimer=setInterval(pollQr,2000)}catch(e){qrMsg='生成失败:'+e;renderPage()}}
 async function pollQr(){try{const d=await api('/api/qr/poll',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:qrToken})});qrMsg=d.message||'';if(d.status==='success'){clearInterval(qrTimer);qrTimer=null;qrImg='';await loadAll();qrMsg='登录成功，凭据已保存'}else if(d.status==='expired'||d.status==='failed'){clearInterval(qrTimer);qrTimer=null}renderPage()}catch{}}
-renderNav();loadAll();
+renderNav();(async()=>{if(TOKEN){try{await api('/api/settings');loggedIn=true}catch{loggedIn=false}}if(!loggedIn)showLogin();else loadAll()})();
 </script></body></html>`;

@@ -263,6 +263,37 @@ def src_credential(src, platform):
     return (prop.get('credential') or '').strip()
 
 
+def template_to_ytdlp(tpl):
+    """把 bili-sync-up 的 {{变量}} 模板转成 yt-dlp 的 %(字段)s 输出模板。
+    支持的变量与 yt-dlp 元数据字段映射；不支持的保持文件名安全。"""
+    if not tpl:
+        return '%(title)s.%(ext)s'
+    mapping = {
+        'upper_name': '%(uploader)s',
+        'title': '%(title)s',
+        'show_title': '%(title)s',
+        'bvid': '%(id)s',
+        'pubtime': '%(upload_date)s',
+        'fav_time': '%(upload_date)s',
+        'pid_pad': '%(playlist_index)02d',
+        'ptitle': '%(title)s',
+        'season_pad': '01',
+        'episode_pad': '%(playlist_index)02d',
+        'upper_mid': '%(channel_id)s',
+    }
+    import re
+    def repl(m):
+        var = m.group(1).strip()
+        # 处理 {{pubtime|格式}}：yt-dlp 的 upload_date 已是 YYYYMMDD，
+        # 若格式含 %Y%m%d 直接用；%Y-%m-%d 等需后处理，这里简化用 upload_date
+        base = var.split('|')[0]
+        return mapping.get(base, '')
+    t = re.sub(r'\{\{([^}]+)\}\}', repl, tpl)
+    t = t.replace('//', '/').strip('/')
+    # 清理路径非法字符由 yt-dlp --restrict-filenames 处理
+    return t + '.%(ext)s'
+
+
 def ytdlp_cmd(src, out, platform, fmt):
     """构造 yt-dlp 命令，带凭证/增量/参数。"""
     url = src.get('source_id') or ''
@@ -276,12 +307,20 @@ def ytdlp_cmd(src, out, platform, fmt):
     is_list = src.get('type') in ('submission', 'favorite', 'watch_later', 'collection', 'youtube', 'bangumi')
     # 增量：从 D1 加载已同步 ID 生成 archive 文件
     archive = load_archive_from_d1(src['id'])
+    # 命名模板对齐 bili-sync-up：文件夹=video_name，文件名=page_name
+    video_tpl = (SETTINGS.get('video_name') or '{{upper_name}}/{{title}}').strip()
+    page_tpl = (SETTINGS.get('page_name') or '{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}').strip()
+    if src.get('type') == 'bangumi':
+        page_tpl = (SETTINGS.get('bangumi_name') or 'S{{season_pad}}E{{pid_pad}}').strip()
+    elif is_list and src.get('type') != 'watch_later':
+        page_tpl = (SETTINGS.get('multi_page_name') or 'P{{pid_pad}}.{{ptitle}}').strip()
+    out_tpl = template_to_ytdlp(f'{video_tpl}/{page_tpl}')
     cmd = ['yt-dlp', '--no-warnings', '--no-playlist' if not is_list else '--yes-playlist',
            '-f', fmt,
            '--write-info-json', '--write-thumbnail', '--write-subs', '--write-auto-subs',
            '--write-nfo', '--convert-nfo-and-info-json',
            '--download-archive', str(archive),
-           '-o', str(out / '%(title)s.%(ext)s')]
+           '-o', str(out / out_tpl)]
     # 凭证
     cred = src_credential(src, platform)
     cookie_file = None

@@ -267,7 +267,7 @@ const PAGES=[
 ];
 const SETGROUPS=[
  {id:'cloud',ico:'☁️',name:'移动云盘',fields:[['mobile139_enabled','启用云盘同步','bool'],['mobile139_auth','Authorization（可扫码自动填入）','password'],['mobile139_remote_root','云盘根目录','text','BiliSync']]},
- {id:'naming',ico:'📝',name:'文件命名',fields:[['video_name','视频文件夹模板','text','{{upper_name}}/{{title}}'],['page_name','单P文件名模板','text','{{pubtime}}-{{title}}'],['multi_page_name','多P文件名模板','text','P{{pid_pad}}.{{ptitle}}'],['bangumi_name','番剧文件名模板','text','S{{season_pad}}E{{pid_pad}}'],['folder_structure','文件夹结构','text','Season {{season_pad}}'],['time_format','时间格式','text','%Y-%m-%d']]},
+ {id:'naming',ico:'📝',name:'文件命名',fields:[['video_name','视频文件夹模板','text','{{upper_name}}/{{title}}'],['page_name','单P文件名模板','text','{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}'],['multi_page_name','多P文件名模板','text','P{{pid_pad}}.{{ptitle}}'],['bangumi_name','番剧文件名模板','text','S{{season_pad}}E{{pid_pad}}'],['folder_structure','文件夹结构','text','Season {{season_pad}}'],['time_format','时间格式','text','%Y-%m-%d']]},
  {id:'cred',ico:'🔑',name:'B站凭证',fields:[['sessdata','SESSDATA','password'],['bili_jct','bili_jct','password'],['buvid3','buvid3','password'],['dedeuserid','DedeUserID','text'],['ac_time_value','ac_time_value','password'],['buvid4','buvid4','password']]},
  {id:'platform',ico:'🌐',name:'平台凭证',fields:[['youtube_cookies','YouTube cookies.txt（Netscape格式）','textarea'],['douyin_cookie','抖音 Cookie','password'],['tiktok_cookie','TikTok Cookie','password'],['network_proxy','网络代理地址','text']]},
  {id:'download',ico:'⬇️',name:'下载设置',fields:[['ytdlp_format','视频格式','text','bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best'],['ytdlp_args','额外参数','text'],['timeout','单源超时（秒）','number','1800'],['concurrent_sources','同时处理源数','number','1']]},

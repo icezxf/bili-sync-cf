@@ -201,6 +201,130 @@ def platform_of(src):
     return 'B站'
 
 
+def load_archive_from_d1(src_id):
+    """从 D1 读取该源已同步的视频 ID，生成 yt-dlp archive 文件"""
+    rows = d1_exec('SELECT item_key,title FROM synced_items WHERE source_id=?', (src_id,)).get('result', [{}])[0].get('results', [])
+    p = WORKDIR / f'archive_{src_id}.txt'
+    lines = []
+    for r in rows:
+        key = r.get('item_key') or ''
+        title = (r.get('title') or '').replace('\t', ' ')
+        if key:
+            lines.append(f'{key}\t{title}')
+    p.write_text('\n'.join(lines) + ('\n' if lines else ''), encoding='utf-8')
+    return p
+
+
+def save_archive_to_d1(src_id, archive_path):
+    """下载后把 archive 里的 ID 写回 D1（增量去重持久化）"""
+    if not Path(archive_path).exists():
+        return 0
+    n = 0
+    for line in Path(archive_path).read_text(encoding='utf-8').splitlines():
+        if '\t' not in line:
+            continue
+        key, title = line.split('\t', 1)
+        if not key.strip():
+            continue
+        d1_exec('INSERT OR IGNORE INTO synced_items(source_id,item_key,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?)',
+                (src_id, key.strip(), title.strip(), 'synced', time.strftime('%Y-%m-%d %H:%M:%S'), time.strftime('%Y-%m-%d %H:%M:%S')))
+        n += 1
+    return n
+
+
+def write_cookie_file(content, name):
+    """把 Cookie 内容写成 Netscape 格式临时文件（yt-dlp --cookies 用）。"""
+    if not content:
+        return None
+    p = WORKDIR / f'cookies_{name}.txt'
+    text = content.strip()
+    if not text.startswith('# Netscape HTTP Cookie File'):
+        # 是原始 Cookie 字符串（k=v; k2=v2），合成简化 Netscape 文件
+        lines = ['# Netscape HTTP Cookie File', '# This is a generated file!']
+        domain = {'bili': '.bilibili.com', 'youtube': '.youtube.com', 'douyin': '.douyin.com', 'tiktok': '.tiktok.com'}.get(name, '.bilibili.com')
+        for pair in text.split(';'):
+            pair = pair.strip()
+            if '=' in pair:
+                k, v = pair.split('=', 1)
+                lines.append(f'{domain}\tTRUE\t/\tFALSE\t0\t{k.strip()}\t{v.strip()}')
+        text = '\n'.join(lines) + '\n'
+    p.write_text(text, encoding='utf-8')
+    return p
+
+
+def src_credential(src, platform):
+    """取该源专用凭证，没有则用全局设置。"""
+    prop = src.get('property') or {}
+    if isinstance(prop, str):
+        try:
+            prop = json.loads(prop)
+        except Exception:
+            prop = {}
+    return (prop.get('credential') or '').strip()
+
+
+def ytdlp_cmd(src, out, platform, fmt):
+    """构造 yt-dlp 命令，带凭证/增量/参数。"""
+    url = src.get('source_id') or ''
+    prop = src.get('property') or {}
+    if isinstance(prop, str):
+        try:
+            prop = json.loads(prop)
+        except Exception:
+            prop = {}
+    # 是否处理整个播放列表
+    is_list = src.get('type') in ('submission', 'favorite', 'watch_later', 'collection', 'youtube', 'bangumi')
+    # 增量：从 D1 加载已同步 ID 生成 archive 文件
+    archive = load_archive_from_d1(src['id'])
+    cmd = ['yt-dlp', '--no-warnings', '--no-playlist' if not is_list else '--yes-playlist',
+           '-f', fmt,
+           '--write-info-json', '--write-thumbnail', '--write-subs', '--write-auto-subs',
+           '--write-nfo', '--convert-nfo-and-info-json',
+           '--download-archive', str(archive),
+           '-o', str(out / '%(title)s.%(ext)s')]
+    # 凭证
+    cred = src_credential(src, platform)
+    cookie_file = None
+    if cred:
+        cookie_file = write_cookie_file(cred, platform)
+        if cookie_file:
+            cmd += ['--cookies', str(cookie_file)]
+    elif platform == 'B站':
+        sess = SETTINGS.get('sessdata')
+        if sess:
+            cookie_file = write_cookie_file(f'SESSDATA={sess}', 'bili')
+            if cookie_file:
+                cmd += ['--cookies', str(cookie_file)]
+    elif platform == 'YouTube':
+        yc = SETTINGS.get('youtube_cookies')
+        if yc:
+            cookie_file = write_cookie_file(yc, 'youtube')
+            if cookie_file:
+                cmd += ['--cookies', str(cookie_file)]
+    elif platform == '抖音':
+        dc = SETTINGS.get('douyin_cookie')
+        if dc:
+            cookie_file = write_cookie_file(dc, 'douyin')
+            if cookie_file:
+                cmd += ['--cookies', str(cookie_file)]
+    elif platform == 'TikTok':
+        tc = SETTINGS.get('tiktok_cookie')
+        if tc:
+            cookie_file = write_cookie_file(tc, 'tiktok')
+            if cookie_file:
+                cmd += ['--cookies', str(cookie_file)]
+    # 代理
+    proxy = SETTINGS.get('network_proxy')
+    if proxy:
+        cmd += ['--proxy', str(proxy)]
+    # 额外参数
+    extra = (prop.get('ytdlp_args') or SETTINGS.get('ytdlp_args') or '').strip()
+    if extra:
+        cmd += extra.split()
+    cmd.append(url)
+    return cmd
+
+
 def main():
     auth = SETTINGS.get('mobile139_auth')
     enabled = SETTINGS.get('mobile139_enabled')
@@ -237,16 +361,20 @@ def main():
         if not url:
             continue
         log(f"处理源: {src['name']} ({url})")
+        platform = platform_of(src)
         out = WORKDIR / f"src_{src['id']}"
         out.mkdir(exist_ok=True)
         try:
-            # yt-dlp 下载视频 + info.json（B站/YouTube/抖音/TikTok 通用）
-            cmd = ['yt-dlp', '--no-playlist', '-f', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
-                   '--write-info-json', '--write-thumbnail', '--write-subs', '--write-auto-subs',
-                   '--write-nfo', '--convert-nfo-and-info-json', '-o', str(out / '%(title)s.%(ext)s'), url]
-            subprocess.run(cmd, check=True, timeout=1800, capture_output=True)
+            fmt = (SETTINGS.get('ytdlp_format') or 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best').strip()
+            cmd = ytdlp_cmd(src, out, platform, fmt)
+            log(f"yt-dlp: {' '.join(cmd[:6])}... ({len(cmd)} args)")
+            subprocess.run(cmd, check=True, timeout=int(SETTINGS.get('timeout') or 1800), capture_output=True)
+            # 下载的文件列表（--download-archive 已跳过已下的）
+            downloaded = [f for f in out.rglob('*') if f.is_file()]
+            if not downloaded:
+                log(f'源 {src["name"]} 无新视频（或已全部同步）')
+                continue
             # 云盘目录：优先用源单独设置的 cloud_dir，否则按平台/源名自动分（4平台分开）
-            platform = platform_of(src)
             custom_dir = (src.get('cloud_dir') or '').strip()
             sub_dir = custom_dir if custom_dir else f'{platform}/{src["name"]}'
             rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
@@ -267,6 +395,8 @@ def main():
                     pass
             # 清理云盘上该源目录下的空目录（继承 bili-sync-up 逻辑）
             cloud.cleanup_empty_dirs(rel_dir)
+            # 把本轮下载的 ID 持久化到 D1（增量去重跨 runner 有效）
+            save_archive_to_d1(src['id'], WORKDIR / f'archive_{src["id"]}.txt')
             stats['videos'].append(f'{platform}/{src["name"]}')
         except Exception as e:
             log(f'源 {src["name"]} 处理失败: {e}')

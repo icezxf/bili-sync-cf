@@ -4,6 +4,7 @@
  * 后端重活：GitHub Actions 负责下载+上传移动云盘
  */
 import { qrStart, qrPoll } from "./qr139";
+import { biliQrGenerate, biliQrPoll } from "./qr_bili";
 
 export interface Env {
   DB: D1Database;
@@ -102,6 +103,26 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       ).bind(k, JSON.stringify(v), now()).run();
     }
     return json({ success: true });
+  }
+
+  // B站扫码登录
+  if (path === "/api/bili/qr/start" && method === "POST") {
+    const r = await biliQrGenerate();
+    return json({ success: true, token: r.token, qr_url: r.qr_url, message: "请用 B站 App 扫码" });
+  }
+  if (path === "/api/bili/qr/poll" && method === "POST") {
+    const body = await request.json() as any;
+    const r = await biliQrPoll(body.token || "");
+    if (r.status === "success" && r.credential) {
+      const entries = Object.entries(r.credential).filter(([k, v]) => k && v);
+      for (const [k, v] of entries) {
+        await db.prepare(
+          `INSERT INTO settings(key,value,updated_at) VALUES(?,?,?)
+           ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`
+        ).bind(k, JSON.stringify(v), now()).run();
+      }
+    }
+    return json({ success: true, ...r });
   }
 
   // 移动云盘扫码登录
@@ -220,7 +241,7 @@ const SETGROUPS=[
  {id:'ai',ico:'🤖',name:'AI重命名',fields:[['ai_rename_enabled','启用','bool'],['ai_provider','提供商','select:deepseek_web,deepseek,custom'],['ai_token','DeepSeek Web Token','password'],['ai_base_url','API Base URL','text','https://api.deepseek.com/v1'],['ai_api_key','API Key','password'],['ai_model','模型','text','deepseek-v4-flash'],['ai_timeout','超时（秒）','number','20'],['ai_video_prompt','命名提示词','textarea']]},
  {id:'system',ico:'⚙️',name:'系统设置',fields:[['interval','扫描间隔（秒）','number','21600'],['theme','主题','select:auto,light,dark']]},
 ];
-let current='sync',setGroup='cloud',ST={},JOBS=[],FILES=[],SOURCES=[],qrToken='',qrTimer=null,qrImg='';
+let current='sync',setGroup='cloud',ST={},JOBS=[],FILES=[],SOURCES=[],qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function toggleTheme(){const d=document.documentElement.dataset.theme==='dark'?'':'dark';document.documentElement.dataset.theme=d;localStorage.setItem('theme',d)}
 function applyTheme(){let t=ST.theme||'auto';if(t==='auto')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t==='dark'?'dark':''}
@@ -242,8 +263,8 @@ if(type.startsWith('select'))return '<label>'+esc(label)+'</label><select id="f_
 if(type==='textarea')return '<label>'+esc(label)+'</label><textarea id="f_'+key+'" placeholder="'+esc(label)+'">'+esc(v)+'</textarea>';
 return '<label>'+esc(label)+'</label><input id="f_'+key+'" type="'+(type==='password'?'password':type==='number'?'number':'text')+'" value="'+esc(v)+'" placeholder="'+esc(label)+'">'}
 
-function renderQr(){return '<div class="card"><h2>☁️ 移动云盘扫码登录</h2><p class="muted">点击生成二维码，用「中国移动云盘」App 扫码并在手机上确认，成功后自动填入 Authorization。</p><div class="qrbox"><div id="qrArea">'+(qrImg?'<img src="'+qrImg+'" alt="二维码">':'')+'</div><p id="qrStatus" class="muted">'+esc(qrMsg)+'</p><button onclick="startQr()">'+(qrImg?'重新生成':'生成二维码')+'</button></div></div>'+
-'<div class="card"><h2>🔑 B站扫码登录</h2><p class="muted">B站凭证请在「设置 → B站凭证」手动填写 SESSDATA / bili_jct / buvid3 / DedeUserID。</p></div>'}
+function renderQr(){return '<div class="card"><h2>☁️ 移动云盘扫码登录</h2><p class="muted">用「中国移动云盘」App 扫码，成功后自动填入 Authorization。</p><div class="qrbox"><div id="qrArea">'+(qrImg?'<img src="'+qrImg+'" alt="二维码">':'')+'</div><p id="qrStatus" class="muted">'+esc(qrMsg)+'</p><button onclick="startQr()">'+(qrImg?'重新生成':'生成二维码')+'</button></div></div>'+
+'<div class="card"><h2>📺 B站扫码登录</h2><p class="muted">用「哔哩哔哩」App 扫码，成功后自动填入 SESSDATA / bili_jct / buvid3 / DedeUserID。</p><div class="qrbox"><div id="biliQrArea">'+(biliQrImg?'<img src="'+biliQrImg+'" alt="二维码">':'')+'</div><p class="muted">'+esc(biliQrMsg)+'</p><button onclick="startBiliQr()">'+(biliQrImg?'重新生成':'生成二维码')+'</button></div></div>'}
 let qrMsg='';
 function renderStatus(){return '<div class="card"><h2>📋 任务记录</h2>'+(JOBS.length?'<table><tr><th>ID</th><th>状态</th><th>触发</th><th>开始</th><th>结束</th></tr>'+JOBS.map(j=>'<tr><td>'+j.id+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td><td>'+esc(j.started_at||'-')+'</td><td>'+esc(j.finished_at||'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
 '<div class="card"><h2>☁️ 云盘文件（最近100）</h2>'+(FILES.length?'<table><tr><th>文件名</th><th>云盘目录</th><th>大小</th></tr>'+FILES.map(f=>'<tr><td>'+esc(f.file_name)+'</td><td>'+esc(f.remote_path)+'</td><td>'+(f.size?Math.round(f.size/1024/1024)+'MB':'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
@@ -257,6 +278,8 @@ async function saveSource(id){let p={};try{p=JSON.parse(SOURCES.find(x=>x.id===i
 await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id,name:document.getElementById('eName').value,source_id:document.getElementById('eId').value,cloud_dir:document.getElementById('eCloudDir').value,enabled:document.getElementById('eEnabled').checked,property:p})});loadAll()}
 async function saveGroup(){const g=SETGROUPS.find(x=>x.id===setGroup);const st={};for(const f of g.fields){const el=document.getElementById('f_'+f[0]);if(!el)continue;st[f[0]]=f[2]==='bool'?el.checked:el.value}
 await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(st)});await loadAll();alert('已保存')}
+async function startBiliQr(){biliQrMsg='生成中...';biliQrImg='';renderPage();try{const d=await api('/api/bili/qr/start',{method:'POST'});biliQrToken=d.token;biliQrImg='https://api.qrserver.com/v1/create-qr-code/?size=220x220&data='+encodeURIComponent(d.qr_url);biliQrMsg='请用 B站 App 扫码';renderPage();if(biliQrTimer)clearInterval(biliQrTimer);biliQrTimer=setInterval(pollBiliQr,2000)}catch(e){biliQrMsg='生成失败:'+e;renderPage()}}
+async function pollBiliQr(){try{const d=await api('/api/bili/qr/poll',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:biliQrToken})});biliQrMsg=d.message||'';if(d.status==='success'){clearInterval(biliQrTimer);biliQrTimer=null;biliQrImg='';await loadAll();biliQrMsg='登录成功，B站凭证已保存'}else if(d.status==='expired'||d.status==='failed'){clearInterval(biliQrTimer);biliQrTimer=null}renderPage()}catch{}}
 async function startQr(){qrMsg='生成中...';qrImg='';renderPage();try{const d=await api('/api/qr/start',{method:'POST'});qrToken=d.token;qrMsg=d.message||'请用移动云盘 App 扫码';qrImg='https://api.qrserver.com/v1/create-qr-code/?size=220x220&data='+encodeURIComponent(d.qr_url)+'&qrUrl='+encodeURIComponent(d.qr_url);renderPage();if(qrTimer)clearInterval(qrTimer);qrTimer=setInterval(pollQr,2000)}catch(e){qrMsg='生成失败:'+e;renderPage()}}
 async function pollQr(){try{const d=await api('/api/qr/poll',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:qrToken})});qrMsg=d.message||'';if(d.status==='success'){clearInterval(qrTimer);qrTimer=null;qrImg='';await loadAll();qrMsg='登录成功，凭据已保存'}else if(d.status==='expired'||d.status==='failed'){clearInterval(qrTimer);qrTimer=null}renderPage()}catch{}}
 renderNav();loadAll();

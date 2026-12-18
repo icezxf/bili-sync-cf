@@ -642,7 +642,12 @@ def main():
             log(f'质量格式: {fmt[:80]}')
             cmd = ytdlp_cmd(src, out, platform, fmt)
             log(f"yt-dlp: {' '.join(cmd[:6])}... ({len(cmd)} args)")
-            subprocess.run(cmd, check=True, timeout=int(SETTINGS.get('timeout') or 1800), capture_output=True)
+            _r = subprocess.run(cmd, timeout=int(SETTINGS.get('timeout') or 1800), capture_output=True, text=True)
+            if _r.returncode != 0:
+                _err = (_r.stderr or '')[-3000:]
+                _out = (_r.stdout or '')[-500:]
+                log('yt-dlp 失败: ' + (_err or _out))
+                raise RuntimeError('yt-dlp exit %d' % _r.returncode)
             # 下载的文件列表（--download-archive 已跳过已下的）
             downloaded = [f for f in out.rglob('*') if f.is_file()]
             if not downloaded:

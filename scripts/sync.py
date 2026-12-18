@@ -147,6 +147,10 @@ class Cloud139:
                 upload_id = created.get('uploadId') or ''
                 part_infos = created.get('partInfos') or []
                 if not part_infos:
+                    # 139 在同名同内容文件已存在时返回 fileId 但无 partInfos/uploadId（无需上传）
+                    if created.get('fileId'):
+                        print(f'[sync] 云盘已存在同文件，跳过: {name}', flush=True)
+                        return created['fileId']
                     raise RuntimeError(f'无 partInfos/uploadUrl: {name}')
                 print(f'[sync] 上传中: {name} ({size/1048576:.1f}MB, {len(part_infos)}片, 第{attempt}次)', flush=True)
                 for i, pi in enumerate(part_infos):

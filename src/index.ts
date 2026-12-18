@@ -89,8 +89,18 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       'download_subtitle','download_danmaku','audio_only','flat_folder','ai_rename','ai_rename_prompt','season_structure',
       'ai_subtitle_language','generate_image_post_video','published_after','published_before','audio_only_m4a_only','subtitle_language'];
     const boolCols = new Set(['enabled','scan_deleted_videos','scan_deleted_once','download_subtitle','download_danmaku','audio_only','flat_folder','ai_rename','season_structure','generate_image_post_video','audio_only_m4a_only']);
+    // 未传字段用 schema 默认值（对齐 bili-sync-up），避免 undefined→0
+    const defaults: Record<string, any> = {
+      enabled: 1, scan_deleted_videos: 0, scan_deleted_once: 0,
+      download_subtitle: 1, download_danmaku: 1, audio_only: 0, flat_folder: 0,
+      ai_rename: 0, season_structure: 1, generate_image_post_video: 0, audio_only_m4a_only: 0,
+      path: '', cloud_dir: '', property: {}, keyword_filters: '', blacklist_keywords: '', whitelist_keywords: '',
+      min_duration: 0, max_duration: 0, ai_rename_prompt: '', ai_subtitle_language: 'zh-CN',
+      published_after: '', published_before: '', subtitle_language: '', source_id: '',
+    };
     const vals = cols.map(c => {
       let v = body[c];
+      if (v === undefined || v === null) v = defaults[c];
       if (boolCols.has(c)) v = v ? 1 : 0;
       if (c === 'property') return JSON.stringify(v || {});
       if (typeof v === 'string') return v;

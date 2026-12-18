@@ -102,27 +102,64 @@ class Cloud139:
         return parent
 
     def upload(self, dir_id, file_path):
+        """上传文件：小文件单分片；大文件按 20MB 分片（对齐 bili-sync-up 的分片上传逻辑，
+        分片更小以适应 GitHub Actions 到 139 OSS 的慢/不稳网络）。"""
         data = Path(file_path).read_bytes()
         name = Path(file_path).name
+        size = len(data)
         digest = hashlib.sha256(data).hexdigest()
+        part_size = 20 * 1024 * 1024
+        if size > part_size * 100:
+            part_size = (size + 99) // 100
+        parts = []
+        off = 0
+        while True:
+            ps = min(part_size, size - off)
+            parts.append({'partNumber': len(parts) + 1, 'partSize': ps, 'parallelHashCtx': {'partOffset': off}})
+            off += ps
+            if off >= size:
+                break
+        if not parts:
+            parts = [{'partNumber': 1, 'partSize': 0, 'parallelHashCtx': {'partOffset': 0}}]
+
         created = self.call('/file/create', {
             'parentFileId': dir_id, 'name': name, 'type': 'file', 'contentHash': digest,
             'contentHashAlgorithm': 'SHA256', 'contentType': 'application/octet-stream',
-            'size': len(data), 'fileRenameMode': 'auto_rename',
-            'partInfos': [{'partNumber': 1, 'partSize': len(data), 'parallelHashCtx': {'partOffset': 0}}],
+            'size': size, 'fileRenameMode': 'auto_rename',
+            'partInfos': parts[:100],
         }, dir_id)
         if created.get('rapidUpload'):
             return created['fileId']
-        url = (created.get('partInfos') or [{}])[0].get('uploadUrl')
-        if not url:
-            raise RuntimeError(f'无 uploadUrl: {name}')
-        print(f'[sync] 上传中: {name} ({len(data)/1048576:.1f}MB)', flush=True)
-        req = urllib.request.Request(url, data=data, method='PUT', headers={'Content-Type': 'application/octet-stream'})
-        with urllib.request.urlopen(req, timeout=600) as r:
-            if r.status // 100 != 2:
-                raise RuntimeError(f'PUT 失败 {r.status}: {name}')
-        self.call('/file/complete', {'fileId': created['fileId'], 'uploadId': created['uploadId'],
-                                     'contentHash': digest, 'contentHashAlgorithm': 'SHA256', 'size': len(data)}, dir_id)
+        upload_id = created.get('uploadId') or ''
+        part_infos = created.get('partInfos') or []
+        if not part_infos:
+            raise RuntimeError(f'无 partInfos/uploadUrl: {name}')
+        print(f'[sync] 上传中: {name} ({size/1048576:.1f}MB, {len(part_infos)} 片)', flush=True)
+        for i, pi in enumerate(part_infos):
+            url = pi.get('uploadUrl') or ''
+            if not url:
+                raise RuntimeError(f'分片 {i+1} 无 uploadUrl: {name}')
+            part = parts[i] if i < len(parts) else parts[-1]
+            po = part['parallelHashCtx']['partOffset']
+            ps = part['partSize']
+            chunk = data[po:po + ps]
+            last_err = None
+            for attempt in range(3):
+                try:
+                    req = urllib.request.Request(url, data=chunk, method='PUT', headers={
+                        'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))})
+                    with urllib.request.urlopen(req, timeout=300) as r:
+                        if r.status // 100 != 2:
+                            raise RuntimeError(f'PUT 失败 {r.status}: {name} 片{i+1}')
+                    last_err = None
+                    break
+                except Exception as e:
+                    last_err = e
+                    time.sleep(2 * (attempt + 1))
+            if last_err is not None:
+                raise last_err
+        self.call('/file/complete', {'fileId': created['fileId'], 'uploadId': upload_id,
+                                     'contentHash': digest, 'contentHashAlgorithm': 'SHA256', 'size': size}, dir_id)
         return created['fileId']
 
     def wait_task(self, task_id):
@@ -238,6 +275,42 @@ def save_archive_to_d1(src_id, archive_path):
                 (src_id, key.strip(), title.strip(), 'synced', time.strftime('%Y-%m-%d %H:%M:%S'), time.strftime('%Y-%m-%d %H:%M:%S')))
         n += 1
     return n
+
+
+def fix_single_page_names(out):
+    """单P视频的 yt-dlp 命名会得到 PNA.<title>（playlist_index=NA），
+    对齐 bili-sync-up：单P应该用 page_name 模板重命名。"""
+    import re
+    tpl = (SETTINGS.get('page_name') or '{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}').strip()
+    for jf in list(out.rglob('*.info.json')):
+        try:
+            info = json.loads(jf.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        if info.get('playlist_index') not in (None, '', 'NA'):
+            continue
+        def repl(m):
+            base = m.group(1).strip().split('|')[0].strip()
+            val = {
+                'upper_name': info.get('uploader') or info.get('channel') or '',
+                'title': info.get('title') or '',
+                'show_title': info.get('title') or '',
+                'pubtime': info.get('upload_date') or '',
+                'bvid': info.get('id') or '',
+            }.get(base, '')
+            return str(val)
+        new_base = re.sub(r'\{\{([^}]+)\}\}', repl, tpl).replace('/', '_').replace('\\', '_').strip()
+        old_base = jf.name[:-len('.info.json')]
+        if not new_base or new_base == old_base:
+            continue
+        d = jf.parent
+        for f in list(d.iterdir()):
+            if f.name == old_base or f.name.startswith(old_base + '.'):
+                suffix = f.name[len(old_base):]
+                try:
+                    f.rename(f.with_name(new_base + suffix))
+                except Exception:
+                    pass
 
 
 def generate_nfo_and_covers(local_dir, src=None):
@@ -603,28 +676,6 @@ def main():
     cloud = Cloud139(auth)
     stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': []}
 
-    # ===== 反向同步：云盘映射里本地文件已不存在的 -> 删云盘文件 + 清映射 =====
-    maps = d1_exec('SELECT id,local_path,remote_path,remote_file_id FROM cloud_files').get('result', [{}])[0].get('results', [])
-    stale_ids, stale_rows, stale_dirs = [], [], set()
-    for m in maps:
-        if not m.get('local_path') or Path(m['local_path']).exists():
-            continue
-        stale_ids.append(m['remote_file_id'])
-        stale_rows.append(m['id'])
-        stale_dirs.add(m['remote_path'])
-    if stale_ids:
-        try:
-            cloud.remove(stale_ids)
-            time.sleep(2)
-            for mid in stale_rows:
-                d1_exec('DELETE FROM cloud_files WHERE id=?', (mid,))
-            for d in stale_dirs:
-                cloud.cleanup_empty_dirs(d)
-            stats['deleted'] = len(stale_ids)
-            log(f'反向同步：删除 {len(stale_ids)} 个本地已不存在的云盘文件')
-        except Exception as e:
-            log(f'反向同步失败: {e}')
-
     for src in SOURCES:
         url = src.get('source_id') or ''
         if not url:
@@ -654,6 +705,8 @@ def main():
             if not downloaded:
                 log(f'源 {src["name"]} 无新视频（或已全部同步）')
                 continue
+            # 单P命名对齐 page_name 模板（yt-dlp 单P会得到 PNA.xxx）
+            fix_single_page_names(out)
             # 生成 NFO + 规范封面命名（对齐 bili-sync-up 的附属文件）
             generate_nfo_and_covers(out, src)
             # 下载B站弹幕并转ASS（对齐 bili-sync-up 的 danmaku 功能）
@@ -681,13 +734,16 @@ def main():
             custom_dir = (src.get('cloud_dir') or '').strip()
             sub_dir = custom_dir if custom_dir else f'{platform}/{src["name"]}'
             rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
-            dir_id = cloud.ensure_dir(rel_dir)
-            # 上传该源所有文件（视频 + 元数据 sidecar），传完即删
+            # 上传该源所有文件（视频 + 元数据 sidecar），保留相对目录层级（对齐 bili-sync-up），传完即删
             for f in sorted(out.rglob('*')):
                 if f.is_file():
+                    relp = f.relative_to(out)
+                    rparent = '' if relp.parent.as_posix() in ('', '.') else relp.parent.as_posix()
+                    target_dir = rel_dir if not rparent else f'{rel_dir}/{rparent}'
+                    dir_id = cloud.ensure_dir(target_dir)
                     fid = cloud.upload(dir_id, str(f))
                     d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at) VALUES(?,?,?,?,?,?)',
-                            (str(f), rel_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S')))
+                            (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S')))
                     stats['uploaded'] += 1
                     f.unlink()  # 传完即删，本地不留存
             # 清理视频源本地目录里的空文件夹

@@ -435,32 +435,43 @@ def ytdlp_cmd(src, out, platform, fmt):
            '-f', fmt,
            '--download-archive', str(archive),
            '-o', str(out / out_tpl)]
-    # 下载选项（对齐 bili-sync-up 的源级开关）
+    # 下载选项（对齐 bili-sync-up 的源级开关，B站/外源通用）
+    sub_lang = (src.get('subtitle_language') or src.get('ai_subtitle_language') or '').strip()
     if src.get('download_subtitle', 1):
         cmd += ['--write-subs', '--write-auto-subs']
+        if sub_lang:
+            cmd += ['--sub-langs', sub_lang]
     if src.get('download_danmaku', 1):
         cmd += ['--write-comments']
     if src.get('audio_only'):
-        cmd += ['-f', 'bestaudio/best', '--extract-audio']
+        afmt = 'bestaudio[ext=m4a]/bestaudio' if src.get('audio_only_m4a_only') else 'bestaudio/best'
+        cmd += ['-f', afmt, '--extract-audio']
     else:
         cmd += ['--write-thumbnail', '--write-info-json', '--write-nfo', '--convert-nfo-and-info-json']
-    # 时长过滤（yt-dlp --match-filter）
+    # 过滤条件合并成一个 --match-filter（多个会被覆盖）
+    filters = []
     mn = src.get('min_duration') or 0
     mx = src.get('max_duration') or 0
-    filters = []
     if mn:
         filters.append(f'duration>={mn}')
     if mx:
         filters.append(f'duration<={mx}')
+    kf = (src.get('keyword_filters') or '').strip()
+    kws = [k.strip() for k in kf.split(',') if k.strip()]
+    if kws:
+        filters.append('title?=~(?i)(' + '|'.join(kws) + ')')
+    bl = (src.get('blacklist_keywords') or '').strip()
+    blws = [k.strip() for k in bl.split(',') if k.strip()]
+    if blws:
+        filters += [f'title!?=~(?i){k}' for k in blws]
+    pa = (src.get('published_after') or '').strip()
+    pb = (src.get('published_before') or '').strip()
+    if pa:
+        filters.append(f'upload_date>={pa.replace("-", "")}')
+    if pb:
+        filters.append(f'upload_date<={pb.replace("-", "")}')
     if filters:
         cmd += ['--match-filter', ' & '.join(filters)]
-    # 关键词过滤（标题包含白名单/不含黑名单）
-    kf = (src.get('keyword_filters') or '').strip()
-    if kf:
-        cmd += ['--match-filter', f'title?=~(?i)({ "|".join([k.strip() for k in kf.split(",") if k.strip()]) })']
-    bl = (src.get('blacklist_keywords') or '').strip()
-    if bl:
-        cmd += ['--reject-title', '|'.join([k.strip() for k in bl.split(',') if k.strip()])]
     # 凭证
     cred = src_credential(src, platform)
     cookie_file = None

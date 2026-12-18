@@ -86,11 +86,10 @@ function collectCookies(setCookies: string[]): Record<string, string> {
 
 /** 生成二维码（异步调 B站 API） */
 export async function biliQrGenerate(proxy?: SocksProxy): Promise<{ token: string; qr_url: string; expires_in: number }> {
-  const cookie = await getVisitorCookie(proxy);
   const res = await biliGet(
     'https://passport.bilibili.com/x/passport-login/web/qrcode/generate',
     proxy,
-    { Referer: 'https://www.bilibili.com/', ...(cookie ? { Cookie: cookie } : {}) },
+    { Referer: 'https://www.bilibili.com/' },
   );
   let data: any;
   try {
@@ -123,11 +122,10 @@ export async function biliQrPoll(
     return { status: 'expired', message: '二维码已过期' };
   }
   try {
-    const cookie = await getVisitorCookie(proxy);
     const res = await biliGet(
       `https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${encodeURIComponent(sess.qrcode_key)}`,
       proxy,
-      { Referer: 'https://www.bilibili.com/', ...(cookie ? { Cookie: cookie } : {}) },
+      { Referer: 'https://www.bilibili.com/' },
     );
     let data: any;
     try {

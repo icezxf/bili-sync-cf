@@ -311,8 +311,9 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
         cf = write_cookie_file(cred, platform)
         if cf:
             cmd += ['--cookies', str(cf)]
-    elif platform == 'B站' and SETTINGS.get('sessdata'):
-        cf = write_cookie_file(f'SESSDATA={SETTINGS["sessdata"]}', 'bili')
+    elif platform == 'B站':
+        _ck = bili_cookie_str()
+        cf = write_cookie_file(_ck, 'bili') if _ck else None
         if cf:
             cmd += ['--cookies', str(cf)]
     proxy = SETTINGS.get('network_proxy')
@@ -385,6 +386,17 @@ def write_cookie_file(content, name):
     return p
 
 
+def bili_cookie_str():
+    """组装 B 站完整 Cookie（SESSDATA 等），供 yt-dlp 使用。"""
+    parts = []
+    for key, name in [('sessdata','SESSDATA'), ('bili_jct','bili_jct'), ('buvid3','buvid3'),
+                      ('buvid4','buvid4'), ('dedeuserid','DedeUserID'), ('ac_time_value','ac_time_value')]:
+        v = SETTINGS.get(key)
+        if v:
+            parts.append(f'{name}={v}')
+    return '; '.join(parts)
+
+
 def src_credential(src, platform):
     """取该源专用凭证，没有则用全局设置。"""
     prop = src.get('property') or {}
@@ -441,23 +453,28 @@ def quality_to_format():
     hmax = {'8k': 4320, '4k': 2160, '1080p': 1080, '720p': 720, '480p': 480, '360p': 360}.get(str(vmax), 1080)
     hmin = {'360p': 360, '480p': 480, '720p': 720, '1080p': 1080, '4k': 2160}.get(str(vmin), 360)
     # 编解码器优先级
+    # 注意 yt-dlp 的 vcodec 形如 avc1.640032 / hev1.1.6... / av01.0.08M...
     codec_order = {
-        'av1_hev_avc': ['av01', 'hevc', 'h264'],
-        'hev_avc_av1': ['hevc', 'h264', 'av01'],
-        'avc_only': ['h264'],
-    }.get(str(codec), ['av01', 'hevc', 'h264'])
+        'av1_hev_avc': ['av01', 'hev', 'avc'],
+        'hev_avc_av1': ['hev', 'avc', 'av01'],
+        'avc_only': ['avc'],
+    }.get(str(codec), ['av01', 'hev', 'avc'])
     # 杜比/HDR/HiRes 过滤
     no_dolby = SETTINGS.get('no_dolby_video') or SETTINGS.get('no_dolby_audio')
     no_hdr = SETTINGS.get('no_hdr')
     no_hires = SETTINGS.get('no_hires')
-    # 视频选择器：按高度范围 + 编码优先级
+    # 视频选择器：按高度范围 + 编码优先级（yt-dlp 过滤器需分开写 [a][b]）
     vparts = []
     for c in codec_order:
-        cond = f'height>={hmin}&height<={hmax}&vcodec^={c}'
+        base = f'bestvideo[height>={hmin}][height<={hmax}][vcodec^={c}]'
         if no_hdr:
-            cond += '&hdr:none'
-        vparts.append(f'bestvideo[{cond}]')
-    vsel = '/'.join(vparts) + f'/bestvideo[height>={hmin}&height<={hmax}]/bestvideo'
+            vparts.append(base + '[dynamic_range=SDR]')
+        vparts.append(base)
+    vparts.append(f'bestvideo[height>={hmin}][height<={hmax}]')
+    if no_hdr:
+        vparts.append(f'bestvideo[height>={hmin}][height<={hmax}][dynamic_range=SDR]')
+    vparts.append('bestvideo')
+    vsel = '/'.join(vparts)
     # 音频选择器
     aparts = []
     if not no_hires:
@@ -541,9 +558,9 @@ def ytdlp_cmd(src, out, platform, fmt):
         if cookie_file:
             cmd += ['--cookies', str(cookie_file)]
     elif platform == 'B站':
-        sess = SETTINGS.get('sessdata')
-        if sess:
-            cookie_file = write_cookie_file(f'SESSDATA={sess}', 'bili')
+        _ck = bili_cookie_str()
+        if _ck:
+            cookie_file = write_cookie_file(_ck, 'bili')
             if cookie_file:
                 cmd += ['--cookies', str(cookie_file)]
     elif platform == 'YouTube':

@@ -5,7 +5,6 @@
  */
 import { qrStart, qrPoll } from "./qr139";
 import { biliQrGenerate, biliQrPoll } from "./qr_bili";
-import type { SocksProxy } from "./socks_http";
 import { makeToken, verifyToken, bearer } from "./auth";
 
 export interface Env {
@@ -15,28 +14,6 @@ export interface Env {
 
 const DEFAULT_PASSWORD = "admin123";
 
-
-/** 读取B站扫码 SOCKS5 代理配置（settings: bili_socks5_*） */
-async function getBiliSocksProxy(env: Env): Promise<SocksProxy | undefined> {
-  const rows = await env.DB.prepare(
-    "SELECT key,value FROM settings WHERE key IN ('bili_socks5_host','bili_socks5_port','bili_socks5_user','bili_socks5_pass')"
-  ).all();
-  const map: Record<string, string> = {};
-  for (const r of rows.results as any[]) {
-    let v = r.value;
-    try { v = JSON.parse(v); } catch { /* raw */ }
-    map[r.key] = String(v ?? '');
-  }
-  const host = (map['bili_socks5_host'] || '').trim();
-  if (!host) return undefined;
-  const port = parseInt((map['bili_socks5_port'] || '1080').trim(), 10) || 1080;
-  return {
-    host,
-    port,
-    username: map['bili_socks5_user'] || '',
-    password: map['bili_socks5_pass'] || '',
-  };
-}
 
 async function getPassword(env: Env): Promise<string> {
   const row = await env.DB.prepare("SELECT value FROM settings WHERE key='admin_password'").first<{ value: string }>();
@@ -182,14 +159,12 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
 
   // B站扫码登录
   if (path === "/api/bili/qr/start" && method === "POST") {
-    const proxy = await getBiliSocksProxy(env);
-    const r = await biliQrGenerate(proxy);
-    return json({ success: true, token: r.token, qr_url: r.qr_url, message: "请用 B站 App 扫码", viaProxy: !!proxy });
+    const r = await biliQrGenerate();
+    return json({ success: true, token: r.token, qr_url: r.qr_url, message: "请用 B站 App 扫码" });
   }
   if (path === "/api/bili/qr/poll" && method === "POST") {
     const body = await request.json() as any;
-    const proxy = await getBiliSocksProxy(env);
-    const r = await biliQrPoll(body.token || "", proxy);
+    const r = await biliQrPoll(body.token || "");
     if (r.status === "success" && r.credential) {
       const entries = Object.entries(r.credential).filter(([k, v]) => k && v);
       for (const [k, v] of entries) {
@@ -200,164 +175,6 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       }
     }
     return json({ success: true, ...r });
-  }
-
-  // 诊断：完整 SOCKS5 + tls.connect({socket}) 分步
-  if (path === "/api/diag/nodesocks" && method === "GET") {
-    const target = url.searchParams.get("host") || "passport.bilibili.com";
-    const rpath = url.searchParams.get("path") || "/";
-    const proxy = await getBiliSocksProxy(env);
-    if (!proxy) return json({ success: false, error: "no proxy config" });
-    const steps: string[] = [];
-    try {
-      // @ts-ignore
-      const net: any = await import('node:net');
-      // @ts-ignore
-      const tls: any = await import('node:tls');
-      const result: any = await new Promise((resolve) => {
-        const done = (ok: boolean, extra: any) => resolve({ ok, steps, ...extra });
-        const to = setTimeout(() => done(false, { step: 'timeout' }), 15000);
-        let sock: any;
-        try {
-          sock = net.connect({ host: proxy.host, port: proxy.port });
-        } catch (e) { clearTimeout(to); return done(false, { step: 'net-sync', error: String(e) }); }
-        let buf = new Uint8Array(0);
-        const waiters: Array<() => void> = [];
-        const wake = () => { const w = waiters.slice(); waiters.length = 0; w.forEach((f) => f()); };
-        sock.on('data', (d: any) => { const b = d instanceof Uint8Array ? d : new Uint8Array(d); const m = new Uint8Array(buf.length + b.length); m.set(buf); m.set(b, buf.length); buf = m; wake(); });
-        sock.on('error', (e: any) => { clearTimeout(to); done(false, { step: 'sock-error', error: String(e) }); });
-        const readN = async (n: number): Promise<Uint8Array> => {
-          while (buf.length < n) { if (sock.destroyed) throw new Error('closed'); await new Promise<void>((r) => waiters.push(r)); }
-          const out = buf.slice(0, n); buf = buf.slice(n); return out;
-        };
-        (async () => {
-          steps.push('net-connected-wait');
-          await new Promise<void>((res, rej) => { sock.once('connect', () => res()); sock.once('error', (e: any) => rej(e)); });
-          steps.push('tcp-ok');
-          const u = new TextEncoder().encode(proxy.username || '');
-          const pw = new TextEncoder().encode(proxy.password || '');
-          sock.write(new Uint8Array([5, 2, 0, 2]));
-          let g = await readN(2); steps.push('greet-' + g[1]);
-          if (g[1] === 2) {
-            const auth = new Uint8Array(3 + u.length + pw.length);
-            auth[0] = 1; auth[1] = u.length; auth.set(u, 2); auth[2 + u.length] = pw.length; auth.set(pw, 3 + u.length);
-            sock.write(auth);
-            const ar = await readN(2); steps.push('auth-' + ar[1]);
-          }
-          const hb = new TextEncoder().encode(target);
-          const req = new Uint8Array(5 + hb.length + 2);
-          req[0] = 5; req[1] = 1; req[2] = 0; req[3] = 3; req[4] = hb.length; req.set(hb, 5);
-          req[5 + hb.length] = 443 >> 8; req[6 + hb.length] = 443 & 0xff;
-          sock.write(req);
-          const cr = await readN(4); steps.push('socks-connect-' + cr[1]);
-          const atyp = cr[3];
-          if (atyp === 1) await readN(6);
-          else if (atyp === 3) { const l = await readN(1); await readN(l[0] + 2); }
-          else if (atyp === 4) await readN(18);
-          steps.push('socks-done');
-          // detach listeners
-          sock.removeAllListeners?.('data');
-          sock.removeAllListeners?.('error');
-          let ts: any;
-          try {
-            ts = tls.connect({ socket: sock, servername: target, host: target, rejectUnauthorized: false });
-          } catch (e) { clearTimeout(to); return done(false, { step: 'tls-sync', error: String(e) }); }
-          ts.on('error', (e: any) => { clearTimeout(to); done(false, { step: 'tls-error', error: String(e) }); });
-          ts.once('secureConnect', () => {
-            steps.push('tls-secure');
-            clearTimeout(to);
-            try { ts.destroy(); sock.destroy(); } catch {}
-            done(true, {});
-          });
-        })().catch((e) => { clearTimeout(to); done(false, { step: 'async-error', error: String(e) }); });
-      });
-      return json({ success: true, ...result });
-    } catch (e) {
-      return json({ success: false, error: String(e), steps });
-    }
-  }
-
-  // 诊断：node:net / node:tls 分步连接
-  if (path === "/api/diag/nodeconn" && method === "GET") {
-    const host = url.searchParams.get("host") || "example.com";
-    const port = Number(url.searchParams.get("port") || "443");
-    const useTls = url.searchParams.get("tls") !== "0";
-    const servername = url.searchParams.get("servername") || host;
-    try {
-      // @ts-ignore
-      const net: any = await import('node:net');
-      // @ts-ignore
-      const tls: any = await import('node:tls');
-      const result: any = await new Promise((resolve) => {
-        const steps: string[] = [];
-        const done = (ok: boolean, extra: any) => resolve({ ok, steps, ...extra });
-        let sock: any;
-        try {
-          sock = net.connect({ host, port });
-        } catch (e) {
-          return done(false, { error: String(e), step: 'connect-sync' });
-        }
-        steps.push('connected-called');
-        const to = setTimeout(() => { try { sock?.destroy(); } catch {} done(false, { step: 'timeout' }); }, 12000);
-        sock.on('error', (e: any) => { clearTimeout(to); done(false, { step: 'socket-error', error: String(e) }); });
-        sock.on('connect', () => {
-          steps.push('tcp-connected');
-          if (!useTls) { clearTimeout(to); try { sock.destroy(); } catch {} return done(true, {}); }
-          try {
-            const ts = tls.connect({ socket: sock, servername, host: servername, rejectUnauthorized: false });
-            ts.on('error', (e: any) => { clearTimeout(to); done(false, { step: 'tls-error', error: String(e) }); });
-            ts.on('secureConnect', () => { steps.push('tls-secure'); clearTimeout(to); try { ts.destroy(); } catch {} done(true, {}); });
-          } catch (e) {
-            clearTimeout(to); done(false, { step: 'tls-sync', error: String(e) });
-          }
-        });
-      });
-      return json({ success: true, ...result });
-    } catch (e) {
-      return json({ success: false, error: String(e) });
-    }
-  }
-
-  // 诊断：直连 startTls 测试 SNI
-  if (path === "/api/diag/directtls" && method === "GET") {
-    const host = url.searchParams.get("host") || "www.baidu.com";
-    const sni = url.searchParams.get("sni") || undefined;
-    const dpath = url.searchParams.get("path") || "/";
-    try {
-      const { directTlsGet } = await import("./socks_http");
-      const r = await directTlsGet(host, dpath, sni);
-      return json({ success: true, ...r });
-    } catch (e) {
-      return json({ success: false, error: String(e) });
-    }
-  }
-
-  // 诊断：node:tls 可用性
-  if (path === "/api/diag/nodessl" && method === "GET") {
-    try {
-      // @ts-ignore
-      const net: any = await import('node:net');
-      // @ts-ignore
-      const tls: any = await import('node:tls');
-      return json({ success: true, net: Object.keys(net).slice(0, 12), tls: Object.keys(tls).slice(0, 12) });
-    } catch (e) {
-      return json({ success: false, error: String(e) });
-    }
-  }
-
-  // 诊断：经 SOCKS5 代理请求任意 host（排障用）
-  if (path === "/api/diag/socks" && method === "GET") {
-    const host = url.searchParams.get("host") || "passport.bilibili.com";
-    const rpath = url.searchParams.get("path") || "/";
-    const proxy = await getBiliSocksProxy(env);
-    if (!proxy) return json({ success: false, error: "未配置 bili_socks5_host" });
-    try {
-      const { socks5HttpRequestNode } = await import("./socks_http");
-      const r = await socks5HttpRequestNode(proxy, host, "GET", rpath, { "User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/" });
-      return json({ success: true, status: r.status, headers: r.headers.slice(0, 20), body: r.body.slice(0, 500) });
-    } catch (e) {
-      return json({ success: false, error: String(e) });
-    }
   }
 
   // 移动云盘扫码登录
@@ -558,7 +375,6 @@ const SETGROUPS=[
  {id:'danmaku',ico:'💬',name:'弹幕设置',fields:[['danmaku_duration','弹幕持续时间(秒)','number','8'],['danmaku_font','字体','text','SimHei'],['danmaku_font_size','字体大小','number','25'],['danmaku_width_ratio','宽度比例','number','0.8'],['danmaku_horizontal_gap','水平间距','number','6'],['danmaku_lane_size','轨道高度','number','30'],['danmaku_float_percentage','滚动弹幕比例','number','0.8'],['danmaku_bottom_percentage','底部弹幕比例','number','0.1'],['danmaku_opacity','透明度','number','1'],['danmaku_outline','描边','number','1'],['danmaku_time_offset','时间偏移','number','0'],['danmaku_bold','粗体','bool'],['danmaku_update_enabled','启用弹幕更新','bool'],['danmaku_update_fresh_days','新视频更新天数','number','7'],['danmaku_update_fresh_interval_hours','新视频更新间隔(时)','number','6'],['danmaku_update_mature_days','成熟视频天数','number','30'],['danmaku_update_mature_interval_days','成熟视频更新间隔(天)','number','3'],['danmaku_update_cold_days','冷门视频天数','number','90'],['danmaku_update_cold_interval_days','冷门视频更新间隔(天)','number','15']]},
  {id:'cred',ico:'🔑',name:'B站凭证',fields:[['sessdata','SESSDATA','password'],['bili_jct','bili_jct','password'],['buvid3','buvid3','password'],['dedeuserid','DedeUserID','text'],['ac_time_value','ac_time_value','password'],['buvid4','buvid4','password'],['dedeuserid_ck_md5','DedeUserID__ckMd5','password']]},
  {id:'platform',ico:'🌐',name:'平台凭证',fields:[['youtube_cookies','YouTube cookies.txt(Netscape)','textarea'],['douyin_cookie','抖音 Cookie','password'],['tiktok_cookie','TikTok Cookie','password'],['network_proxy','网络代理地址','text'],['ai_subtitle_language','AI字幕语言','text','zh-CN']]},
- {id:'biliproxy',ico:'🧦',name:'B站扫码代理',fields:[['bili_socks5_host','SOCKS5 主机','text',''],['bili_socks5_port','SOCKS5 端口','text','2026'],['bili_socks5_user','SOCKS5 用户名','text',''],['bili_socks5_pass','SOCKS5 密码','password','']]},
  {id:'risk',ico:'🛡️',name:'风控设置',fields:[['large_submission_threshold','大量视频UP主阈值','number','100'],['base_request_delay','基础请求间隔(ms)','number','200'],['source_delay','源之间延迟(秒)','number','2'],['submission_source_delay','投稿源延迟(秒)','number','2'],['dynamic_api_delay_multiplier','动态API延迟倍数','number','1'],['batch_size','批量大小','number','20'],['batch_delay_seconds','批量间隔(秒)','number','1'],['max_delay_multiplier','最大延迟倍数','number','5'],['auto_backoff_base_seconds','退避基数(秒)','number','1'],['auto_backoff_max_multiplier','退避最大倍数','number','10'],['large_source_download_threshold','大源下载阈值','number','200'],['large_source_max_videos_per_round','大源每轮最大视频','number','50'],['large_source_max_pages_per_round','大源每轮最大分页','number','100'],['large_source_concurrent_video','大源并发视频','number','2'],['large_source_concurrent_page','大源并发分页','number','2'],['enable_progressive_delay','渐进式延迟','bool'],['enable_dynamic_api_delay','动态API延迟','bool'],['enable_batch_processing','批量处理','bool'],['enable_auto_backoff','自动退避','bool'],['enable_large_source_download_limit','大源下载限制','bool'],['large_submission_delay_multiplier','大量投稿延迟倍数','number','3'],['large_source_download_page_threshold','大源下载分页阈值','number','50'],['large_source_playurl_limit','大源playurl限制','number','20'],['large_source_playurl_duration_ms','大源playurl时长(ms)','number','200'],['enable_incremental_fetch','启用增量获取','bool'],['incremental_fallback_to_full','增量回退全量','bool'],['audio_only_use_low_qn_for_playurl','仅音频用低质量playurl','bool']]},
  {id:'captcha',ico:'🔐',name:'验证码风控',fields:[['risk_control_enabled','启用风控验证','bool'],['risk_control_timeout','验证超时(秒)','number','30'],['auto_solve_api_key','验证码服务API Key','password'],['auto_solve_max_retries','最大重试','number','3'],['auto_solve_timeout','打码超时(秒)','number','30']]},
  {id:'aria2',ico:'📦',name:'Aria2监控',fields:[['enable_aria2_health_check','启用健康检查','bool'],['aria2_health_check_interval','检查间隔(秒)','number','60'],['enable_aria2_auto_restart','启用自动重启','bool']]},

@@ -3,9 +3,10 @@
  * 调 passport.bilibili.com 的 qrcode/generate + qrcode/poll
  * 成功后从 Set-Cookie 提取 SESSDATA/bili_jct/buvid3/DedeUserID 等
  *
- * 可选 SOCKS5 代理：Worker 机房 IP 被 B站 412 风控时，经代理出网。
+ * 关键：不用 fetch（Worker fetch 出口 IP 被 B站 412 风控），改用
+ * cloudflare:sockets 的 TCP socket 直连 TLS（出口 IP 不同、不被拦）。
  */
-import { directTlsRequest, socks5HttpRequest, type SocksProxy } from './socks_http';
+import { directTlsRequest } from './socks_http';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
@@ -17,55 +18,20 @@ interface BiliGetResult {
   setCookies: string[];
 }
 
-/** 统一的 B站 GET 请求：有代理走 SOCKS5，无代理回退直连 fetch */
-async function biliGet(
-  url: string,
-  proxy?: SocksProxy,
-  headers: Record<string, string> = {},
-): Promise<BiliGetResult> {
+/** B站 GET 请求：优先直连 TLS socket；失败再回退 fetch */
+async function biliGet(url: string, headers: Record<string, string> = {}): Promise<BiliGetResult> {
   const allHeaders: Record<string, string> = { 'User-Agent': UA, ...headers };
-  // 优先走直连 TLS socket（Worker fetch 出口 IP 被 B站 412 风控；TCP socket 出口不被拦）
+  const u = new URL(url);
   try {
-    const u = new URL(url);
     const res = await directTlsRequest(u.hostname, u.pathname + u.search, 'GET', allHeaders, undefined, 20000);
     const setCookies = res.headers.filter(([k]) => k === 'set-cookie').map(([, v]) => v);
     return { status: res.status, text: res.body, setCookies };
   } catch (e) {
-    if (proxy && proxy.host) {
-      const u = new URL(url);
-      const res = await socks5HttpRequest(proxy, u.hostname, 'GET', u.pathname + u.search, allHeaders);
-      const setCookies = res.headers.filter(([k]) => k === 'set-cookie').map(([, v]) => v);
-      return { status: res.status, text: res.body, setCookies };
-    }
-    throw e;
-  }
-  const resp = await fetch(url, { headers: allHeaders });
-  const text = await resp.text();
-  const hdrs = resp.headers as Headers & { getAll?: (n: string) => string[] };
-  const raw = hdrs.getAll ? hdrs.getAll('set-cookie') : [hdrs.get('set-cookie') || ''];
-  return { status: resp.status, text, setCookies: raw.filter((x) => !!x) };
-}
-
-// 访客 Cookie 缓存（避免每次轮询都访问 B站主页）
-let visitorCache: { cookie: string; at: number } = { cookie: '', at: 0 };
-
-/** 访问 B站主页获取 buvid3 等访客 Cookie */
-async function getVisitorCookie(proxy?: SocksProxy): Promise<string> {
-  if (visitorCache.cookie && Date.now() - visitorCache.at < 10 * 60 * 1000) {
-    return visitorCache.cookie;
-  }
-  try {
-    const res = await biliGet('https://www.bilibili.com/', proxy, { Accept: 'text/html' });
-    const cookies: string[] = [];
-    for (const line of res.setCookies) {
-      const kv = String(line).split(';')[0].trim();
-      if (/^(buvid3|b_nut|buvid4|bili_ticket)=/.test(kv)) cookies.push(kv);
-    }
-    const cookie = cookies.join('; ');
-    if (cookie) visitorCache = { cookie, at: Date.now() };
-    return cookie;
-  } catch {
-    return '';
+    const resp = await fetch(url, { headers: allHeaders });
+    const text = await resp.text();
+    const hdrs = resp.headers as Headers & { getAll?: (n: string) => string[] };
+    const raw = hdrs.getAll ? hdrs.getAll('set-cookie') : [hdrs.get('set-cookie') || ''];
+    return { status: resp.status, text, setCookies: raw.filter((x) => !!x) };
   }
 }
 
@@ -84,18 +50,17 @@ function collectCookies(setCookies: string[]): Record<string, string> {
   return out;
 }
 
-/** 生成二维码（异步调 B站 API） */
-export async function biliQrGenerate(proxy?: SocksProxy): Promise<{ token: string; qr_url: string; expires_in: number }> {
+/** 生成二维码 */
+export async function biliQrGenerate(): Promise<{ token: string; qr_url: string; expires_in: number }> {
   const res = await biliGet(
     'https://passport.bilibili.com/x/passport-login/web/qrcode/generate',
-    proxy,
     { Referer: 'https://www.bilibili.com/' },
   );
   let data: any;
   try {
     data = JSON.parse(res.text);
   } catch {
-    throw new Error(`B站返回了非JSON响应 (HTTP ${res.status})，可能是IP被风控，请配置 SOCKS5 代理`);
+    throw new Error(`B站返回了非JSON响应 (HTTP ${res.status})，可能是IP被风控`);
   }
   if (data?.code !== 0 || !data?.data?.qrcode_key) {
     throw new Error(`B站二维码生成失败: ${data?.code} ${data?.message}`);
@@ -110,7 +75,6 @@ export async function biliQrGenerate(proxy?: SocksProxy): Promise<{ token: strin
 /** 轮询扫码状态 */
 export async function biliQrPoll(
   token: string,
-  proxy?: SocksProxy,
 ): Promise<{ status: string; message: string; credential?: Record<string, string> }> {
   let sess: BiliSession;
   try {
@@ -124,7 +88,6 @@ export async function biliQrPoll(
   try {
     const res = await biliGet(
       `https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${encodeURIComponent(sess.qrcode_key)}`,
-      proxy,
       { Referer: 'https://www.bilibili.com/' },
     );
     let data: any;

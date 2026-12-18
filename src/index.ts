@@ -7,9 +7,6 @@
 export interface Env {
   DB: D1Database;
   APP_TITLE: string;
-  GH_DISPATCH_TOKEN: string;
-  GH_REPO: string;
-  SYNC_API_SECRET: string;
 }
 
 function json(data: unknown, status = 200): Response {
@@ -104,30 +101,14 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     return json({ success: true, data: results });
   }
 
-  // 触发同步（调 GitHub Actions workflow_dispatch）
+  // 触发同步：往 D1 插一条 pending 任务，Actions 定时轮询并执行（无需 GitHub token）
   if (path === "/api/sync/trigger" && method === "POST") {
-    const resp = await fetch(
-      `https://api.github.com/repos/${env.GH_REPO}/actions/workflows/sync.yml/dispatches`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
-          "User-Agent": "bili-sync-cf",
-        },
-        body: JSON.stringify({ ref: "main" }),
-      }
-    );
-    if (!resp.ok) return json({ success: false, error: `GitHub dispatch ${resp.status}: ${await resp.text()}` }, 500);
     await db.prepare("INSERT INTO sync_jobs(status,trigger,started_at) VALUES('pending','manual',?)").bind(now()).run();
-    return json({ success: true, message: "同步任务已触发" });
+    return json({ success: true, message: "同步任务已排队，将在下次 Actions 运行时执行" });
   }
 
-  // Actions 回写状态（带共享密钥）
+  // Actions 回写状态
   if (path === "/api/sync/report" && method === "POST") {
-    const secret = request.headers.get("X-Sync-Secret");
-    if (secret !== env.SYNC_API_SECRET) return json({ success: false, error: "unauthorized" }, 401);
     const body = await request.json() as any;
     await db.prepare(
       "UPDATE sync_jobs SET status=?,finished_at=?,summary=?,error=? WHERE id=(SELECT id FROM sync_jobs WHERE status IN ('pending','running') ORDER BY id DESC LIMIT 1)"

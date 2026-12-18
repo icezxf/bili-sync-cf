@@ -10,7 +10,6 @@ database_id = "9015631e-83e4-44d0-a046-74c888d80dc6"
 [vars]
 APP_TITLE = "Bili Sync CF"
 
-# GitHub 触发同步所需的配置通过 secrets 设置（wrangler secret put）：
-# GH_DISPATCH_TOKEN - 有 actions:write 权限的 token（已设为 GitHub secret）
-# GH_REPO           - icezxf/bili-sync-cf
-# SYNC_API_SECRET   - Worker API 调用的共享密钥（Actions 回写状态时用）
+# 说明：Worker 不需要任何 secret。"立即同步"只往 D1 插 pending 任务，
+# GitHub Actions 定时轮询 D1 发现 pending 就执行。Actions 所需的 CF_* secrets
+# 已配置在 GitHub 仓库（CF_ACCOUNT_ID / CF_API_TOKEN / CF_D1_ID）。

@@ -31,7 +31,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install deps
-        run: pip install requests yt-dlp
+        run: pip install requests yt-dlp pysocks
 
       - name: Read config from D1
         id: config

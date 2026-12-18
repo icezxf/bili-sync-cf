@@ -245,9 +245,11 @@ def main():
                    '--write-info-json', '--write-thumbnail', '--write-subs', '--write-auto-subs',
                    '--write-nfo', '--convert-nfo-and-info-json', '-o', str(out / '%(title)s.%(ext)s'), url]
             subprocess.run(cmd, check=True, timeout=1800, capture_output=True)
-            # 4平台分目录：BiliSync/<平台>/<源名称>/视频文件（含字幕/NFO/封面等附属文件）
+            # 云盘目录：优先用源单独设置的 cloud_dir，否则按平台/源名自动分（4平台分开）
             platform = platform_of(src)
-            rel_dir = '/'.join([p for p in [remote_root, platform, src['name']] if p])
+            custom_dir = (src.get('cloud_dir') or '').strip()
+            sub_dir = custom_dir if custom_dir else f'{platform}/{src["name"]}'
+            rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
             dir_id = cloud.ensure_dir(rel_dir)
             # 上传该源所有文件（视频 + 元数据 sidecar），传完即删
             for f in sorted(out.rglob('*')):

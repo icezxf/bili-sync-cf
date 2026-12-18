@@ -9,7 +9,8 @@ CREATE TABLE IF NOT EXISTS sources (
   enabled INTEGER NOT NULL DEFAULT 1,
   source_id TEXT,                  -- B站 UP mid / fav id / 外源 URL 或频道 ID
   path TEXT NOT NULL DEFAULT '',   -- 本地下载根目录（Actions 用）
-  property TEXT,                   -- 额外配置 JSON
+  cloud_dir TEXT NOT NULL DEFAULT '', -- 该源的云盘目录（留空则按平台自动分）
+  property TEXT,                   -- 额外配置 JSON：凭证、下载选项等
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

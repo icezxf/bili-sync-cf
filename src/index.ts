@@ -3,6 +3,7 @@
  * 前端：视频源/设置/云盘/状态管理页（bili-sync-up 风格）
  * 后端重活：GitHub Actions 负责下载+上传移动云盘
  */
+import { qrStart, qrPoll } from "./qr139";
 
 export interface Env {
   DB: D1Database;
@@ -56,16 +57,24 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
   // 添加/更新视频源
   if (path === "/api/sources" && method === "POST") {
     const body = await request.json() as any;
-    if (!body.type || !body.name) return json({ success: false, error: "缺少 type/name" }, 400);
-    await db.prepare(
-      `INSERT INTO sources (type,name,enabled,source_id,path,property,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?)
-       ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,
-         source_id=excluded.source_id,path=excluded.path,property=excluded.property,updated_at=excluded.updated_at`
-    ).bind(
-      body.type, body.name, body.enabled ? 1 : 0, body.source_id || "", body.path || "",
-      JSON.stringify(body.property || {}), now(), now()
-    ).run();
+    const hasId = body.id !== undefined && body.id !== null;
+    if (!hasId && (!body.type || !body.name)) return json({ success: false, error: "缺少 type/name" }, 400);
+    if (hasId) {
+      await db.prepare(
+        `UPDATE sources SET name=?,enabled=?,source_id=?,path=?,cloud_dir=?,property=?,updated_at=? WHERE id=?`
+      ).bind(
+        body.name, body.enabled ? 1 : 0, body.source_id || "", body.path || "",
+        body.cloud_dir || "", JSON.stringify(body.property || {}), now(), body.id
+      ).run();
+    } else {
+      await db.prepare(
+        `INSERT INTO sources (type,name,enabled,source_id,path,cloud_dir,property,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?)`
+      ).bind(
+        body.type, body.name, body.enabled ? 1 : 0, body.source_id || "", body.path || "",
+        body.cloud_dir || "", JSON.stringify(body.property || {}), now(), now()
+      ).run();
+    }
     return json({ success: true });
   }
   // 删除视频源
@@ -93,6 +102,23 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       ).bind(k, JSON.stringify(v), now()).run();
     }
     return json({ success: true });
+  }
+
+  // 移动云盘扫码登录
+  if (path === "/api/qr/start" && method === "POST") {
+    const r = qrStart();
+    return json({ success: true, token: r.token, qr_url: r.qr_url, message: "请用移动云盘 App 扫码", expires_in: r.expires_in });
+  }
+  if (path === "/api/qr/poll" && method === "POST") {
+    const body = await request.json() as any;
+    const r = await qrPoll(body.token || "");
+    if (r.status === "success" && r.authorization) {
+      await db.prepare(
+        `INSERT INTO settings(key,value,updated_at) VALUES('mobile139_auth',?,?)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`
+      ).bind(JSON.stringify(r.authorization), now()).run();
+    }
+    return json({ success: true, ...r });
   }
 
   // 同步状态 / 记录
@@ -132,91 +158,106 @@ const INDEX_HTML = `<!DOCTYPE html>
 <style>
 :root{--bg:#f6f8fa;--card:#fff;--text:#1f2328;--muted:#656d76;--border:#d0d7de;--primary:#0969da;--primary-bg:#ddf4ff;--danger:#cf222e;--success:#1a7f37;--shadow:0 1px 3px rgba(0,0,0,.06);--sidebar:#fff}
 [data-theme=dark]{--bg:#0d1117;--card:#161b22;--text:#e6edf3;--muted:#8b949e;--border:#30363d;--primary:#4493f8;--primary-bg:#12283f;--danger:#f85149;--success:#3fb950;--shadow:0 1px 3px rgba(0,0,0,.3);--sidebar:#161b22}
-*{box-sizing:border-box}html,body{margin:0;padding:0}
-body{background:var(--bg);color:var(--text);font:14px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
-.app{display:flex;min-height:100vh}
-.sidebar{width:220px;flex-shrink:0;background:var(--sidebar);border-right:1px solid var(--border);display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
-.brand{padding:20px 18px;font-size:17px;font-weight:700;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px}
-.brand .cloud{color:var(--primary)}
-.nav{flex:1;padding:12px 8px;overflow-y:auto}
-.nav-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;cursor:pointer;color:var(--muted);margin-bottom:2px;user-select:none}
+*{box-sizing:border-box}html,body{margin:0;padding:0}body{background:var(--bg);color:var(--text);font:14px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+.app{display:flex;min-height:100vh}.sidebar{width:210px;flex-shrink:0;background:var(--sidebar);border-right:1px solid var(--border);display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+.brand{padding:20px 16px;font-size:16px;font-weight:700;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px}
+.nav{flex:1;padding:10px 8px;overflow-y:auto}.nav-item{display:flex;align-items:center;gap:9px;padding:9px 11px;border-radius:8px;cursor:pointer;color:var(--muted);margin-bottom:2px;user-select:none;font-size:13px}
 .nav-item:hover{background:var(--bg)}.nav-item.active{background:var(--primary-bg);color:var(--primary);font-weight:600}
-.nav-item .ico{font-size:16px;width:20px;text-align:center}
+.nav-item .ico{font-size:15px;width:19px;text-align:center}.nav-sec{padding:12px 12px 4px;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
 .sidebar-footer{padding:12px;border-top:1px solid var(--border)}
-.main{flex:1;min-width:0;padding:24px 28px;max-width:1100px}
-.topbar{display:none}
+.main{flex:1;min-width:0;padding:24px 28px;max-width:1100px}.topbar{display:none}
 .page-head{margin-bottom:20px}.page-head h1{font-size:22px;margin:0 0 4px}.page-head p{color:var(--muted);margin:0;font-size:13px}
 .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:18px;margin-bottom:16px;box-shadow:var(--shadow)}
 .card h2{font-size:15px;margin:0 0 14px;display:flex;align-items:center;gap:8px}
 label{display:block;margin:12px 0 5px;color:var(--muted);font-size:13px}
-input,select{width:100%;padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font-size:14px;outline:none}
-input:focus,select:focus{border-color:var(--primary)}
+input,select,textarea{width:100%;padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font-size:14px;outline:none;font-family:inherit}
+input:focus,select:focus,textarea:focus{border-color:var(--primary)}textarea{min-height:80px;resize:vertical}
 input[type=checkbox]{width:auto;accent-color:var(--primary)}
 button{padding:9px 16px;border:0;border-radius:8px;background:var(--primary);color:#fff;cursor:pointer;font-size:14px;font-weight:500}
-button:hover{opacity:.9}button:disabled{opacity:.5;cursor:not-allowed}
-button.danger{background:var(--danger)}button.ghost{background:transparent;color:var(--text);border:1px solid var(--border)}
-.row{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}.row>*{flex:1;min-width:120px}.row .act{flex:0 0 auto}
-table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:10px 8px;border-bottom:1px solid var(--border);text-align:left}
-th{color:var(--muted);font-weight:600}tr:last-child td{border-bottom:0}
+button:hover{opacity:.9}button:disabled{opacity:.5;cursor:not-allowed}button.danger{background:var(--danger)}button.ghost{background:transparent;color:var(--text);border:1px solid var(--border)}
+.row{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}.row>*{flex:1;min-width:130px}.row .act{flex:0 0 auto}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:10px 8px;border-bottom:1px solid var(--border);text-align:left}th{color:var(--muted);font-weight:600}tr:last-child td{border-bottom:0}
 .badge{display:inline-block;padding:2px 9px;border-radius:12px;font-size:12px;background:var(--primary-bg);color:var(--primary)}
 .badge.ok{background:rgba(26,127,55,.12);color:var(--success)}.badge.bad{background:rgba(207,34,46,.12);color:var(--danger)}
 .stat{display:flex;gap:16px;flex-wrap:wrap}.stat .box{flex:1;min-width:110px;background:var(--bg);border-radius:10px;padding:14px;text-align:center}
 .stat .box b{display:block;font-size:22px;margin-bottom:2px}.stat .box span{color:var(--muted);font-size:12px}
 .muted{color:var(--muted);font-size:12px}.hint{background:var(--bg);border-radius:8px;padding:10px 12px;margin:10px 0;font-size:12px;color:var(--muted)}
+.qrbox{text-align:center;padding:16px}.qrbox img{max-width:220px;border:1px solid var(--border);border-radius:8px}
 .tabbar{display:none}
 @media(max-width:768px){
-  .sidebar{display:none}.main{padding:16px 14px 90px;max-width:100%}
-  .topbar{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:var(--sidebar);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:10}
-  .topbar b{font-size:16px}.theme-btn{background:transparent;border:1px solid var(--border);color:var(--text);padding:6px 12px}
-  .tabbar{display:flex;position:fixed;bottom:0;left:0;right:0;background:var(--sidebar);border-top:1px solid var(--border);z-index:20;padding-bottom:env(safe-area-inset-bottom)}
-  .tabbar .tab{flex:1;text-align:center;padding:10px 2px;color:var(--muted);font-size:11px;cursor:pointer}
-  .tabbar .tab.active{color:var(--primary);font-weight:600}.tabbar .tab .ico{display:block;font-size:19px;margin-bottom:2px}
-  .page-head h1{font-size:19px}.row>*{min-width:100%}.stat .box{min-width:calc(50% - 8px)}
+ .sidebar{display:none}.main{padding:16px 14px 90px;max-width:100%}
+ .topbar{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:var(--sidebar);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:10}
+ .topbar b{font-size:16px}.theme-btn{background:transparent;border:1px solid var(--border);color:var(--text);padding:6px 12px}
+ .tabbar{display:flex;position:fixed;bottom:0;left:0;right:0;background:var(--sidebar);border-top:1px solid var(--border);z-index:20;padding-bottom:env(safe-area-inset-bottom)}
+ .tabbar .tab{flex:1;text-align:center;padding:10px 2px;color:var(--muted);font-size:11px;cursor:pointer}.tabbar .tab.active{color:var(--primary);font-weight:600}
+ .tabbar .tab .ico{display:block;font-size:19px;margin-bottom:2px}.page-head h1{font-size:19px}
+ .row>*{min-width:100%}.stat .box{min-width:calc(50% - 8px)}
+ .setlayout{display:block!important}.setnav{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px;padding-bottom:4px}
+ .setnav .nav-item{white-space:nowrap;padding:7px 12px;margin:0}
 }
 </style></head><body>
 <div class="app">
-<aside class="sidebar">
-  <div class="brand"><span class="cloud">☁️</span> Bili Sync CF</div>
-  <nav class="nav" id="nav"></nav>
-  <div class="sidebar-footer"><button class="ghost" style="width:100%" onclick="toggleTheme()">🌓 切换主题</button></div>
-</aside>
-<div class="main">
-  <div class="topbar"><b>☁️ Bili Sync CF</b><button class="theme-btn" onclick="toggleTheme()">🌓</button></div>
-  <div id="pages"></div>
-</div>
-</div>
-<nav class="tabbar" id="tabbar"></nav>
+<aside class="sidebar"><div class="brand"><span style="color:var(--primary)">☁️</span> Bili Sync CF</div><nav class="nav" id="nav"></nav>
+<div class="sidebar-footer"><button class="ghost" style="width:100%" onclick="toggleTheme()">🌓 切换主题</button></div></aside>
+<div class="main"><div class="topbar"><b>☁️ Bili Sync CF</b><button class="theme-btn" onclick="toggleTheme()">🌓</button></div><div id="pages"></div></div>
+</div><nav class="tabbar" id="tabbar"></nav>
 <script>
 const PAGES=[
- {id:'sync',ico:'🚀',name:'同步控制',title:'同步控制',desc:'视频源与移动云盘同步',render:renderSync},
- {id:'sources',ico:'📺',name:'视频源',title:'视频源管理',desc:'B站 / YouTube / 抖音 / TikTok',render:renderSources},
- {id:'cloud',ico:'☁️',name:'移动云盘',title:'移动云盘设置',desc:'中国移动云盘（139）授权与目录',render:renderCloud},
- {id:'settings',ico:'⚙️',name:'设置',title:'设置',desc:'同步参数与通知',render:renderSettings},
+ {id:'sync',ico:'🚀',name:'同步',title:'同步控制',desc:'视频源与移动云盘同步',render:renderSync},
+ {id:'sources',ico:'📺',name:'视频源',title:'视频源管理',desc:'B站 / YouTube / 抖音 / TikTok，4平台分开',render:renderSources},
+ {id:'settings',ico:'⚙️',name:'设置',title:'设置',desc:'凭证、下载、推送、AI等全部配置',render:renderSettings},
+ {id:'qr',ico:'📱',name:'扫码',title:'扫码登录',desc:'移动云盘 / B站扫码授权',render:renderQr},
  {id:'status',ico:'📋',name:'状态',title:'同步状态',desc:'任务记录与云盘文件',render:renderStatus},
 ];
-let current='sync', ST={}, JOBS=[], FILES=[], SOURCES=[];
+const SETGROUPS=[
+ {id:'cloud',ico:'☁️',name:'移动云盘',fields:[['mobile139_enabled','启用云盘同步','bool'],['mobile139_auth','Authorization（可扫码自动填入）','password'],['mobile139_remote_root','云盘根目录','text','BiliSync']]},
+ {id:'naming',ico:'📝',name:'文件命名',fields:[['video_name','视频文件夹模板','text','{{upper_name}}/{{title}}'],['page_name','单P文件名模板','text','{{pubtime}}-{{title}}'],['multi_page_name','多P文件名模板','text','P{{pid_pad}}.{{ptitle}}'],['bangumi_name','番剧文件名模板','text','S{{season_pad}}E{{pid_pad}}'],['folder_structure','文件夹结构','text','Season {{season_pad}}'],['time_format','时间格式','text','%Y-%m-%d']]},
+ {id:'cred',ico:'🔑',name:'B站凭证',fields:[['sessdata','SESSDATA','password'],['bili_jct','bili_jct','password'],['buvid3','buvid3','password'],['dedeuserid','DedeUserID','text'],['ac_time_value','ac_time_value','password'],['buvid4','buvid4','password']]},
+ {id:'platform',ico:'🌐',name:'平台凭证',fields:[['youtube_cookies','YouTube cookies.txt（Netscape格式）','textarea'],['douyin_cookie','抖音 Cookie','password'],['tiktok_cookie','TikTok Cookie','password'],['network_proxy','网络代理地址','text']]},
+ {id:'download',ico:'⬇️',name:'下载设置',fields:[['ytdlp_format','视频格式','text','bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best'],['ytdlp_args','额外参数','text'],['timeout','单源超时（秒）','number','1800'],['concurrent_sources','同时处理源数','number','1']]},
+ {id:'risk',ico:'🛡️',name:'风控设置',fields:[['source_delay','源之间延迟（秒）','number','2'],['request_delay','请求间隔（毫秒）','number','200'],['max_retries','最大重试','number','3']]},
+ {id:'notify',ico:'🔔',name:'推送通知',fields:[['notify_channel','渠道','select:none,serverchan,serverchan3,wecom,webhook'],['serverchan_key','Server酱 SendKey','password'],['serverchan3_uid','Server酱3 UID','text'],['serverchan3_sendkey','Server酱3 SendKey','password'],['wecom_webhook','企业微信 Webhook','text'],['webhook_url','Webhook URL','text'],['webhook_bearer','Bearer Token','password'],['webhook_body','自定义 Body','textarea'],['notify_min_videos','最少新增视频','number','1']]},
+ {id:'ai',ico:'🤖',name:'AI重命名',fields:[['ai_rename_enabled','启用','bool'],['ai_provider','提供商','select:deepseek_web,deepseek,custom'],['ai_token','DeepSeek Web Token','password'],['ai_base_url','API Base URL','text','https://api.deepseek.com/v1'],['ai_api_key','API Key','password'],['ai_model','模型','text','deepseek-v4-flash'],['ai_timeout','超时（秒）','number','20'],['ai_video_prompt','命名提示词','textarea']]},
+ {id:'system',ico:'⚙️',name:'系统设置',fields:[['interval','扫描间隔（秒）','number','21600'],['theme','主题','select:auto,light,dark']]},
+];
+let current='sync',setGroup='cloud',ST={},JOBS=[],FILES=[],SOURCES=[],qrToken='',qrTimer=null,qrImg='';
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function toggleTheme(){const d=document.documentElement.dataset.theme==='dark'?'':'dark';document.documentElement.dataset.theme=d;localStorage.setItem('theme',d)}
-if(localStorage.getItem('theme')==='dark')document.documentElement.dataset.theme='dark';
+function applyTheme(){let t=ST.theme||'auto';if(t==='auto')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t==='dark'?'dark':''}
 async function api(p,o){const r=await fetch(p,o);const d=await r.json();return d.data??d}
 function renderNav(){document.getElementById('nav').innerHTML=PAGES.map(p=>'<div class="nav-item '+(p.id===current?'active':'')+'" onclick="go(\\''+p.id+'\\')"><span class="ico">'+p.ico+'</span>'+p.name+'</div>').join('');
 document.getElementById('tabbar').innerHTML=PAGES.map(p=>'<div class="tab '+(p.id===current?'active':'')+'" onclick="go(\\''+p.id+'\\')"><span class="ico">'+p.ico+'</span>'+p.name+'</div>').join('')}
 function go(id){current=id;renderNav();renderPage()}
 function renderPage(){const p=PAGES.find(x=>x.id===current);document.getElementById('pages').innerHTML='<div class="page-head"><h1>'+p.title+'</h1><p>'+p.desc+'</p></div>'+p.render()}
-function renderSync(){const last=JOBS[0];return '<div class="card"><h2>🚀 立即同步</h2><p class="muted">点击后任务排队，GitHub Actions 定时轮询执行（每6小时）。</p><button onclick="triggerSync()">立即同步</button> <span id="syncMsg" class="muted"></span></div>'+
-'<div class="card"><h2>📊 同步概览</h2><div class="stat"><div class="box"><b>'+SOURCES.length+'</b><span>视频源</span></div><div class="box"><b>'+FILES.length+'</b><span>云盘文件</span></div><div class="box"><b>'+(last?esc(last.status):'-')+'</b><span>最近状态</span></div></div></div>'+
-'<div class="card"><h2>📋 最近任务</h2>'+(JOBS.length?'<table><tr><th>时间</th><th>状态</th><th>触发</th></tr>'+JOBS.slice(0,8).map(j=>'<tr><td>'+esc(j.started_at)+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td></tr>').join('')+'</table>':'<p class="muted">暂无任务记录</p>')+'</div>'}
-function renderSources(){return '<div class="card"><h2>➕ 添加视频源</h2><div class="row"><select id="sType"><option value="submission">UP主投稿</option><option value="favorite">收藏夹</option><option value="watch_later">稍后再看</option><option value="collection">合集</option><option value="bangumi">番剧</option><option value="youtube">YouTube</option><option value="douyin">抖音</option><option value="tiktok">TikTok</option></select><input id="sName" placeholder="源名称"><input id="sId" placeholder="源ID/链接"><div class="act"><button onclick="addSource()">添加</button></div></div></div>'+
-'<div class="card"><h2>📺 视频源列表</h2>'+(SOURCES.length?'<table><tr><th>类型</th><th>名称</th><th>状态</th><th></th></tr>'+SOURCES.map(s=>'<tr><td>'+esc(s.type)+'</td><td>'+esc(s.name)+'</td><td>'+(s.enabled?'<span class="badge ok">启用</span>':'<span class="badge">停用</span>')+'</td><td><button class="danger" onclick="delSource('+s.id+')">删除</button></td></tr>').join('')+'</table>':'<p class="muted">还没有视频源</p>')+'</div>'}
-function renderCloud(){return '<div class="card"><h2>☁️ 移动云盘（139）</h2><div class="hint">把 Authorization 填在下方（base64 格式，可带 Basic 前缀），根目录建议填 BiliSync。</div><label>Authorization</label><input id="cAuth" type="password" value="'+esc(ST.mobile139_auth||'')+'" placeholder="base64(pc:手机号:token)"><label>云盘根目录</label><input id="cRoot" value="'+esc(ST.mobile139_remote_root||'')+'" placeholder="BiliSync"><label class="row" style="margin-top:14px"><input type="checkbox" id="cEnabled" '+(ST.mobile139_enabled?'checked':'')+'> 启用云盘同步</label><button style="margin-top:12px" onclick="saveCloud()">保存设置</button></div>'}
-function renderSettings(){return '<div class="card"><h2>⚙️ 同步设置</h2><div class="hint">留空用默认值。修改后保存。</div><label>yt-dlp 格式（可选）</label><input id="set_ytdlp_format" value="'+esc(ST.ytdlp_format||'')+'" placeholder="bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"><label>单源超时（秒）</label><input id="set_timeout" type="number" value="'+esc(ST.timeout||1800)+'"><button style="margin-top:12px" onclick="saveSettings()">保存设置</button></div>'}
-function renderStatus(){return '<div class="card"><h2>📋 任务记录</h2>'+(JOBS.length?'<table><tr><th>ID</th><th>状态</th><th>触发</th><th>开始</th><th>结束</th></tr>'+JOBS.map(j=>'<tr><td>'+j.id+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td><td>'+esc(j.started_at||'-')+'</td><td>'+esc(j.finished_at||'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无记录</p>')+'</div>'+
-'<div class="card"><h2>☁️ 云盘文件（最近100）</h2>'+(FILES.length?'<table><tr><th>文件名</th><th>云盘目录</th><th>大小</th></tr>'+FILES.map(f=>'<tr><td>'+esc(f.file_name)+'</td><td>'+esc(f.remote_path)+'</td><td>'+(f.size?Math.round(f.size/1024/1024)+'MB':'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无文件</p>')+'</div>'}
-async function loadAll(){const [s,j,f,src]=await Promise.all([api('/api/settings'),api('/api/jobs'),api('/api/cloud-files'),api('/api/sources')]);ST=s||{};JOBS=j||[];FILES=f||[];SOURCES=src||[];renderPage()}
+function renderSync(){const last=JOBS[0];return '<div class="card"><h2>🚀 立即同步</h2><p class="muted">排队后由 GitHub Actions 定时执行（每6小时）。4平台分开同步到云盘。</p><button onclick="triggerSync()">立即同步</button> <span id="syncMsg" class="muted"></span></div>'+
+'<div class="card"><h2>📊 概览</h2><div class="stat"><div class="box"><b>'+SOURCES.length+'</b><span>视频源</span></div><div class="box"><b>'+FILES.length+'</b><span>云盘文件</span></div><div class="box"><b>'+(last?esc(last.status):'-')+'</b><span>最近状态</span></div></div></div>'+
+'<div class="card"><h2>📋 最近任务</h2>'+(JOBS.length?'<table><tr><th>时间</th><th>状态</th><th>触发</th></tr>'+JOBS.slice(0,8).map(j=>'<tr><td>'+esc(j.started_at)+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
+function renderSources(){return '<div class="card"><h2>➕ 添加视频源</h2><div class="hint">云盘目录留空 → 自动按平台分（B站/YouTube/抖音/TikTok）。</div><div class="row"><select id="sType"><option value="submission">B站-UP主投稿</option><option value="favorite">B站-收藏夹</option><option value="watch_later">B站-稍后再看</option><option value="collection">B站-合集</option><option value="bangumi">B站-番剧</option><option value="youtube">YouTube</option><option value="douyin">抖音</option><option value="tiktok">TikTok</option></select><input id="sName" placeholder="源名称"><input id="sId" placeholder="源ID/链接"></div><div class="row" style="margin-top:10px"><input id="sCloudDir" placeholder="云盘目录（可选）"><div class="act"><button onclick="addSource()">添加</button></div></div></div>'+
+'<div class="card"><h2>📺 视频源列表</h2>'+(SOURCES.length?'<table><tr><th>平台/类型</th><th>名称</th><th>云盘目录</th><th>状态</th><th>操作</th></tr>'+SOURCES.map(s=>'<tr><td>'+esc(s.type)+'</td><td>'+esc(s.name)+'</td><td class="muted">'+esc(s.cloud_dir||(platformName(s.type)+' / '+s.name))+'</td><td>'+(s.enabled?'<span class="badge ok">启用</span>':'<span class="badge">停用</span>')+'</td><td><button class="ghost" onclick="editSource('+s.id+')">编辑</button> <button class="danger" onclick="delSource('+s.id+')">删</button></td></tr>').join('')+'</table>':'<p class="muted">还没有视频源</p>')+'</div><div id="editBox"></div>'}
+function platformName(t){return ['submission','favorite','watch_later','collection','bangumi'].includes(t)?'B站':t==='youtube'?'YouTube':t==='douyin'?'抖音':t==='tiktok'?'TikTok':t}
+function renderSettings(){const g=SETGROUPS.find(x=>x.id===setGroup)||SETGROUPS[0];return '<div class="setlayout" style="display:flex;gap:16px"><div class="setnav" style="width:150px;flex-shrink:0">'+SETGROUPS.map(x=>'<div class="nav-item '+(x.id===setGroup?'active':'')+'" onclick="setGroup=\\''+x.id+'\\';renderPage()"><span class="ico">'+x.ico+'</span>'+x.name+'</div>').join('')+'</div>'+
+'<div style="flex:1;min-width:0"><div class="card"><h2>'+g.ico+' '+g.name+'</h2>'+g.fields.map(f=>fieldHtml(f[0],f[1],f[2],f[3])).join('')+'<button style="margin-top:16px" onclick="saveGroup()">保存'+g.name+'</button></div></div></div>'}
+function fieldHtml(key,label,type,def){const v=ST[key]??def??'';if(type==='bool')return '<label class="row" style="margin:10px 0"><input type="checkbox" id="f_'+key+'" '+(v?'checked':'')+' style="width:auto"> '+esc(label)+'</label>';
+if(type.startsWith('select'))return '<label>'+esc(label)+'</label><select id="f_'+key+'">'+type.slice(7).split(',').map(o=>'<option value="'+o+'" '+(v===o?'selected':'')+'>'+o+'</option>').join('')+'</select>';
+if(type==='textarea')return '<label>'+esc(label)+'</label><textarea id="f_'+key+'" placeholder="'+esc(label)+'">'+esc(v)+'</textarea>';
+return '<label>'+esc(label)+'</label><input id="f_'+key+'" type="'+(type==='password'?'password':type==='number'?'number':'text')+'" value="'+esc(v)+'" placeholder="'+esc(label)+'">'}
+
+function renderQr(){return '<div class="card"><h2>☁️ 移动云盘扫码登录</h2><p class="muted">点击生成二维码，用「中国移动云盘」App 扫码并在手机上确认，成功后自动填入 Authorization。</p><div class="qrbox"><div id="qrArea">'+(qrImg?'<img src="'+qrImg+'" alt="二维码">':'')+'</div><p id="qrStatus" class="muted">'+esc(qrMsg)+'</p><button onclick="startQr()">'+(qrImg?'重新生成':'生成二维码')+'</button></div></div>'+
+'<div class="card"><h2>🔑 B站扫码登录</h2><p class="muted">B站凭证请在「设置 → B站凭证」手动填写 SESSDATA / bili_jct / buvid3 / DedeUserID。</p></div>'}
+let qrMsg='';
+function renderStatus(){return '<div class="card"><h2>📋 任务记录</h2>'+(JOBS.length?'<table><tr><th>ID</th><th>状态</th><th>触发</th><th>开始</th><th>结束</th></tr>'+JOBS.map(j=>'<tr><td>'+j.id+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td><td>'+esc(j.started_at||'-')+'</td><td>'+esc(j.finished_at||'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
+'<div class="card"><h2>☁️ 云盘文件（最近100）</h2>'+(FILES.length?'<table><tr><th>文件名</th><th>云盘目录</th><th>大小</th></tr>'+FILES.map(f=>'<tr><td>'+esc(f.file_name)+'</td><td>'+esc(f.remote_path)+'</td><td>'+(f.size?Math.round(f.size/1024/1024)+'MB':'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
+async function loadAll(){const [s,j,f,src]=await Promise.all([api('/api/settings'),api('/api/jobs'),api('/api/cloud-files'),api('/api/sources')]);ST=s||{};JOBS=j||[];FILES=f||[];SOURCES=src||[];applyTheme();renderPage()}
 async function triggerSync(){document.getElementById('syncMsg').textContent='触发中...';const d=await api('/api/sync/trigger',{method:'POST'});document.getElementById('syncMsg').textContent=d.message||d.error||'';setTimeout(loadAll,800)}
-async function addSource(){await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:document.getElementById('sType').value,name:document.getElementById('sName').value,source_id:document.getElementById('sId').value,enabled:true})});loadAll()}
+async function addSource(){await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:document.getElementById('sType').value,name:document.getElementById('sName').value,source_id:document.getElementById('sId').value,cloud_dir:document.getElementById('sCloudDir').value,enabled:true})});loadAll()}
 async function delSource(id){if(!confirm('删除该视频源？'))return;await fetch('/api/sources/'+id,{method:'DELETE'});loadAll()}
-async function saveCloud(){await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mobile139_auth:document.getElementById('cAuth').value,mobile139_remote_root:document.getElementById('cRoot').value,mobile139_enabled:document.getElementById('cEnabled').checked})});alert('已保存')}
-async function saveSettings(){const st={ytdlp_format:document.getElementById('set_ytdlp_format').value,timeout:parseInt(document.getElementById('set_timeout').value)||1800};await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(st)});alert('已保存')}
+function editSource(id){const s=SOURCES.find(x=>x.id===id);if(!s)return;let p={};try{p=JSON.parse(s.property||'{}')}catch{}
+document.getElementById('editBox').innerHTML='<div class="card"><h2>✏️ 编辑：'+esc(s.name)+'</h2><label>源名称</label><input id="eName" value="'+esc(s.name)+'"><label>源ID/链接</label><input id="eId" value="'+esc(s.source_id||'')+'"><label>云盘目录（留空按平台自动）</label><input id="eCloudDir" value="'+esc(s.cloud_dir||'')+'"><label>该源专用 Cookie（可选）</label><input id="eCred" type="password" value="'+esc(p.credential||'')+'"><label>yt-dlp 额外参数</label><input id="eYtdlp" value="'+esc(p.ytdlp_args||'')+'"><label class="row" style="margin-top:14px"><input type="checkbox" id="eEnabled" '+(s.enabled?'checked':'')+' style="width:auto"> 启用</label><div style="margin-top:12px"><button onclick="saveSource('+id+')">保存</button> <button class="ghost" onclick="document.getElementById(\\'editBox\\').innerHTML=\\''+''+'\\'">取消</button></div></div>'}
+async function saveSource(id){let p={};try{p=JSON.parse(SOURCES.find(x=>x.id===id).property||'{}')}catch{};p.credential=document.getElementById('eCred').value;p.ytdlp_args=document.getElementById('eYtdlp').value;
+await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id,name:document.getElementById('eName').value,source_id:document.getElementById('eId').value,cloud_dir:document.getElementById('eCloudDir').value,enabled:document.getElementById('eEnabled').checked,property:p})});loadAll()}
+async function saveGroup(){const g=SETGROUPS.find(x=>x.id===setGroup);const st={};for(const f of g.fields){const el=document.getElementById('f_'+f[0]);if(!el)continue;st[f[0]]=f[2]==='bool'?el.checked:el.value}
+await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(st)});await loadAll();alert('已保存')}
+async function startQr(){qrMsg='生成中...';qrImg='';renderPage();try{const d=await api('/api/qr/start',{method:'POST'});qrToken=d.token;qrMsg=d.message||'请用移动云盘 App 扫码';qrImg='https://api.qrserver.com/v1/create-qr-code/?size=220x220&data='+encodeURIComponent(d.qr_url)+'&qrUrl='+encodeURIComponent(d.qr_url);renderPage();if(qrTimer)clearInterval(qrTimer);qrTimer=setInterval(pollQr,2000)}catch(e){qrMsg='生成失败:'+e;renderPage()}}
+async function pollQr(){try{const d=await api('/api/qr/poll',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:qrToken})});qrMsg=d.message||'';if(d.status==='success'){clearInterval(qrTimer);qrTimer=null;qrImg='';await loadAll();qrMsg='登录成功，凭据已保存'}else if(d.status==='expired'||d.status==='failed'){clearInterval(qrTimer);qrTimer=null}renderPage()}catch{}}
 renderNav();loadAll();
 </script></body></html>`;

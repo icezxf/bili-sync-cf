@@ -135,24 +135,16 @@ class Cloud139:
             parts = [{'partNumber': 1, 'partSize': 0, 'parallelHashCtx': {'partOffset': 0}}]
 
         def put_part(url, chunk, idx, timeout=300):
-            last = None
-            for k in range(3):
-                try:
-                    if requests is None:
-                        raise RuntimeError('requests 未安装')
-                    r = requests.put(url, data=chunk, headers={
-                        'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))},
-                        proxies=self.proxies, timeout=timeout)
-                    if r.status_code // 100 != 2:
-                        raise RuntimeError(f'PUT 失败 {r.status_code}')
-                    return
-                except Exception as e:
-                    last = e
-                    time.sleep(2 * (k + 1))
-            raise last
+            if requests is None:
+                raise RuntimeError('requests 未安装')
+            r = requests.put(url, data=chunk, headers={
+                'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))},
+                proxies=self.proxies, timeout=timeout)
+            if r.status_code // 100 != 2:
+                raise RuntimeError(f'PUT 失败 {r.status_code} {r.text[:200]}')
 
         last_err = None
-        for attempt in range(1, 4):
+        for attempt in range(1, 3):
             try:
                 created = self.call('/file/create', {
                     'parentFileId': dir_id, 'name': name, 'type': 'file', 'contentHash': digest,
@@ -171,18 +163,17 @@ class Cloud139:
                     raise RuntimeError(f'无 partInfos/uploadUrl: {name}')
                 print(f'[sync] 上传中: {name} ({size/1048576:.1f}MB, {len(part_infos)}片, 第{attempt}次)', flush=True)
                 t0 = time.time()
-                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-                    futs = []
-                    for i, pi in enumerate(part_infos):
-                        url = pi.get('uploadUrl') or ''
-                        if not url:
-                            raise RuntimeError(f'分片 {i+1} 无 uploadUrl: {name}')
-                        part = parts[i] if i < len(parts) else parts[-1]
-                        po = part['parallelHashCtx']['partOffset']
-                        chunk = data[po:po + part['partSize']]
-                        futs.append(ex.submit(put_part, url, chunk, i))
-                    for fu in futs:
-                        fu.result()
+                for i, pi in enumerate(part_infos):
+                    url = pi.get('uploadUrl') or ''
+                    if not url:
+                        raise RuntimeError(f'分片 {i+1} 无 uploadUrl: {name}')
+                    part = parts[i] if i < len(parts) else parts[-1]
+                    po = part['parallelHashCtx']['partOffset']
+                    chunk = data[po:po + part['partSize']]
+                    pt0 = time.time()
+                    put_part(url, chunk, i)
+                    pdt = max(0.001, time.time() - pt0)
+                    print(f'[sync] 片{i+1}/{len(part_infos)} ok {len(chunk)/1048576:.1f}MB {pdt:.1f}s ({len(chunk)/1024/pdt:.0f}KB/s)', flush=True)
                 dt = time.time() - t0
                 print(f'[sync] {name} {len(part_infos)}片全部上传完成 {dt:.1f}s ({size/1024/max(dt,0.001):.0f}KB/s)', flush=True)
                 self.call('/file/complete', {'fileId': created['fileId'], 'uploadId': upload_id,

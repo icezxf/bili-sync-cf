@@ -26,6 +26,14 @@ class ByteReader {
     this.reader = stream.getReader();
   }
 
+  releaseLock(): void {
+    try {
+      this.reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+  }
+
   private async pull(): Promise<boolean> {
     if (this.ended) return false;
     const { done, value } = await this.reader.read();
@@ -208,7 +216,13 @@ export async function socks5HttpRequest(
     } else if (atyp === 4) await reader.readN(16 + 2);
     else throw new Error('SOCKS5 地址类型错误');
 
-    // ===== TLS 升级 =====
+    // ===== TLS 升级（必须先释放流上的锁） =====
+    reader.releaseLock();
+    try {
+      writer.releaseLock();
+    } catch {
+      /* ignore */
+    }
     tlsSock = sock.startTls({ expectedServerHostname: targetHost });
     const tlsWriter = tlsSock.writable.getWriter();
     const tlsReader = new ByteReader(tlsSock.readable);

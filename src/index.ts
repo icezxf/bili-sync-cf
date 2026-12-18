@@ -322,9 +322,10 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
   if (path === "/api/diag/directtls" && method === "GET") {
     const host = url.searchParams.get("host") || "www.baidu.com";
     const sni = url.searchParams.get("sni") || undefined;
+    const dpath = url.searchParams.get("path") || "/";
     try {
       const { directTlsGet } = await import("./socks_http");
-      const r = await directTlsGet(host, "/", sni);
+      const r = await directTlsGet(host, dpath, sni);
       return json({ success: true, ...r });
     } catch (e) {
       return json({ success: false, error: String(e) });

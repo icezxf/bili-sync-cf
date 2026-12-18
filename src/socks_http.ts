@@ -254,7 +254,7 @@ export async function socks5HttpRequest(
     const headBytes = await tlsReader.readUntil(CRLF2);
     const headText = new TextDecoder('latin1').decode(headBytes);
     const lines = headText.split('\r\n');
-    const m = /^HTTP\/\d\.\d\s+(\d+)/.exec(lines[0] || '');
+    const m = /HTTP\/\d\.\d\s+(\d+)/.exec(lines[0] || '');
     const status = m ? parseInt(m[1], 10) : 0;
     const headers: Array<[string, string]> = [];
     for (let i = 1; i < lines.length; i++) {
@@ -520,7 +520,7 @@ export async function socks5HttpRequestNode(
     const headBytes = await tlsReader.readUntil(CRLF2);
     const headText = new TextDecoder('latin1').decode(headBytes);
     const lines = headText.split('\r\n');
-    const m = /^HTTP\/\d\.\d\s+(\d+)/.exec(lines[0] || '');
+    const m = /HTTP\/\d\.\d\s+(\d+)/.exec(lines[0] || '');
     const status = m ? parseInt(m[1], 10) : 0;
     const headers: Array<[string, string]> = [];
     for (let i = 1; i < lines.length; i++) {
@@ -586,7 +586,7 @@ export async function directTlsGet(host: string, path: string, sni?: string): Pr
     await w.write(new TextEncoder().encode(req));
     const head = await r.readUntil(CRLF2);
     const text = new TextDecoder('latin1').decode(head);
-    const m = /^HTTP\/\d\.\d\s+(\d+)/.exec(text.split('\r\n')[0] || '');
+    const m = /HTTP\/\d\.\d\s+(\d+)/.exec(text.split('\r\n')[0] || '');
     return { status: m ? parseInt(m[1], 10) : 0, head: text.slice(0, 200) };
   } finally {
     try { sock.close(); } catch {}

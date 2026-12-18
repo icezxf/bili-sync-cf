@@ -137,7 +137,10 @@ export async function socks5HttpRequest(
   reqBody?: string,
   timeoutMs = 25000,
 ): Promise<HttpResult> {
-  const sock = connect({ hostname: proxy.host, port: proxy.port });
+  const sock = connect(
+    { hostname: proxy.host, port: proxy.port },
+    { secureTransport: 'starttls', allowHalfOpen: false },
+  );
   let tlsSock: Socket | null = null;
   const timer = setTimeout(() => {
     try {

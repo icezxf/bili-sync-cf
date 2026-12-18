@@ -18,8 +18,12 @@ def _parse(v):
         return v
 
 
+LOG_LINES = []
+
 def log(msg):
-    print(f'[sync] {msg}', flush=True)
+    line = str(msg)
+    LOG_LINES.append(line)
+    print(f'[sync] {line}', flush=True)
 
 
 # ===== 移动云盘客户端（移植自实测的 d139.mjs）=====
@@ -600,6 +604,7 @@ def main():
         finally:
             shutil.rmtree(out, ignore_errors=True)
 
+    stats['logs'] = LOG_LINES
     json.dump(stats, open('sync_result.json', 'w'), ensure_ascii=False)
     log(f'完成: {stats}')
 

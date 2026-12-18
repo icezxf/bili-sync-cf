@@ -76,3 +76,13 @@ CREATE INDEX IF NOT EXISTS idx_sources_type ON sources(type);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON sync_jobs(status);
 CREATE INDEX IF NOT EXISTS idx_files_remote ON cloud_files(remote_file_id);
 CREATE INDEX IF NOT EXISTS idx_items_source ON synced_items(source_id);
+
+-- 同步日志
+CREATE TABLE IF NOT EXISTS sync_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  level TEXT NOT NULL DEFAULT 'info',
+  job_id INTEGER,
+  message TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_logs_job ON sync_logs(job_id);

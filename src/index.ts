@@ -54,7 +54,7 @@ export default {
         return json({ success: false, error: "未登录或已过期", unauthorized: true }, 401);
       }
       try {
-        return await handleApi(request, env, path, method);
+        return await handleApi(request, env, path, method, url);
       } catch (e) {
         return json({ success: false, error: String(e) }, 500);
       }
@@ -70,7 +70,7 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-async function handleApi(request: Request, env: Env, path: string, method: string): Promise<Response> {
+async function handleApi(request: Request, env: Env, path: string, method: string, url: URL): Promise<Response> {
   const db = env.DB;
 
   // 视频源列表
@@ -210,6 +210,88 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     return json({ success: true, data: results });
   }
 
+  // 日志查询
+  if (path === "/api/logs" && method === "GET") {
+    const limit = Math.min(Number(url.searchParams.get("limit")) || 200, 1000);
+    const level = url.searchParams.get("level");
+    const sql = level
+      ? "SELECT * FROM sync_logs WHERE level=? ORDER BY id DESC LIMIT ?"
+      : "SELECT * FROM sync_logs ORDER BY id DESC LIMIT ?";
+    const stmt = level ? db.prepare(sql).bind(level, limit) : db.prepare(sql).bind(limit);
+    const { results } = await stmt.all();
+    return json({ success: true, data: results });
+  }
+  // Actions 写日志
+  if (path === "/api/logs" && method === "POST") {
+    const body = await request.json() as any;
+    const items = Array.isArray(body) ? body : [body];
+    for (const it of items) {
+      if (!it.message) continue;
+      await db.prepare("INSERT INTO sync_logs(level,job_id,message,created_at) VALUES(?,?,?,?)")
+        .bind(it.level || "info", it.job_id || null, String(it.message).slice(0, 2000), now()).run();
+    }
+    // 保留最近 2000 条
+    await db.prepare("DELETE FROM sync_logs WHERE id NOT IN (SELECT id FROM sync_logs ORDER BY id DESC LIMIT 2000)").run();
+    return json({ success: true });
+  }
+
+  // 视频列表（已同步项，可按源/平台筛选）
+  if (path === "/api/videos" && method === "GET") {
+    const sid = url.searchParams.get("source_id");
+    const q = url.searchParams.get("q") || "";
+    let sql = `SELECT i.*, s.name AS source_name, s.type AS source_type
+               FROM synced_items i LEFT JOIN sources s ON i.source_id=s.id WHERE 1=1`;
+    const binds: any[] = [];
+    if (sid) { sql += " AND i.source_id=?"; binds.push(sid); }
+    if (q) { sql += " AND i.title LIKE ?"; binds.push(`%${q}%`); }
+    sql += " ORDER BY i.id DESC LIMIT 500";
+    const { results } = await db.prepare(sql).bind(...binds).all();
+    return json({ success: true, data: results });
+  }
+  // 删除单个已同步视频（清记录+云盘映射由下次反向同步处理）
+  if (path.startsWith("/api/videos/") && method === "DELETE") {
+    const id = path.split("/")[3];
+    await db.prepare("DELETE FROM synced_items WHERE id=?").bind(id).run();
+    return json({ success: true });
+  }
+
+  // 数据库管理：统计
+  if (path === "/api/db/stats" && method === "GET") {
+    const [sources, videos, files, jobs, logs] = await Promise.all([
+      db.prepare("SELECT count(*) c FROM sources").first<{ c: number }>(),
+      db.prepare("SELECT count(*) c FROM synced_items").first<{ c: number }>(),
+      db.prepare("SELECT count(*) c FROM cloud_files").first<{ c: number }>(),
+      db.prepare("SELECT count(*) c FROM sync_jobs").first<{ c: number }>(),
+      db.prepare("SELECT count(*) c FROM sync_logs").first<{ c: number }>(),
+    ]);
+    return json({ success: true, data: {
+      sources: sources?.c || 0, videos: videos?.c || 0, files: files?.c || 0,
+      jobs: jobs?.c || 0, logs: logs?.c || 0,
+    } });
+  }
+  // 数据库管理：清理
+  if (path === "/api/db/clean" && method === "POST") {
+    const body = await request.json() as any;
+    const what = body.what || "";
+    let n = 0;
+    if (what === "logs") {
+      await db.prepare("DELETE FROM sync_logs").run();
+    } else if (what === "jobs") {
+      await db.prepare("DELETE FROM sync_jobs").run();
+    } else if (what === "orphan_files") {
+      // 清理 synced_items 里已无对应源的孤儿记录
+      const r = await db.prepare("DELETE FROM synced_items WHERE source_id NOT IN (SELECT id FROM sources)").run();
+      n = r.success ? (r.meta?.changes || 0) : 0;
+    } else if (what === "all") {
+      await db.prepare("DELETE FROM sync_logs").run();
+      await db.prepare("DELETE FROM sync_jobs").run();
+      await db.prepare("DELETE FROM synced_items WHERE source_id NOT IN (SELECT id FROM sources)").run();
+    } else {
+      return json({ success: false, error: "未知清理项" }, 400);
+    }
+    return json({ success: true, cleaned: n, message: "清理完成" });
+  }
+
   return json({ success: false, error: "Not Found" }, 404);
 }
 
@@ -270,6 +352,9 @@ const PAGES=[
  {id:'settings',ico:'⚙️',name:'设置',title:'设置',desc:'凭证、下载、推送、AI等全部配置',render:renderSettings},
  {id:'qr',ico:'📱',name:'扫码',title:'扫码登录',desc:'移动云盘 / B站扫码授权',render:renderQr},
  {id:'status',ico:'📋',name:'状态',title:'同步状态',desc:'任务记录与云盘文件',render:renderStatus},
+ {id:'videos',ico:'🎞️',name:'视频',title:'视频列表',desc:'已同步的视频，搜索/筛选/删除',render:renderVideos},
+ {id:'logs',ico:'📄',name:'日志',title:'同步日志',desc:'每轮同步的详细日志',render:renderLogs},
+ {id:'database',ico:'🗄️',name:'数据库',title:'数据库管理',desc:'统计与清理',render:renderDatabase},
 ];
 const SETGROUPS=[
  {id:'cloud',ico:'☁️',name:'移动云盘',fields:[['mobile139_enabled','启用云盘同步','bool'],['mobile139_auth','Authorization（可扫码填入）','password'],['mobile139_remote_root','云盘根目录','text','BiliSync']]},
@@ -287,7 +372,7 @@ const SETGROUPS=[
  {id:'quickpaths',ico:'📁',name:'快捷路径',fields:[['favorite_quick_path','收藏夹默认路径模板','text','/Downloads/收藏夹/{{name}}'],['collection_quick_path','合集默认路径模板','text','/Downloads/合集/{{name}}'],['submission_quick_path','投稿默认路径模板','text','/Downloads/{{upper_name}}/{{name}}'],['bangumi_quick_path','番剧默认路径模板','text','/Downloads/番剧/{{name}}'],['youtube_quick_path','YouTube默认路径模板','text','/Downloads/YouTube/{{name}}'],['douyin_quick_path','抖音默认路径模板','text','/Downloads/抖音/{{name}}']]},
  {id:'system',ico:'⚙️',name:'系统设置',fields:[['interval','扫描间隔(秒)','number','21600'],['theme','主题','select:auto,light,dark'],['admin_password','登录密码(改后立即生效)','password'],['bind_address','服务端口','text','0.0.0.0:12345'],['upper_path','UP主头像路径','text'],['ffmpeg_path','ffmpeg路径','text'],['cdn_sorting','启用CDN排序','bool'],['scan_deleted_videos','默认扫描已删除','bool']]},
 ];
-let loggedIn=false,current='sync',setGroup='cloud',ST={},JOBS=[],FILES=[],SOURCES=[],qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
+let loggedIn=false,current='sync',setGroup='cloud',platformFilter='all',videoQ='',ST={},JOBS=[],FILES=[],SOURCES=[],VIDEOS=[],LOGS=[],DBSTATS={},qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function toggleTheme(){const d=document.documentElement.dataset.theme==='dark'?'':'dark';document.documentElement.dataset.theme=d;localStorage.setItem('theme',d)}
 function applyTheme(){let t=ST.theme||'auto';if(t==='auto')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t==='dark'?'dark':''}
@@ -317,7 +402,17 @@ function renderQr(){return '<div class="card"><h2>☁️ 移动云盘扫码登�
 let qrMsg='';
 function renderStatus(){return '<div class="card"><h2>📋 任务记录</h2>'+(JOBS.length?'<table><tr><th>ID</th><th>状态</th><th>触发</th><th>开始</th><th>结束</th></tr>'+JOBS.map(j=>'<tr><td>'+j.id+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td><td>'+esc(j.started_at||'-')+'</td><td>'+esc(j.finished_at||'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
 '<div class="card"><h2>☁️ 云盘文件（最近100）</h2>'+(FILES.length?'<table><tr><th>文件名</th><th>云盘目录</th><th>大小</th></tr>'+FILES.map(f=>'<tr><td>'+esc(f.file_name)+'</td><td>'+esc(f.remote_path)+'</td><td>'+(f.size?Math.round(f.size/1024/1024)+'MB':'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
-async function loadAll(){const [s,j,f,src]=await Promise.all([api('/api/settings'),api('/api/jobs'),api('/api/cloud-files'),api('/api/sources')]);ST=s||{};JOBS=j||[];FILES=f||[];SOURCES=src||[];applyTheme();renderPage()}
+function renderVideos(){const list=VIDEOS.filter(v=>platformFilter==='all'||platformName(v.source_type)===platformFilter);
+return '<div class="card"><h2>🎞️ 已同步视频（'+list.length+'）</h2><div class="row"><input id="vq" placeholder="搜索标题" value="'+esc(videoQ)+'" onkeydown="if(event.keyCode==13)searchVideos()"><select id="vplat" onchange="platformFilter=this.value;renderPage()"><option value="all"'+(platformFilter==='all'?' selected':'')+'>全部平台</option>'+['B站','YouTube','抖音','TikTok'].map(p=>'<option value="'+p+'" '+(platformFilter===p?'selected':'')+'>'+p+'</option>').join('')+'</select><div class="act"><button onclick="searchVideos()">搜索</button></div></div>'+
+'<table style="margin-top:12px"><tr><th>标题</th><th>来源</th><th>状态</th><th>时间</th><th></th></tr>'+list.slice(0,200).map(v=>'<tr><td>'+esc(v.title||'-')+'</td><td>'+esc(v.source_name||'-')+'</td><td><span class="badge '+(v.status==='synced'?'ok':'bad')+'">'+esc(v.status)+'</span></td><td>'+esc(v.created_at||'-')+'</td><td><button class="danger" onclick="delVideo('+v.id+')">删记录</button></td></tr>').join('')+'</table>'+(list.length?'':'<p class="muted">暂无视频记录</p>')+'</div>'}
+function renderLogs(){return '<div class="card"><h2>📄 同步日志（'+LOGS.length+'）</h2><button class="ghost" onclick="loadAll()">刷新</button><div style="margin-top:12px;max-height:600px;overflow:auto;font-family:monospace;font-size:12px;line-height:1.7">'+LOGS.map(l=>'<div><span class="muted">'+esc(l.created_at||'')+'</span> '+esc(l.message)+'</div>').join('')+'</div>'+(LOGS.length?'':'<p class="muted">暂无日志，跑一次同步后会有</p>')+'</div>'}
+function renderDatabase(){const d=DBSTATS||{};return '<div class="card"><h2>🗄️ 数据统计</h2><div class="stat"><div class="box"><b>'+(d.sources||0)+'</b><span>视频源</span></div><div class="box"><b>'+(d.videos||0)+'</b><span>视频记录</span></div><div class="box"><b>'+(d.files||0)+'</b><span>云盘映射</span></div><div class="box"><b>'+(d.jobs||0)+'</b><span>任务记录</span></div><div class="box"><b>'+(d.logs||0)+'</b><span>日志</span></div></div></div>'+
+'<div class="card"><h2>🧹 清理</h2><p class="muted">清理只删本项目的记录，不动云盘文件。</p><button class="ghost" onclick="cleanDB(\'logs\')">清理日志</button> <button class="ghost" onclick="cleanDB(\'jobs\')">清理任务记录</button> <button class="ghost" onclick="cleanDB(\'orphan_files\')">清理孤立视频记录</button> <button class="danger" onclick="cleanDB(\'all\')">全部清理</button></div>'}
+async function searchVideos(){videoQ=document.getElementById('vq').value;platformFilter=document.getElementById('vplat').value;const v=await api('/api/videos?q='+encodeURIComponent(videoQ));VIDEOS=v||[];renderPage()}
+async function delVideo(id){if(!confirm('删除该视频记录？（不删云盘文件，下次反向同步会处理）'))return;await fetch('/api/videos/'+id,{method:'DELETE',headers:{'Authorization':'Bearer '+TOKEN}});loadAll()}
+async function cleanDB(what){if(!confirm('确认清理？此操作不可撤销'))return;const d=await api('/api/db/clean',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({what:what})});alert(d.message||'完成');loadAll()}
+
+async function loadAll(){const [s,j,f,src,v,l,ds]=await Promise.all([api('/api/settings'),api('/api/jobs'),api('/api/cloud-files'),api('/api/sources'),api('/api/videos'),api('/api/logs'),api('/api/db/stats')]);ST=s||{};JOBS=j||[];FILES=f||[];SOURCES=src||[];VIDEOS=v||[];LOGS=l||[];DBSTATS=ds||{};applyTheme();renderPage()}
 async function triggerSync(){document.getElementById('syncMsg').textContent='触发中...';const d=await api('/api/sync/trigger',{method:'POST'});document.getElementById('syncMsg').textContent=d.message||d.error||'';setTimeout(loadAll,800)}
 async function addSource(){await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:document.getElementById('sType').value,name:document.getElementById('sName').value,source_id:document.getElementById('sId').value,cloud_dir:document.getElementById('sCloudDir').value,enabled:true})});loadAll()}
 async function delSource(id){if(!confirm('删除该视频源？'))return;await fetch('/api/sources/'+id,{method:'DELETE'});loadAll()}

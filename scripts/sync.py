@@ -102,13 +102,13 @@ class Cloud139:
         return parent
 
     def upload(self, dir_id, file_path):
-        """上传文件：小文件单分片；大文件按 20MB 分片（对齐 bili-sync-up 的分片上传逻辑，
-        分片更小以适应 GitHub Actions 到 139 OSS 的慢/不稳网络）。"""
+        """上传文件：按 5MB 分片（139 接受；适配 GitHub Actions 到 139 的慢/不稳网络），
+        失败时重建上传会话重试，最多 3 次。"""
         data = Path(file_path).read_bytes()
         name = Path(file_path).name
         size = len(data)
         digest = hashlib.sha256(data).hexdigest()
-        part_size = 20 * 1024 * 1024
+        part_size = 5 * 1024 * 1024
         if size > part_size * 100:
             part_size = (size + 99) // 100
         parts = []
@@ -122,45 +122,45 @@ class Cloud139:
         if not parts:
             parts = [{'partNumber': 1, 'partSize': 0, 'parallelHashCtx': {'partOffset': 0}}]
 
-        created = self.call('/file/create', {
-            'parentFileId': dir_id, 'name': name, 'type': 'file', 'contentHash': digest,
-            'contentHashAlgorithm': 'SHA256', 'contentType': 'application/octet-stream',
-            'size': size, 'fileRenameMode': 'auto_rename',
-            'partInfos': parts[:100],
-        }, dir_id)
-        if created.get('rapidUpload'):
-            return created['fileId']
-        upload_id = created.get('uploadId') or ''
-        part_infos = created.get('partInfos') or []
-        if not part_infos:
-            raise RuntimeError(f'无 partInfos/uploadUrl: {name}')
-        print(f'[sync] 上传中: {name} ({size/1048576:.1f}MB, {len(part_infos)} 片)', flush=True)
-        for i, pi in enumerate(part_infos):
-            url = pi.get('uploadUrl') or ''
-            if not url:
-                raise RuntimeError(f'分片 {i+1} 无 uploadUrl: {name}')
-            part = parts[i] if i < len(parts) else parts[-1]
-            po = part['parallelHashCtx']['partOffset']
-            ps = part['partSize']
-            chunk = data[po:po + ps]
-            last_err = None
-            for attempt in range(3):
-                try:
+        last_err = None
+        for attempt in range(1, 4):
+            try:
+                created = self.call('/file/create', {
+                    'parentFileId': dir_id, 'name': name, 'type': 'file', 'contentHash': digest,
+                    'contentHashAlgorithm': 'SHA256', 'contentType': 'application/octet-stream',
+                    'size': size, 'fileRenameMode': 'auto_rename',
+                    'partInfos': parts[:100],
+                }, dir_id)
+                if created.get('rapidUpload'):
+                    return created['fileId']
+                upload_id = created.get('uploadId') or ''
+                part_infos = created.get('partInfos') or []
+                if not part_infos:
+                    raise RuntimeError(f'无 partInfos/uploadUrl: {name}')
+                print(f'[sync] 上传中: {name} ({size/1048576:.1f}MB, {len(part_infos)}片, 第{attempt}次)', flush=True)
+                for i, pi in enumerate(part_infos):
+                    url = pi.get('uploadUrl') or ''
+                    if not url:
+                        raise RuntimeError(f'分片 {i+1} 无 uploadUrl: {name}')
+                    part = parts[i] if i < len(parts) else parts[-1]
+                    po = part['parallelHashCtx']['partOffset']
+                    chunk = data[po:po + part['partSize']]
+                    t0 = time.time()
                     req = urllib.request.Request(url, data=chunk, method='PUT', headers={
                         'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))})
-                    with urllib.request.urlopen(req, timeout=300) as r:
+                    with urllib.request.urlopen(req, timeout=180) as r:
                         if r.status // 100 != 2:
                             raise RuntimeError(f'PUT 失败 {r.status}: {name} 片{i+1}')
-                    last_err = None
-                    break
-                except Exception as e:
-                    last_err = e
-                    time.sleep(2 * (attempt + 1))
-            if last_err is not None:
-                raise last_err
-        self.call('/file/complete', {'fileId': created['fileId'], 'uploadId': upload_id,
-                                     'contentHash': digest, 'contentHashAlgorithm': 'SHA256', 'size': size}, dir_id)
-        return created['fileId']
+                    dt = max(0.001, time.time() - t0)
+                    print(f'[sync] 片{i+1}/{len(part_infos)} ok {len(chunk)/1048576:.1f}MB {dt:.1f}s ({len(chunk)/1024/dt:.0f}KB/s)', flush=True)
+                self.call('/file/complete', {'fileId': created['fileId'], 'uploadId': upload_id,
+                                             'contentHash': digest, 'contentHashAlgorithm': 'SHA256', 'size': size}, dir_id)
+                return created['fileId']
+            except Exception as e:
+                last_err = e
+                print(f'[sync] 上传失败(第{attempt}次): {name} - {e}', flush=True)
+                time.sleep(3)
+        raise last_err
 
     def wait_task(self, task_id):
         """等异步任务完成（实测 139 删除是异步的，父目录会短暂假非空）"""

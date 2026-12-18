@@ -575,20 +575,71 @@ class ByteReaderFromSock {
   }
 }
 
-/** 诊断：直连 host:443，用 startTls 发 HTTP GET（验证 expectedServerHostname 是否作为 SNI） */
-export async function directTlsGet(host: string, path: string, sni?: string): Promise<{ status: number; head: string }> {
+/** 直连目标 443，用 startTls 发 HTTP 请求并解析完整响应（body+headers） */
+export async function directTlsRequest(
+  host: string,
+  path: string,
+  method = 'GET',
+  reqHeaders: Record<string, string> = {},
+  sni?: string,
+  timeoutMs = 25000,
+): Promise<HttpResult & { rawHead: string }> {
   const sock = connect({ hostname: host, port: 443 }, { secureTransport: 'starttls', allowHalfOpen: false });
+  const timer = setTimeout(() => { try { sock.close(); } catch {} }, timeoutMs);
   try {
     const tls = sock.startTls({ expectedServerHostname: sni || host });
     const w = tls.writable.getWriter();
     const r = new ByteReader(tls.readable);
-    const req = `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n`;
-    await w.write(new TextEncoder().encode(req));
-    const head = await r.readUntil(CRLF2);
-    const text = new TextDecoder('latin1').decode(head);
-    const m = /HTTP\/\d\.\d\s+(\d+)/.exec(text.split('\r\n')[0] || '');
-    return { status: m ? parseInt(m[1], 10) : 0, head: text.slice(0, 200) };
+    const hdrs: Record<string, string> = {
+      Host: host,
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      Accept: 'application/json, text/plain, */*',
+      'Accept-Encoding': 'identity',
+      Connection: 'close',
+      ...reqHeaders,
+    };
+    let head = `${method} ${path} HTTP/1.1\r\n`;
+    for (const [k, v] of Object.entries(hdrs)) head += `${k}: ${v}\r\n`;
+    head += '\r\n';
+    await w.write(new TextEncoder().encode(head));
+
+    const headBytes = await r.readUntil(CRLF2);
+    const headText = new TextDecoder('latin1').decode(headBytes);
+    const lines = headText.split('\r\n');
+    // 找状态行（TLS 层可能有前缀字节，用非锚定匹配）
+    let statusIdx = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (/HTTP\/\d\.\d\s+\d+/.test(lines[i])) { statusIdx = i; break; }
+    }
+    const m = /HTTP\/\d\.\d\s+(\d+)/.exec(lines[statusIdx] || '');
+    const status = m ? parseInt(m[1], 10) : 0;
+    const headers: Array<[string, string]> = [];
+    for (let i = statusIdx + 1; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line) continue;
+      const idx = line.indexOf(':');
+      if (idx > 0) headers.push([line.slice(0, idx).trim().toLowerCase(), line.slice(idx + 1).trim()]);
+    }
+    const te = headers.find(([k]) => k === 'transfer-encoding')?.[1]?.toLowerCase() || '';
+    const cl = headers.find(([k]) => k === 'content-length')?.[1];
+    let bodyBytes: Uint8Array;
+    if (te.includes('chunked')) {
+      bodyBytes = await readChunked(r);
+    } else if (cl !== undefined) {
+      const n = parseInt(cl, 10);
+      bodyBytes = n > 0 ? await r.readN(n) : new Uint8Array(0);
+    } else {
+      bodyBytes = await r.readRest();
+    }
+    return { status, headers, body: new TextDecoder().decode(bodyBytes), rawHead: lines[statusIdx] || '' };
   } finally {
+    clearTimeout(timer);
     try { sock.close(); } catch {}
   }
+}
+
+/** 诊断别名 */
+export async function directTlsGet(host: string, path: string, sni?: string): Promise<{ status: number; head: string; body: string }> {
+  const r = await directTlsRequest(host, path, 'GET', {}, sni);
+  return { status: r.status, head: r.rawHead, body: r.body };
 }

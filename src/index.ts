@@ -202,6 +202,47 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     return json({ success: true, ...r });
   }
 
+  // 诊断：node:net / node:tls 分步连接
+  if (path === "/api/diag/nodeconn" && method === "GET") {
+    const host = url.searchParams.get("host") || "example.com";
+    const port = Number(url.searchParams.get("port") || "443");
+    const useTls = url.searchParams.get("tls") !== "0";
+    const servername = url.searchParams.get("servername") || host;
+    try {
+      // @ts-ignore
+      const net: any = await import('node:net');
+      // @ts-ignore
+      const tls: any = await import('node:tls');
+      const result: any = await new Promise((resolve) => {
+        const steps: string[] = [];
+        const done = (ok: boolean, extra: any) => resolve({ ok, steps, ...extra });
+        let sock: any;
+        try {
+          sock = net.connect({ host, port });
+        } catch (e) {
+          return done(false, { error: String(e), step: 'connect-sync' });
+        }
+        steps.push('connected-called');
+        const to = setTimeout(() => { try { sock?.destroy(); } catch {} done(false, { step: 'timeout' }); }, 12000);
+        sock.on('error', (e: any) => { clearTimeout(to); done(false, { step: 'socket-error', error: String(e) }); });
+        sock.on('connect', () => {
+          steps.push('tcp-connected');
+          if (!useTls) { clearTimeout(to); try { sock.destroy(); } catch {} return done(true, {}); }
+          try {
+            const ts = tls.connect({ socket: sock, servername, host: servername, rejectUnauthorized: false });
+            ts.on('error', (e: any) => { clearTimeout(to); done(false, { step: 'tls-error', error: String(e) }); });
+            ts.on('secureConnect', () => { steps.push('tls-secure'); clearTimeout(to); try { ts.destroy(); } catch {} done(true, {}); });
+          } catch (e) {
+            clearTimeout(to); done(false, { step: 'tls-sync', error: String(e) });
+          }
+        });
+      });
+      return json({ success: true, ...result });
+    } catch (e) {
+      return json({ success: false, error: String(e) });
+    }
+  }
+
   // 诊断：node:tls 可用性
   if (path === "/api/diag/nodessl" && method === "GET") {
     try {

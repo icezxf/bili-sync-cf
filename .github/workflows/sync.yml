@@ -1,0 +1,50 @@
+name: 同步视频到移动云盘
+
+on:
+  schedule:
+    # 每 6 小时同步一次
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
+env:
+  CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+  CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+  CF_D1_ID: ${{ secrets.CF_D1_ID }}
+  WORKER_URL: ${{ secrets.WORKER_URL }}
+  SYNC_API_SECRET: ${{ secrets.SYNC_API_SECRET }}
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install deps
+        run: pip install requests yt-dlp
+
+      - name: Read config from D1
+        id: config
+        run: |
+          python3 scripts/d1.py "SELECT key,value FROM settings" > settings.json
+          python3 scripts/d1.py "SELECT * FROM sources WHERE enabled=1" > sources.json
+          echo "sources=$(python3 -c 'import json;print(len(json.load(open("sources.json"))))')"
+
+      - name: Sync videos to cloud
+        run: python3 scripts/sync.py
+
+      - name: Report status
+        if: always()
+        run: python3 scripts/report.py

@@ -1,0 +1,62 @@
+-- bili-sync-cf 独立 D1 schema
+-- 视频源、配置、同步记录、云盘映射都由本仓库自己管理，与 rust-em-cf 无关。
+
+-- 视频源（B站 + 外源统一）
+CREATE TABLE IF NOT EXISTS sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL,              -- submission / favorite / watch_later / collection / bangumi / youtube / douyin / tiktok
+  name TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  source_id TEXT,                  -- B站 UP mid / fav id / 外源 URL 或频道 ID
+  path TEXT NOT NULL DEFAULT '',   -- 本地下载根目录（Actions 用）
+  property TEXT,                   -- 额外配置 JSON
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+-- 设置（key-value JSON）
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+-- 同步任务记录
+CREATE TABLE IF NOT EXISTS sync_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  status TEXT NOT NULL,            -- pending / running / success / failed
+  trigger TEXT NOT NULL,           -- cron / manual
+  started_at TEXT,
+  finished_at TEXT,
+  summary TEXT,                    -- JSON 汇总
+  error TEXT
+);
+
+-- 已同步到云盘的文件映射（本地路径唯一）
+CREATE TABLE IF NOT EXISTS cloud_files (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  local_path TEXT NOT NULL UNIQUE,
+  remote_path TEXT NOT NULL,
+  remote_file_id TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  size INTEGER,
+  created_at TEXT NOT NULL
+);
+
+-- 同步的视频记录（去重，避免重复下载）
+CREATE TABLE IF NOT EXISTS synced_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER NOT NULL,
+  item_key TEXT NOT NULL,          -- BVID / 外源视频ID
+  title TEXT,
+  status TEXT NOT NULL DEFAULT 'synced',  -- synced / pending / failed
+  remote_dir TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(source_id, item_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sources_type ON sources(type);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON sync_jobs(status);
+CREATE INDEX IF NOT EXISTS idx_files_remote ON cloud_files(remote_file_id);
+CREATE INDEX IF NOT EXISTS idx_items_source ON synced_items(source_id);

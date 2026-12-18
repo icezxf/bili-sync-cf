@@ -1,0 +1,16 @@
+name = "bili-sync-cf"
+main = "src/index.ts"
+compatibility_date = "2026-12-18"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "bili-sync-cf-db"
+database_id = "REPLACE_WITH_D1_UUID"
+
+[vars]
+APP_TITLE = "Bili Sync CF"
+
+# GitHub 触发同步所需的配置通过 secrets 设置：
+# GITHUB_TOKEN      - 有 actions:write 权限的 token
+# GH_REPO           - icezxf/bili-sync-cf
+# SYNC_API_SECRET   - Worker API 调用的共享密钥（Actions 回写状态时用）

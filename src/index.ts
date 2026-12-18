@@ -318,6 +318,19 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     }
   }
 
+  // 诊断：直连 startTls 测试 SNI
+  if (path === "/api/diag/directtls" && method === "GET") {
+    const host = url.searchParams.get("host") || "www.baidu.com";
+    const sni = url.searchParams.get("sni") || undefined;
+    try {
+      const { directTlsGet } = await import("./socks_http");
+      const r = await directTlsGet(host, "/", sni);
+      return json({ success: true, ...r });
+    } catch (e) {
+      return json({ success: false, error: String(e) });
+    }
+  }
+
   // 诊断：node:tls 可用性
   if (path === "/api/diag/nodessl" && method === "GET") {
     try {

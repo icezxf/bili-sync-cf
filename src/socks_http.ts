@@ -574,3 +574,21 @@ class ByteReaderFromSock {
     return this.r.readRest();
   }
 }
+
+/** 诊断：直连 host:443，用 startTls 发 HTTP GET（验证 expectedServerHostname 是否作为 SNI） */
+export async function directTlsGet(host: string, path: string, sni?: string): Promise<{ status: number; head: string }> {
+  const sock = connect({ hostname: host, port: 443 }, { secureTransport: 'starttls', allowHalfOpen: false });
+  try {
+    const tls = sock.startTls({ expectedServerHostname: sni || host });
+    const w = tls.writable.getWriter();
+    const r = new ByteReader(tls.readable);
+    const req = `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n`;
+    await w.write(new TextEncoder().encode(req));
+    const head = await r.readUntil(CRLF2);
+    const text = new TextDecoder('latin1').decode(head);
+    const m = /^HTTP\/\d\.\d\s+(\d+)/.exec(text.split('\r\n')[0] || '');
+    return { status: m ? parseInt(m[1], 10) : 0, head: text.slice(0, 200) };
+  } finally {
+    try { sock.close(); } catch {}
+  }
+}

@@ -163,6 +163,7 @@ export async function socks5HttpRequest(
     }
   }, timeoutMs);
 
+  let stage = 'socks-greeting';
   try {
     const writer = sock.writable.getWriter();
     const reader = new ByteReader(sock.readable);
@@ -175,6 +176,7 @@ export async function socks5HttpRequest(
       await writer.write(new Uint8Array([5, 1, 0]));
     }
     const greet = await reader.readN(2);
+    stage = 'socks-auth';
     if (greet[0] !== 5) throw new Error('SOCKS5 版本错误');
     if (greet[1] === 2) {
       if (!proxy.username) throw new Error('SOCKS5 需要认证但未配置用户名');
@@ -194,6 +196,7 @@ export async function socks5HttpRequest(
     }
 
     // ===== SOCKS5 CONNECT =====
+    stage = 'socks-connect';
     const hostB = new TextEncoder().encode(targetHost);
     const creq = new Uint8Array(5 + hostB.length + 2);
     creq[0] = 5;
@@ -217,6 +220,7 @@ export async function socks5HttpRequest(
     else throw new Error('SOCKS5 地址类型错误');
 
     // ===== TLS 升级（必须先释放流上的锁） =====
+    stage = 'tls-upgrade';
     reader.releaseLock();
     try {
       writer.releaseLock();
@@ -228,6 +232,7 @@ export async function socks5HttpRequest(
     const tlsReader = new ByteReader(tlsSock.readable);
 
     // ===== HTTP/1.1 请求 =====
+    stage = 'http-write';
     const hdrs: Record<string, string> = {
       Host: targetHost,
       'Accept-Encoding': 'identity',
@@ -245,6 +250,7 @@ export async function socks5HttpRequest(
     if (bodyBytes.length) await tlsWriter.write(bodyBytes);
 
     // ===== 读响应头 =====
+    stage = 'http-read-header';
     const headBytes = await tlsReader.readUntil(CRLF2);
     const headText = new TextDecoder('latin1').decode(headBytes);
     const lines = headText.split('\r\n');
@@ -259,6 +265,7 @@ export async function socks5HttpRequest(
     }
 
     // ===== 读响应体 =====
+    stage = 'http-read-body';
     const te = headers.find(([k]) => k === 'transfer-encoding')?.[1]?.toLowerCase() || '';
     const cl = headers.find(([k]) => k === 'content-length')?.[1];
     let outBytes: Uint8Array;
@@ -271,6 +278,8 @@ export async function socks5HttpRequest(
       outBytes = await tlsReader.readRest();
     }
     return { status, headers, body: new TextDecoder().decode(outBytes) };
+  } catch (e) {
+    throw new Error(`[${stage}] ${e instanceof Error ? e.message : String(e)}`);
   } finally {
     clearTimeout(timer);
     try {

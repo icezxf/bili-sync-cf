@@ -202,6 +202,21 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     return json({ success: true, ...r });
   }
 
+  // 诊断：经 SOCKS5 代理请求任意 host（排障用）
+  if (path === "/api/diag/socks" && method === "GET") {
+    const host = url.searchParams.get("host") || "passport.bilibili.com";
+    const rpath = url.searchParams.get("path") || "/";
+    const proxy = await getBiliSocksProxy(env);
+    if (!proxy) return json({ success: false, error: "未配置 bili_socks5_host" });
+    try {
+      const { socks5HttpRequest } = await import("./socks_http");
+      const r = await socks5HttpRequest(proxy, host, "GET", rpath, { "User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/" });
+      return json({ success: true, status: r.status, headers: r.headers.slice(0, 20), body: r.body.slice(0, 500) });
+    } catch (e) {
+      return json({ success: false, error: String(e) });
+    }
+  }
+
   // 移动云盘扫码登录
   if (path === "/api/qr/start" && method === "POST") {
     const r = qrStart();

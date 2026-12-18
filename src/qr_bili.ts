@@ -5,7 +5,7 @@
  *
  * 可选 SOCKS5 代理：Worker 机房 IP 被 B站 412 风控时，经代理出网。
  */
-import { socks5HttpRequest, type SocksProxy } from './socks_http';
+import { directTlsRequest, socks5HttpRequest, type SocksProxy } from './socks_http';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
@@ -24,11 +24,20 @@ async function biliGet(
   headers: Record<string, string> = {},
 ): Promise<BiliGetResult> {
   const allHeaders: Record<string, string> = { 'User-Agent': UA, ...headers };
-  if (proxy && proxy.host) {
+  // 优先走直连 TLS socket（Worker fetch 出口 IP 被 B站 412 风控；TCP socket 出口不被拦）
+  try {
     const u = new URL(url);
-    const res = await socks5HttpRequest(proxy, u.hostname, 'GET', u.pathname + u.search, allHeaders);
+    const res = await directTlsRequest(u.hostname, u.pathname + u.search, 'GET', allHeaders, undefined, 20000);
     const setCookies = res.headers.filter(([k]) => k === 'set-cookie').map(([, v]) => v);
     return { status: res.status, text: res.body, setCookies };
+  } catch (e) {
+    if (proxy && proxy.host) {
+      const u = new URL(url);
+      const res = await socks5HttpRequest(proxy, u.hostname, 'GET', u.pathname + u.search, allHeaders);
+      const setCookies = res.headers.filter(([k]) => k === 'set-cookie').map(([, v]) => v);
+      return { status: res.status, text: res.body, setCookies };
+    }
+    throw e;
   }
   const resp = await fetch(url, { headers: allHeaders });
   const text = await resp.text();

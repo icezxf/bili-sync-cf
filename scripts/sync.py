@@ -320,15 +320,8 @@ def write_cookie_file(content, name):
     return p
 
 
-def bili_cookie_str():
-    """组装 B 站完整 Cookie（SESSDATA 等），供 yt-dlp 使用。"""
-    parts = []
-    for key, name in [('sessdata','SESSDATA'), ('bili_jct','bili_jct'), ('buvid3','buvid3'),
-                      ('buvid4','buvid4'), ('dedeuserid','DedeUserID'), ('ac_time_value','ac_time_value')]:
-        v = SETTINGS.get(key)
-        if v:
-            parts.append(f'{name}={v}')
-    return '; '.join(parts)
+
+
 
 
 
@@ -342,6 +335,7 @@ def bili_cookie_str():
         if v:
             parts.append(f'{name}={v}')
     return '; '.join(parts)
+
 
 
 def src_credential(src, platform):

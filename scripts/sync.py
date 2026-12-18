@@ -300,6 +300,39 @@ def save_archive_to_d1(src_id, archive_path, titles=None):
     return n
 
 
+def write_cookie_file(content, name):
+    """把 Cookie 内容写成 Netscape 格式临时文件（yt-dlp --cookies 用）。"""
+    if not content:
+        return None
+    p = WORKDIR / f'cookies_{name}.txt'
+    text = content.strip()
+    if not text.startswith('# Netscape HTTP Cookie File'):
+        # 是原始 Cookie 字符串（k=v; k2=v2），合成简化 Netscape 文件
+        lines = ['# Netscape HTTP Cookie File', '# This is a generated file!']
+        domain = {'bili': '.bilibili.com', 'youtube': '.youtube.com', 'douyin': '.douyin.com', 'tiktok': '.tiktok.com'}.get(name, '.bilibili.com')
+        for pair in text.split(';'):
+            pair = pair.strip()
+            if '=' in pair:
+                k, v = pair.split('=', 1)
+                lines.append(f'{domain}\tTRUE\t/\tFALSE\t0\t{k.strip()}\t{v.strip()}')
+        text = '\n'.join(lines) + '\n'
+    p.write_text(text, encoding='utf-8')
+    return p
+
+
+def bili_cookie_str():
+    """组装 B 站完整 Cookie（SESSDATA 等），供 yt-dlp 使用。"""
+    parts = []
+    for key, name in [('sessdata','SESSDATA'), ('bili_jct','bili_jct'), ('buvid3','buvid3'),
+                      ('buvid4','buvid4'), ('dedeuserid','DedeUserID'), ('ac_time_value','ac_time_value')]:
+        v = SETTINGS.get(key)
+        if v:
+            parts.append(f'{name}={v}')
+    return '; '.join(parts)
+
+
+
+
 def bili_cookie_str():
     """组装 B 站完整 Cookie（SESSDATA 等），供 yt-dlp 使用。"""
     parts = []

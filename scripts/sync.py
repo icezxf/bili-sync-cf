@@ -5,8 +5,6 @@
 import json, os, subprocess, shutil, hashlib, base64, urllib.request, urllib.parse, time, random, string
 from pathlib import Path
 
-SETTINGS = {r['key']: _parse(r['value']) for r in json.load(open('settings.json'))}
-SOURCES = json.load(open('sources.json'))
 WORKDIR = Path('/tmp/bili-sync-work')
 WORKDIR.mkdir(exist_ok=True)
 
@@ -17,6 +15,9 @@ def _parse(v):
     except Exception:
         return v
 
+
+SETTINGS = {r['key']: _parse(r['value']) for r in json.load(open('settings.json'))}
+SOURCES = json.load(open('sources.json'))
 
 LOG_LINES = []
 
@@ -236,6 +237,63 @@ def save_archive_to_d1(src_id, archive_path):
     return n
 
 
+def generate_nfo_and_covers(local_dir):
+    """下载后处理：把 yt-dlp 产物对齐 bili-sync-up 的附属文件结构。
+    - info.json -> 同名 .nfo（Emby/Jellyfin 可识别）
+    - 封面图 -> poster.jpg（每个视频目录）
+    - 目录级 folder.jpg（取第一个封面）
+    """
+    import re as _re
+    # info.json -> .nfo
+    for jf in list(local_dir.rglob('*.info.json')):
+        try:
+            info = json.loads(jf.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        title = info.get('title') or ''
+        uploader = info.get('uploader') or info.get('channel') or ''
+        uploaded = info.get('upload_date') or ''
+        duration = info.get('duration') or 0
+        desc = info.get('description') or ''
+        nfo = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<movie>\n'
+            f'  <title>{_re.sub(r"<[^>]+>", "", title)}</title>\n'
+            f'  <studio>{_re.sub(r"<[^>]+>", "", uploader)}</studio>\n'
+            f'  <year>{uploaded[:4]}</year>\n'
+            f'  <premiered>{uploaded[:4]}-{uploaded[4:6]}-{uploaded[6:8]}</premiered>\n'
+            f'  <runtime>{int(duration) // 60}</runtime>\n'
+            f'  <plot>{_re.sub(r"<[^>]+>", "", desc)[:2000]}</plot>\n'
+        )
+        actors = info.get('categories') or []
+        for a in actors[:10]:
+            nfo += f'  <genre>{_re.sub(r"<[^>]+>", "", str(a))}</genre>\n'
+        nfo += '</movie>\n'
+        nfo_path = jf.with_suffix('')  # 去掉 .json -> .info
+        nfo_path = str(jf).replace('.info.json', '.nfo')
+        Path(nfo_path).write_text(nfo, encoding='utf-8')
+    # 封面 -> poster.jpg（yt-dlp 封面与 info.json 同名，或任意 jpg/png/webp）
+    covers = [f for f in local_dir.rglob('*')
+              if f.suffix.lower() in ('.jpg', '.png', '.webp')
+              and f.name.lower() not in ('poster.jpg', 'folder.jpg', 'fanart.jpg')]
+    for c in covers:
+        poster = c.with_name('poster.jpg')
+        if c != poster and not poster.exists():
+            try:
+                poster.write_bytes(c.read_bytes())
+            except Exception:
+                pass
+    # 目录级 folder.jpg（每个含视频的目录取第一个 poster）
+    for vdir in {f.parent for f in local_dir.rglob('*') if f.suffix.lower() in ('.mp4','.mkv','.flv','.webm')}:
+        posters = list(vdir.glob('poster.jpg'))
+        folder = vdir / 'folder.jpg'
+        if posters and not folder.exists():
+            try:
+                folder.write_bytes(posters[0].read_bytes())
+            except Exception:
+                pass
+
+
 def scan_source_deleted(src, cloud, remote_root, platform, stats):
     """扫描源侧已删除视频：yt-dlp 列出源当前视频ID，与 synced_items 对比，
     删除源里已不存在但云盘还留着的视频（对齐 bili-sync-up 的 scan_deleted_videos）。"""
@@ -451,7 +509,8 @@ def ytdlp_cmd(src, out, platform, fmt):
         afmt = 'bestaudio[ext=m4a]/bestaudio' if src.get('audio_only_m4a_only') else 'bestaudio/best'
         cmd += ['-f', afmt, '--extract-audio']
     else:
-        cmd += ['--write-thumbnail', '--write-info-json', '--write-nfo', '--convert-nfo-and-info-json']
+        # yt-dlp 没有 --write-nfo；用 info.json + description，下载后由 generate_nfo 生成 NFO
+        cmd += ['--write-thumbnail', '--write-info-json', '--write-description']
     # 过滤条件合并成一个 --match-filter（多个会被覆盖）
     filters = []
     mn = src.get('min_duration') or 0
@@ -574,6 +633,9 @@ def main():
             if not downloaded:
                 log(f'源 {src["name"]} 无新视频（或已全部同步）')
                 continue
+            # 生成 NFO + 规范封面命名（对齐 bili-sync-up 的附属文件）
+            generate_nfo_and_covers(out)
+            downloaded = [f for f in out.rglob('*') if f.is_file()]  # 重新收集（含新生成的 NFO/poster）
             # 云盘目录：优先用源单独设置的 cloud_dir，否则按平台/源名自动分（4平台分开）
             custom_dir = (src.get('cloud_dir') or '').strip()
             sub_dir = custom_dir if custom_dir else f'{platform}/{src["name"]}'

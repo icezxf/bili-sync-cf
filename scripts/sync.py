@@ -232,6 +232,79 @@ def save_archive_to_d1(src_id, archive_path):
     return n
 
 
+def scan_source_deleted(src, cloud, remote_root, platform, stats):
+    """扫描源侧已删除视频：yt-dlp 列出源当前视频ID，与 synced_items 对比，
+    删除源里已不存在但云盘还留着的视频（对齐 bili-sync-up 的 scan_deleted_videos）。"""
+    # 只支持可全量枚举的源；增量/缓存类源跳过（与 bili-sync-up 一致）
+    if src.get('type') in ('watch_later', 'collection', 'favorite', 'submission', 'youtube', 'bangumi'):
+        pass  # 这些可枚举
+    else:
+        return
+    url = src.get('source_id') or ''
+    if not url:
+        return
+    # 构造 yt-dlp 命令（带凭证）
+    cmd = ['yt-dlp', '--flat-playlist', '--dump-single-json', '--no-warnings']
+    cred = src_credential(src, platform)
+    cf = None
+    if cred:
+        cf = write_cookie_file(cred, platform)
+        if cf:
+            cmd += ['--cookies', str(cf)]
+    elif platform == 'B站' and SETTINGS.get('sessdata'):
+        cf = write_cookie_file(f'SESSDATA={SETTINGS["sessdata"]}', 'bili')
+        if cf:
+            cmd += ['--cookies', str(cf)]
+    proxy = SETTINGS.get('network_proxy')
+    if proxy:
+        cmd += ['--proxy', str(proxy)]
+    cmd.append(url)
+    try:
+        r = subprocess.run(cmd, check=True, timeout=600, capture_output=True, text=True)
+        info = json.loads(r.stdout)
+        current_ids = set()
+        for e in (info.get('entries') or []):
+            if e and e.get('id'):
+                current_ids.add(str(e['id']))
+        if not current_ids:
+            log(f'源 {src["name"]} 枚举为空，跳过删除扫描')
+            return
+    except Exception as e:
+        log(f'源 {src["name"]} 枚举失败，跳过删除扫描: {e}')
+        return
+    # 查该源已同步的视频
+    rows = d1_exec('SELECT id,item_key,title FROM synced_items WHERE source_id=?', (src['id'],)).get('result', [{}])[0].get('results', [])
+    to_delete = [(r['id'], r.get('item_key'), r.get('title')) for r in rows if r.get('item_key') and r['item_key'] not in current_ids]
+    if not to_delete:
+        return
+    # 云盘目录：优先 cloud_dir
+    custom = (src.get('cloud_dir') or '').strip()
+    sub_dir = custom if custom else f'{platform}/{src["name"]}'
+    rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
+    # 逐视频删：按 title 找云盘文件（本地路径已不在，走反向同步逻辑删云盘文件）
+    deleted = 0
+    for row_id, key, title in to_delete:
+        # 从 cloud_files 按 title 匹配该目录下的文件
+        maps = d1_exec('SELECT id,remote_file_id,file_name FROM cloud_files WHERE remote_path=?', (rel_dir,)).get('result', [{}])[0].get('results', [])
+        # 该视频的文件名通常含 title，找到后删
+        fids = [m['remote_file_id'] for m in maps if title and title in (m.get('file_name') or '')]
+        mapids = [m['id'] for m in maps if title and title in (m.get('file_name') or '')]
+        if fids:
+            try:
+                cloud.remove(fids)
+                time.sleep(2)
+                for mid in mapids:
+                    d1_exec('DELETE FROM cloud_files WHERE id=?', (mid,))
+                deleted += len(fids)
+            except Exception as e:
+                log(f'删除源侧已下架视频失败 {title}: {e}')
+        d1_exec('DELETE FROM synced_items WHERE id=?', (row_id,))
+    if deleted:
+        cloud.cleanup_empty_dirs(rel_dir)
+        log(f'源 {src["name"]} 扫描已删除：删除 {deleted} 个云盘文件')
+        stats['deleted'] += deleted
+
+
 def write_cookie_file(content, name):
     """把 Cookie 内容写成 Netscape 格式临时文件（yt-dlp --cookies 用）。"""
     if not content:
@@ -317,10 +390,34 @@ def ytdlp_cmd(src, out, platform, fmt):
     out_tpl = template_to_ytdlp(f'{video_tpl}/{page_tpl}')
     cmd = ['yt-dlp', '--no-warnings', '--no-playlist' if not is_list else '--yes-playlist',
            '-f', fmt,
-           '--write-info-json', '--write-thumbnail', '--write-subs', '--write-auto-subs',
-           '--write-nfo', '--convert-nfo-and-info-json',
            '--download-archive', str(archive),
            '-o', str(out / out_tpl)]
+    # 下载选项（对齐 bili-sync-up 的源级开关）
+    if src.get('download_subtitle', 1):
+        cmd += ['--write-subs', '--write-auto-subs']
+    if src.get('download_danmaku', 1):
+        cmd += ['--write-comments']
+    if src.get('audio_only'):
+        cmd += ['-f', 'bestaudio/best', '--extract-audio']
+    else:
+        cmd += ['--write-thumbnail', '--write-info-json', '--write-nfo', '--convert-nfo-and-info-json']
+    # 时长过滤（yt-dlp --match-filter）
+    mn = src.get('min_duration') or 0
+    mx = src.get('max_duration') or 0
+    filters = []
+    if mn:
+        filters.append(f'duration>={mn}')
+    if mx:
+        filters.append(f'duration<={mx}')
+    if filters:
+        cmd += ['--match-filter', ' & '.join(filters)]
+    # 关键词过滤（标题包含白名单/不含黑名单）
+    kf = (src.get('keyword_filters') or '').strip()
+    if kf:
+        cmd += ['--match-filter', f'title?=~(?i)({ "|".join([k.strip() for k in kf.split(",") if k.strip()]) })']
+    bl = (src.get('blacklist_keywords') or '').strip()
+    if bl:
+        cmd += ['--reject-title', '|'.join([k.strip() for k in bl.split(',') if k.strip()])]
     # 凭证
     cred = src_credential(src, platform)
     cookie_file = None
@@ -401,6 +498,11 @@ def main():
             continue
         log(f"处理源: {src['name']} ({url})")
         platform = platform_of(src)
+        # 扫描源侧已删除（对齐 bili-sync-up 的 scan_deleted_videos）
+        if src.get('scan_deleted_videos') or src.get('scan_deleted_once'):
+            scan_source_deleted(src, cloud, remote_root, platform, stats)
+            if src.get('scan_deleted_once'):
+                d1_exec('UPDATE sources SET scan_deleted_once=0 WHERE id=?', (src['id'],))
         out = WORKDIR / f"src_{src['id']}"
         out.mkdir(exist_ok=True)
         try:

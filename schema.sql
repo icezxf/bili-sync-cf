@@ -10,7 +10,22 @@ CREATE TABLE IF NOT EXISTS sources (
   source_id TEXT,                  -- B站 UP mid / fav id / 外源 URL 或频道 ID
   path TEXT NOT NULL DEFAULT '',   -- 本地下载根目录（Actions 用）
   cloud_dir TEXT NOT NULL DEFAULT '', -- 该源的云盘目录（留空则按平台自动分）
-  property TEXT,                   -- 额外配置 JSON：凭证、下载选项等
+  property TEXT,                   -- 额外配置 JSON：凭证、yt-dlp 参数等
+  -- 对齐 bili-sync-up 的源选项
+  scan_deleted_videos INTEGER NOT NULL DEFAULT 0,
+  scan_deleted_once INTEGER NOT NULL DEFAULT 0,
+  keyword_filters TEXT NOT NULL DEFAULT '',
+  blacklist_keywords TEXT NOT NULL DEFAULT '',
+  whitelist_keywords TEXT NOT NULL DEFAULT '',
+  min_duration INTEGER NOT NULL DEFAULT 0,
+  max_duration INTEGER NOT NULL DEFAULT 0,
+  download_subtitle INTEGER NOT NULL DEFAULT 1,
+  download_danmaku INTEGER NOT NULL DEFAULT 1,
+  audio_only INTEGER NOT NULL DEFAULT 0,
+  flat_folder INTEGER NOT NULL DEFAULT 0,
+  ai_rename INTEGER NOT NULL DEFAULT 0,
+  ai_rename_prompt TEXT NOT NULL DEFAULT '',
+  season_structure INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

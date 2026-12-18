@@ -83,21 +83,26 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const body = await request.json() as any;
     const hasId = body.id !== undefined && body.id !== null;
     if (!hasId && (!body.type || !body.name)) return json({ success: false, error: "缺少 type/name" }, 400);
+    // 源字段（对齐 bili-sync-up），bool 转 0/1
+    const cols = ['name','enabled','source_id','path','cloud_dir','property','scan_deleted_videos','scan_deleted_once',
+      'keyword_filters','blacklist_keywords','whitelist_keywords','min_duration','max_duration',
+      'download_subtitle','download_danmaku','audio_only','flat_folder','ai_rename','ai_rename_prompt','season_structure'];
+    const boolCols = new Set(['enabled','scan_deleted_videos','scan_deleted_once','download_subtitle','download_danmaku','audio_only','flat_folder','ai_rename','season_structure']);
+    const vals = cols.map(c => {
+      let v = body[c];
+      if (boolCols.has(c)) v = v ? 1 : 0;
+      if (c === 'property') return JSON.stringify(v || {});
+      if (typeof v === 'string') return v;
+      if (typeof v === 'number') return v;
+      return boolCols.has(c) ? 0 : '';
+    });
     if (hasId) {
-      await db.prepare(
-        `UPDATE sources SET name=?,enabled=?,source_id=?,path=?,cloud_dir=?,property=?,updated_at=? WHERE id=?`
-      ).bind(
-        body.name, body.enabled ? 1 : 0, body.source_id || "", body.path || "",
-        body.cloud_dir || "", JSON.stringify(body.property || {}), now(), body.id
-      ).run();
+      const sets = cols.map(c => `${c}=?`).join(',');
+      await db.prepare(`UPDATE sources SET ${sets},updated_at=? WHERE id=?`).bind(...vals, now(), body.id).run();
     } else {
-      await db.prepare(
-        `INSERT INTO sources (type,name,enabled,source_id,path,cloud_dir,property,created_at,updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?)`
-      ).bind(
-        body.type, body.name, body.enabled ? 1 : 0, body.source_id || "", body.path || "",
-        body.cloud_dir || "", JSON.stringify(body.property || {}), now(), now()
-      ).run();
+      const ins = ['type', ...cols];
+      const placeholders = ins.map(() => '?').join(',');
+      await db.prepare(`INSERT INTO sources (${ins.join(',')},created_at,updated_at) VALUES (${placeholders},?,?)`).bind(body.type, ...vals, now(), now()).run();
     }
     return json({ success: true });
   }
@@ -311,9 +316,33 @@ async function triggerSync(){document.getElementById('syncMsg').textContent='触
 async function addSource(){await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:document.getElementById('sType').value,name:document.getElementById('sName').value,source_id:document.getElementById('sId').value,cloud_dir:document.getElementById('sCloudDir').value,enabled:true})});loadAll()}
 async function delSource(id){if(!confirm('删除该视频源？'))return;await fetch('/api/sources/'+id,{method:'DELETE'});loadAll()}
 function editSource(id){const s=SOURCES.find(x=>x.id===id);if(!s)return;let p={};try{p=JSON.parse(s.property||'{}')}catch{}
-document.getElementById('editBox').innerHTML='<div class="card"><h2>✏️ 编辑：'+esc(s.name)+'</h2><label>源名称</label><input id="eName" value="'+esc(s.name)+'"><label>源ID/链接</label><input id="eId" value="'+esc(s.source_id||'')+'"><label>云盘目录（留空按平台自动）</label><input id="eCloudDir" value="'+esc(s.cloud_dir||'')+'"><label>该源专用 Cookie（可选）</label><input id="eCred" type="password" value="'+esc(p.credential||'')+'"><label>yt-dlp 额外参数</label><input id="eYtdlp" value="'+esc(p.ytdlp_args||'')+'"><label class="row" style="margin-top:14px"><input type="checkbox" id="eEnabled" '+(s.enabled?'checked':'')+' style="width:auto"> 启用</label><div style="margin-top:12px"><button onclick="saveSource('+id+')">保存</button> <button class="ghost" onclick="document.getElementById(\\'editBox\\').innerHTML=\\''+''+'\\'">取消</button></div></div>'}
-async function saveSource(id){let p={};try{p=JSON.parse(SOURCES.find(x=>x.id===id).property||'{}')}catch{};p.credential=document.getElementById('eCred').value;p.ytdlp_args=document.getElementById('eYtdlp').value;
-await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id,name:document.getElementById('eName').value,source_id:document.getElementById('eId').value,cloud_dir:document.getElementById('eCloudDir').value,enabled:document.getElementById('eEnabled').checked,property:p})});loadAll()}
+const cb=(k,label)=>'<label class="row" style="margin:8px 0"><input type="checkbox" id="e_'+k+'" '+(s[k]?'checked':'')+' style="width:auto"> '+label+'</label>';
+const tx=(k,label,val)=>'<label>'+label+'</label><input id="e_'+k+'" value="'+esc(val??'')+'">';
+document.getElementById('editBox').innerHTML='<div class="card"><h2>✏️ 编辑：'+esc(s.name)+'</h2>'+
+'<h3 style="font-size:14px;color:var(--muted);margin:14px 0 6px">基础</h3>'+
+tx('name','源名称',s.name)+tx('source_id','源ID/链接',s.source_id)+tx('cloud_dir','云盘目录（留空按平台自动）',s.cloud_dir)+cb('enabled','启用')+
+'<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">扫描已删除</h3>'+
+cb('scan_deleted_videos','扫描源侧已删除视频（删除本地+云盘）')+cb('scan_deleted_once','仅下次扫描执行一次')+
+'<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">过滤</h3>'+
+tx('keyword_filters','关键词过滤（逗号分隔）',s.keyword_filters)+tx('blacklist_keywords','黑名单关键词',s.blacklist_keywords)+tx('whitelist_keywords','白名单关键词',s.whitelist_keywords)+
+'<div class="row">'+tx('min_duration','最短时长(秒)',s.min_duration)+tx('max_duration','最长时长(秒)',s.max_duration)+'</div>'+
+'<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">下载选项</h3>'+
+cb('download_subtitle','下载字幕')+cb('download_danmaku','下载弹幕')+cb('audio_only','仅音频')+cb('flat_folder','平铺目录')+cb('season_structure','分季结构')+
+'<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">AI 重命名</h3>'+
+cb('ai_rename','启用AI重命名')+tx('ai_rename_prompt','命名提示词',s.ai_rename_prompt)+
+'<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">凭证 / 参数</h3>'+
+'<label>该源专用 Cookie</label><input id="e_cred" type="password" value="'+esc(p.credential||'')+'">'+
+tx('ytdlp_args','yt-dlp 额外参数',p.ytdlp_args)+
+'<div style="margin-top:16px"><button onclick="saveSource('+id+')">保存</button> <button class="ghost" onclick="document.getElementById(\\'editBox\\').innerHTML=\\''+''+'\\'">取消</button></div></div>'}
+async function saveSource(id){const s=SOURCES.find(x=>x.id===id);let p={};try{p=JSON.parse(s.property||'{}')}catch{}
+p.credential=document.getElementById('e_cred').value;p.ytdlp_args=document.getElementById('e_ytdlp_args').value;
+const bools=['enabled','scan_deleted_videos','scan_deleted_once','download_subtitle','download_danmaku','audio_only','flat_folder','ai_rename','season_structure'];
+const texts=['name','source_id','cloud_dir','keyword_filters','blacklist_keywords','whitelist_keywords','min_duration','max_duration','ai_rename_prompt'];
+const body={id:id,property:p};
+bools.forEach(k=>{const el=document.getElementById('e_'+k);if(el)body[k]=el.checked});
+texts.forEach(k=>{const el=document.getElementById('e_'+k);if(el)body[k]=el.value});
+await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});loadAll()}
+
 async function saveGroup(){const g=SETGROUPS.find(x=>x.id===setGroup);const st={};for(const f of g.fields){const el=document.getElementById('f_'+f[0]);if(!el)continue;st[f[0]]=f[2]==='bool'?el.checked:el.value}
 await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(st)});await loadAll();alert('已保存')}
 async function startBiliQr(){biliQrMsg='生成中...';biliQrImg='';renderPage();try{const d=await api('/api/bili/qr/start',{method:'POST'});biliQrToken=d.token;biliQrImg='https://api.qrserver.com/v1/create-qr-code/?size=220x220&data='+encodeURIComponent(d.qr_url);biliQrMsg='请用 B站 App 扫码';renderPage();if(biliQrTimer)clearInterval(biliQrTimer);biliQrTimer=setInterval(pollBiliQr,2000)}catch(e){biliQrMsg='生成失败:'+e;renderPage()}}

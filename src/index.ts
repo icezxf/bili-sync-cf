@@ -202,6 +202,81 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     return json({ success: true, ...r });
   }
 
+  // 诊断：完整 SOCKS5 + tls.connect({socket}) 分步
+  if (path === "/api/diag/nodesocks" && method === "GET") {
+    const target = url.searchParams.get("host") || "passport.bilibili.com";
+    const rpath = url.searchParams.get("path") || "/";
+    const proxy = await getBiliSocksProxy(env);
+    if (!proxy) return json({ success: false, error: "no proxy config" });
+    const steps: string[] = [];
+    try {
+      // @ts-ignore
+      const net: any = await import('node:net');
+      // @ts-ignore
+      const tls: any = await import('node:tls');
+      const result: any = await new Promise((resolve) => {
+        const done = (ok: boolean, extra: any) => resolve({ ok, steps, ...extra });
+        const to = setTimeout(() => done(false, { step: 'timeout' }), 15000);
+        let sock: any;
+        try {
+          sock = net.connect({ host: proxy.host, port: proxy.port });
+        } catch (e) { clearTimeout(to); return done(false, { step: 'net-sync', error: String(e) }); }
+        let buf = new Uint8Array(0);
+        const waiters: Array<() => void> = [];
+        const wake = () => { const w = waiters.slice(); waiters.length = 0; w.forEach((f) => f()); };
+        sock.on('data', (d: any) => { const b = d instanceof Uint8Array ? d : new Uint8Array(d); const m = new Uint8Array(buf.length + b.length); m.set(buf); m.set(b, buf.length); buf = m; wake(); });
+        sock.on('error', (e: any) => { clearTimeout(to); done(false, { step: 'sock-error', error: String(e) }); });
+        const readN = async (n: number): Promise<Uint8Array> => {
+          while (buf.length < n) { if (sock.destroyed) throw new Error('closed'); await new Promise<void>((r) => waiters.push(r)); }
+          const out = buf.slice(0, n); buf = buf.slice(n); return out;
+        };
+        (async () => {
+          steps.push('net-connected-wait');
+          await new Promise<void>((res, rej) => { sock.once('connect', () => res()); sock.once('error', (e: any) => rej(e)); });
+          steps.push('tcp-ok');
+          const u = new TextEncoder().encode(proxy.username || '');
+          const pw = new TextEncoder().encode(proxy.password || '');
+          sock.write(new Uint8Array([5, 2, 0, 2]));
+          let g = await readN(2); steps.push('greet-' + g[1]);
+          if (g[1] === 2) {
+            const auth = new Uint8Array(3 + u.length + pw.length);
+            auth[0] = 1; auth[1] = u.length; auth.set(u, 2); auth[2 + u.length] = pw.length; auth.set(pw, 3 + u.length);
+            sock.write(auth);
+            const ar = await readN(2); steps.push('auth-' + ar[1]);
+          }
+          const hb = new TextEncoder().encode(target);
+          const req = new Uint8Array(5 + hb.length + 2);
+          req[0] = 5; req[1] = 1; req[2] = 0; req[3] = 3; req[4] = hb.length; req.set(hb, 5);
+          req[5 + hb.length] = 443 >> 8; req[6 + hb.length] = 443 & 0xff;
+          sock.write(req);
+          const cr = await readN(4); steps.push('socks-connect-' + cr[1]);
+          const atyp = cr[3];
+          if (atyp === 1) await readN(6);
+          else if (atyp === 3) { const l = await readN(1); await readN(l[0] + 2); }
+          else if (atyp === 4) await readN(18);
+          steps.push('socks-done');
+          // detach listeners
+          sock.removeAllListeners?.('data');
+          sock.removeAllListeners?.('error');
+          let ts: any;
+          try {
+            ts = tls.connect({ socket: sock, servername: target, host: target, rejectUnauthorized: false });
+          } catch (e) { clearTimeout(to); return done(false, { step: 'tls-sync', error: String(e) }); }
+          ts.on('error', (e: any) => { clearTimeout(to); done(false, { step: 'tls-error', error: String(e) }); });
+          ts.once('secureConnect', () => {
+            steps.push('tls-secure');
+            clearTimeout(to);
+            try { ts.destroy(); sock.destroy(); } catch {}
+            done(true, {});
+          });
+        })().catch((e) => { clearTimeout(to); done(false, { step: 'async-error', error: String(e) }); });
+      });
+      return json({ success: true, ...result });
+    } catch (e) {
+      return json({ success: false, error: String(e), steps });
+    }
+  }
+
   // 诊断：node:net / node:tls 分步连接
   if (path === "/api/diag/nodeconn" && method === "GET") {
     const host = url.searchParams.get("host") || "example.com";

@@ -116,8 +116,9 @@ class Cloud139:
         url = (created.get('partInfos') or [{}])[0].get('uploadUrl')
         if not url:
             raise RuntimeError(f'无 uploadUrl: {name}')
+        print(f'[sync] 上传中: {name} ({len(data)/1048576:.1f}MB)', flush=True)
         req = urllib.request.Request(url, data=data, method='PUT', headers={'Content-Type': 'application/octet-stream'})
-        with urllib.request.urlopen(req, timeout=180) as r:
+        with urllib.request.urlopen(req, timeout=600) as r:
             if r.status // 100 != 2:
                 raise RuntimeError(f'PUT 失败 {r.status}: {name}')
         self.call('/file/complete', {'fileId': created['fileId'], 'uploadId': created['uploadId'],

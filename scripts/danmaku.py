@@ -6,19 +6,25 @@
 import json, urllib.request, urllib.parse, time, re
 
 
-def _http_get(url, referer='https://www.bilibili.com/'):
-    req = urllib.request.Request(url, headers={
+def _http_get(url, referer='https://www.bilibili.com/', proxy=None):
+    headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
         'Referer': referer, 'Accept': '*/*',
-    })
+    }
+    if proxy:
+        import requests
+        r = requests.get(url, headers=headers, proxies={'http': proxy, 'https': proxy}, timeout=30)
+        r.raise_for_status()
+        return r.content
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=30) as r:
         return r.read()
 
 
-def bvid_to_cids(bvid):
+def bvid_to_cids(bvid, proxy=None):
     """BVID -> [(cid, page, part_title, duration_ms), ...]"""
     url = f'https://api.bilibili.com/x/web-interface/view?bvid={urllib.parse.quote(bvid)}'
-    data = json.loads(_http_get(url).decode('utf-8'))
+    data = json.loads(_http_get(url, proxy=proxy).decode('utf-8'))
     if data.get('code') != 0 or not data.get('data'):
         return []
     d = data['data']
@@ -95,13 +101,13 @@ def parse_danmaku_protobuf(buf):
     return out
 
 
-def fetch_danmaku(cid, aid=0, segments=6):
+def fetch_danmaku(cid, aid=0, segments=6, proxy=None):
     """拉所有分段的弹幕"""
     elems = []
     for seg in range(1, segments + 1):
         url = f'https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid={cid}&pid={aid}&segment_index={seg}'
         try:
-            raw = _http_get(url)
+            raw = _http_get(url, proxy=proxy)
             if not raw:
                 break
             got = parse_danmaku_protobuf(raw)
@@ -191,12 +197,13 @@ def elems_to_ass(elems, title, width=1920, height=1080, cfg=None):
 
 def download_danmaku_for_video(bvid, title, cfg=None, aid=0):
     """给一个 B站视频下载弹幕并返回 ASS 文本。bvid 从 info.json 的 id 取。"""
-    pages = bvid_to_cids(bvid)
+    proxy = (cfg or {}).get('network_proxy') or None
+    pages = bvid_to_cids(bvid, proxy=proxy)
     if not pages:
         return {}
     out = {}
     for p in pages:
-        elems = fetch_danmaku(p['cid'], p['aid'] or aid)
+        elems = fetch_danmaku(p['cid'], p['aid'] or aid, proxy=proxy)
         part_title = p['part'] or title
         ass = elems_to_ass(elems, part_title, cfg=cfg)
         out[p['page']] = {'ass': ass, 'count': len(elems), 'cid': p['cid']}

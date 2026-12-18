@@ -144,7 +144,11 @@ def write_series_nfos(series_root, src, infos, cfg=None):
     (series_root / f'season.nfo').write_text(
         season_nfo(show_name, season_num, intro, uploaded, cfg), encoding='utf-8')
     # 每集 episode.nfo
-    for idx, (jf, info) in enumerate(sorted(infos, key=lambda x: (x[1].get('playlist_index') or idx)), 1):
-        ep = int(info.get('playlist_index') or idx)
+    def _nfo_sort_key(pair):
+        v = pair[1].get('playlist_index')
+        return int(v) if v not in (None, '', 'NA') else 0
+    for ep_idx, (jf, info) in enumerate(sorted(infos, key=_nfo_sort_key), 1):
+        ep_val = info.get('playlist_index')
+        ep = int(ep_val) if ep_val not in (None, '', 'NA') else ep_idx
         ep_path = str(jf).replace('.info.json', '.nfo')
         Path(ep_path).write_text(episode_nfo(info, season_num, ep, cfg), encoding='utf-8')

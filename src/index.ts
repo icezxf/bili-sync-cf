@@ -7,7 +7,7 @@
 export interface Env {
   DB: D1Database;
   APP_TITLE: string;
-  GITHUB_TOKEN: string;
+  GH_DISPATCH_TOKEN: string;
   GH_REPO: string;
   SYNC_API_SECRET: string;
 }
@@ -111,7 +111,7 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+          Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`,
           Accept: "application/vnd.github+json",
           "Content-Type": "application/json",
           "User-Agent": "bili-sync-cf",

@@ -367,6 +367,49 @@ def template_to_ytdlp(tpl):
     return t + '.%(ext)s'
 
 
+def quality_to_format():
+    """把 bili-sync-up 风格的质量设置转成 yt-dlp format 选择器。
+    用户手动填了 ytdlp_format 则优先用它。"""
+    manual = (SETTINGS.get('ytdlp_format') or '').strip()
+    if manual:
+        return manual
+    vmax = SETTINGS.get('video_max_quality') or '1080p'
+    vmin = SETTINGS.get('video_min_quality') or '360p'
+    amax = SETTINGS.get('audio_max_quality') or '320k'
+    codec = SETTINGS.get('codec_priority') or 'av1_hev_avc'
+    # 高度映射
+    hmax = {'8k': 4320, '4k': 2160, '1080p': 1080, '720p': 720, '480p': 480, '360p': 360}.get(str(vmax), 1080)
+    hmin = {'360p': 360, '480p': 480, '720p': 720, '1080p': 1080, '4k': 2160}.get(str(vmin), 360)
+    # 编解码器优先级
+    codec_order = {
+        'av1_hev_avc': ['av01', 'hevc', 'h264'],
+        'hev_avc_av1': ['hevc', 'h264', 'av01'],
+        'avc_only': ['h264'],
+    }.get(str(codec), ['av01', 'hevc', 'h264'])
+    # 杜比/HDR/HiRes 过滤
+    no_dolby = SETTINGS.get('no_dolby_video') or SETTINGS.get('no_dolby_audio')
+    no_hdr = SETTINGS.get('no_hdr')
+    no_hires = SETTINGS.get('no_hires')
+    # 视频选择器：按高度范围 + 编码优先级
+    vparts = []
+    for c in codec_order:
+        cond = f'height>={hmin}&height<={hmax}&vcodec^={c}'
+        if no_hdr:
+            cond += '&hdr:none'
+        vparts.append(f'bestvideo[{cond}]')
+    vsel = '/'.join(vparts) + f'/bestvideo[height>={hmin}&height<={hmax}]/bestvideo'
+    # 音频选择器
+    aparts = []
+    if not no_hires:
+        aparts.append('bestaudio[acodec=flac]/bestaudio[acodec^=mp4a]')
+    abitrate = {'hires': 0, '320k': 320, '192k': 192, '128k': 128, '64k': 64}.get(str(amax), 0)
+    if abitrate:
+        aparts.append(f'bestaudio[abr<={abitrate}]')
+    aparts.append('bestaudio')
+    asel = '/'.join(dict.fromkeys(aparts))
+    return f'{vsel}+{asel}/best'
+
+
 def ytdlp_cmd(src, out, platform, fmt):
     """构造 yt-dlp 命令，带凭证/增量/参数。"""
     url = src.get('source_id') or ''
@@ -506,7 +549,8 @@ def main():
         out = WORKDIR / f"src_{src['id']}"
         out.mkdir(exist_ok=True)
         try:
-            fmt = (SETTINGS.get('ytdlp_format') or 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best').strip()
+            fmt = quality_to_format()
+            log(f'质量格式: {fmt[:80]}')
             cmd = ytdlp_cmd(src, out, platform, fmt)
             log(f"yt-dlp: {' '.join(cmd[:6])}... ({len(cmd)} args)")
             subprocess.run(cmd, check=True, timeout=int(SETTINGS.get('timeout') or 1800), capture_output=True)

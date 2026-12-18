@@ -170,6 +170,29 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     return json({ success: true });
   }
 
+  // 云盘上传中转：Actions -> Worker -> 139 OSS（解决 GitHub runner 到 139 带宽过低）
+  if (path === "/api/cloud/relay-put" && method === "PUT") {
+    const target = url.searchParams.get("url") || "";
+    try {
+      const u = new URL(target);
+      if (u.protocol !== "https:" || !/\.cmecloud\.cn$/i.test(u.hostname)) {
+        return json({ success: false, error: "target host not allowed" }, 400);
+      }
+      const body = await request.arrayBuffer();
+      if (body.byteLength === 0 || body.byteLength > 90 * 1024 * 1024) {
+        return json({ success: false, error: "bad body size" }, 400);
+      }
+      const r = await fetch(target, {
+        method: "PUT",
+        headers: { "Content-Type": "application/octet-stream", "Content-Length": String(body.byteLength) },
+        body,
+      });
+      return json({ success: r.ok, status: r.status, size: body.byteLength });
+    } catch (e) {
+      return json({ success: false, error: String(e) }, 500);
+    }
+  }
+
   // B站扫码登录
   if (path === "/api/bili/qr/start" && method === "POST") {
     const r = await biliQrGenerate();

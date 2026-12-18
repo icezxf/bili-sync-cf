@@ -324,61 +324,129 @@ const INDEX_HTML = `<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Bili Sync CF</title><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2225%22%20height%3D%2224%22%20fill%3D%22none%22%20viewBox%3D%220%200%2025%2024%22%20id%3D%22bilibili%22%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20x%3D%22.463%22%20fill%3D%22url%28%23paint0_linear_302_5217%29%22%20rx%3D%228%22%3E%3C%2Frect%3E%3Cpath%20fill%3D%22%23fff%22%20fill-rule%3D%22evenodd%22%20d%3D%22M8.74933%205.15976C8.53632%204.94675%208.19095%204.94675%207.97794%205.15976C7.76493%205.37277%207.76493%205.71814%207.97794%205.93115L9.41043%207.36363H6.18182C4.97684%207.36363%204%208.34047%204%209.54545V16.8182C4%2018.0232%204.97684%2019%206.18182%2019H7.45455V19.3636C7.45455%2019.6649%207.69876%2019.9091%208%2019.9091C8.30124%2019.9091%208.54545%2019.6649%208.54545%2019.3636V19H15.4545V19.3636C15.4545%2019.6649%2015.6988%2019.9091%2016%2019.9091C16.3012%2019.9091%2016.5455%2019.6649%2016.5455%2019.3636V19H17.8182C19.0232%2019%2020%2018.0232%2020%2016.8182V9.54545C20%208.34047%2019.0232%207.36363%2017.8182%207.36363H14.5896L16.022%205.93115C16.2351%205.71814%2016.2351%205.37277%2016.022%205.15976C15.809%204.94675%2015.4637%204.94675%2015.2507%205.15976L13.0689%207.34158C13.0617%207.34878%2013.0547%207.35614%2013.048%207.36363H10.952C10.9453%207.35614%2010.9383%207.34878%2010.9311%207.34158L8.74933%205.15976ZM5.81818%2010.2727C5.81818%209.67023%206.3066%209.18182%206.90909%209.18182H17.0909C17.6934%209.18182%2018.1818%209.67023%2018.1818%2010.2727V16.0909C18.1818%2016.6934%2017.6934%2017.1818%2017.0909%2017.1818H6.90909C6.3066%2017.1818%205.81818%2016.6934%205.81818%2016.0909V10.2727ZM13.6417%2012.4328L16.5508%2013.1601L16.9036%2011.7489L13.9945%2011.0217L13.6417%2012.4328ZM10.3582%2012.4328L7.44911%2013.1601L7.09633%2011.7489L10.0054%2011.0217L10.3582%2012.4328ZM12.4866%2015.1623C12.4231%2015.1108%2012.3765%2015.0596%2012.3468%2015.0225C12.2515%2014.9042%2012.1757%2014.7648%2012.1011%2014.6276C12.0677%2014.5663%2012.0345%2014.5053%2012%2014.4469C11.9655%2014.5053%2011.9324%2014.5663%2011.899%2014.6276C11.8244%2014.7648%2011.7485%2014.9041%2011.6532%2015.0225C11.6235%2015.0596%2011.5769%2015.1108%2011.5134%2015.1623C11.3883%2015.2636%2011.2015%2015.3636%2010.9393%2015.3636C10.8537%2015.3636%2010.7596%2015.307%2010.6612%2015.1607C10.6164%2015.094%2010.5823%2015.0248%2010.5592%2014.9708C10.5423%2014.9312%2010.5299%2014.8946%2010.5299%2014.8946L9.83423%2015.1068C9.84994%2015.1577%209.86943%2015.2075%209.89033%2015.2564C9.92551%2015.3388%209.98022%2015.4514%2010.0577%2015.5666C10.2039%2015.7839%2010.4886%2016.0909%2010.9393%2016.0909C11.4043%2016.0909%2011.7479%2015.9084%2011.9713%2015.7273C11.9811%2015.7193%2011.9907%2015.7114%2012%2015.7035C12.0094%2015.7114%2012.0189%2015.7193%2012.0287%2015.7273C12.2521%2015.9084%2012.5957%2016.0909%2013.0608%2016.0909C13.5114%2016.0909%2013.7961%2015.7839%2013.9423%2015.5666C14.0198%2015.4514%2014.0745%2015.3388%2014.1097%2015.2564C14.1306%2015.2075%2014.1501%2015.1577%2014.1658%2015.1068L13.4701%2014.8946C13.4701%2014.8946%2013.4577%2014.9312%2013.4409%2014.9708C13.4178%2015.0248%2013.3837%2015.094%2013.3389%2015.1607C13.2404%2015.307%2013.1464%2015.3636%2013.0608%2015.3636C12.7985%2015.3636%2012.6117%2015.2636%2012.4866%2015.1623Z%22%20clip-rule%3D%22evenodd%22%3E%3C%2Fpath%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22paint0_linear_302_5217%22%20x1%3D%22.463%22%20x2%3D%2224.463%22%20y1%3D%2212%22%20y2%3D%2212%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20stop-color%3D%22%23ED6D6B%22%3E%3C%2Fstop%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23F0B076%22%3E%3C%2Fstop%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3C%2Fsvg%3E">
 <style>
-:root{--bg:#f6f8fa;--card:#fff;--text:#1f2328;--muted:#656d76;--border:#d0d7de;--primary:#0969da;--primary-bg:#ddf4ff;--danger:#cf222e;--success:#1a7f37;--shadow:0 1px 3px rgba(0,0,0,.06);--sidebar:#fff}
-[data-theme=dark]{--bg:#0d1117;--card:#161b22;--text:#e6edf3;--muted:#8b949e;--border:#30363d;--primary:#4493f8;--primary-bg:#12283f;--danger:#f85149;--success:#3fb950;--shadow:0 1px 3px rgba(0,0,0,.3);--sidebar:#161b22}
-*{box-sizing:border-box}html,body{margin:0;padding:0}body{background:var(--bg);color:var(--text);font:14px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
-.app{display:flex;min-height:100vh}.sidebar{width:210px;flex-shrink:0;background:var(--sidebar);border-right:1px solid var(--border);display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
-.brand{padding:20px 16px;font-size:16px;font-weight:700;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px}
-.nav{flex:1;padding:10px 8px;overflow-y:auto}.nav-item{display:flex;align-items:center;gap:9px;padding:9px 11px;border-radius:8px;cursor:pointer;color:var(--muted);margin-bottom:2px;user-select:none;font-size:13px}
-.nav-item:hover{background:var(--bg)}.nav-item.active{background:var(--primary-bg);color:var(--primary);font-weight:600}
-.nav-item .ico{font-size:15px;width:19px;text-align:center}.nav-sec{padding:12px 12px 4px;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
-.sidebar-footer{padding:12px;border-top:1px solid var(--border)}
-.main{flex:1;min-width:0;padding:24px 28px;max-width:1100px}.topbar{display:none}
-.page-head{margin-bottom:20px}.page-head h1{font-size:22px;margin:0 0 4px}.page-head p{color:var(--muted);margin:0;font-size:13px}
-.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:18px;margin-bottom:16px;box-shadow:var(--shadow)}
-.card h2{font-size:15px;margin:0 0 14px;display:flex;align-items:center;gap:8px}
-label{display:block;margin:12px 0 5px;color:var(--muted);font-size:13px}
-input,select,textarea{width:100%;padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font-size:14px;outline:none;font-family:inherit}
-input:focus,select:focus,textarea:focus{border-color:var(--primary)}textarea{min-height:80px;resize:vertical}
+:root{
+  --radius:0.625rem;
+  --background:oklch(1 0 0);
+  --foreground:oklch(0.129 0.042 264.695);
+  --card:oklch(1 0 0);
+  --card-foreground:oklch(0.129 0.042 264.695);
+  --primary:oklch(0.208 0.042 265.755);
+  --primary-foreground:oklch(0.984 0.003 247.858);
+  --secondary:oklch(0.968 0.007 247.896);
+  --muted:oklch(0.968 0.007 247.896);
+  --muted-foreground:oklch(0.554 0.046 257.417);
+  --accent:oklch(0.968 0.007 247.896);
+  --accent-foreground:oklch(0.208 0.042 265.755);
+  --destructive:oklch(0.577 0.245 27.325);
+  --border:oklch(0.929 0.013 255.508);
+  --input:oklch(0.929 0.013 255.508);
+  --ring:oklch(0.704 0.04 256.788);
+  --sidebar:oklch(0.984 0.003 247.858);
+  --sidebar-foreground:oklch(0.129 0.042 264.695);
+  --sidebar-accent:oklch(0.968 0.007 247.896);
+  --sidebar-border:oklch(0.929 0.013 255.508);
+}
+[data-theme=dark]{
+  --background:oklch(0.129 0.042 264.695);
+  --foreground:oklch(0.984 0.003 247.858);
+  --card:oklch(0.208 0.042 265.755);
+  --card-foreground:oklch(0.984 0.003 247.858);
+  --primary:oklch(0.929 0.013 255.508);
+  --primary-foreground:oklch(0.208 0.042 265.755);
+  --secondary:oklch(0.279 0.041 260.031);
+  --muted:oklch(0.279 0.041 260.031);
+  --muted-foreground:oklch(0.704 0.04 256.788);
+  --accent:oklch(0.279 0.041 260.031);
+  --accent-foreground:oklch(0.984 0.003 247.858);
+  --destructive:oklch(0.704 0.191 22.216);
+  --border:oklch(1 0 0 / 10%);
+  --input:oklch(1 0 0 / 15%);
+  --ring:oklch(0.551 0.027 264.364);
+  --sidebar:oklch(0.208 0.042 265.755);
+  --sidebar-foreground:oklch(0.984 0.003 247.858);
+  --sidebar-accent:oklch(0.279 0.041 260.031);
+  --sidebar-border:oklch(1 0 0 / 10%);
+}
+*{box-sizing:border-box}html,body{margin:0;padding:0}body{background:var(--background);color:var(--foreground);font:14px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.app{display:flex;min-height:100vh}
+.sidebar{width:240px;flex-shrink:0;background:var(--sidebar);border-right:1px solid var(--sidebar-border);display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+.brand{height:73px;display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--sidebar-border);flex-shrink:0}
+.brand-logo{width:32px;height:32px;border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.brand-logo img{width:24px;height:24px;display:block}
+.brand-text{display:grid;line-height:1.25;min-width:0}
+.brand-title{font-size:14px;font-weight:600;color:var(--sidebar-foreground);white-space:nowrap}
+.brand-sub{font-size:12px;color:var(--muted-foreground);white-space:nowrap}
+.nav{flex:1;padding:12px 8px;overflow-y:auto;display:flex;flex-direction:column;gap:22px}
+.nav-group{display:flex;flex-direction:column;gap:2px}
+.nav-sec{padding:0 12px 6px;font-size:12px;font-weight:500;letter-spacing:.04em;text-transform:uppercase;color:var(--muted-foreground)}
+.nav-item{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:8px;cursor:pointer;color:var(--foreground);font-size:14px;font-weight:500;transition:background .15s;user-select:none}
+.nav-item:hover{background:var(--sidebar-accent)}
+.nav-item.active{background:var(--sidebar-accent);color:var(--foreground);font-weight:600}
+.nav-item .ico{font-size:15px;width:18px;text-align:center;opacity:.75}
+.nav-bottom{margin-top:auto;display:flex;flex-direction:column;gap:2px;padding-top:12px;border-top:1px solid var(--sidebar-border)}
+.sidebar-footer{padding:12px 8px;border-top:1px solid var(--sidebar-border)}
+.main{flex:1;min-width:0;padding:24px 28px;max-width:1200px}
+.topbar{display:none}
+.page-head{margin-bottom:20px}.page-head h1{font-size:24px;font-weight:700;margin:0 0 4px;letter-spacing:-.01em}
+.page-head p{color:var(--muted-foreground);margin:0;font-size:13px}
+.card{background:var(--card);color:var(--card-foreground);border:1px solid var(--border);border-radius:10px;padding:18px;margin-bottom:16px}
+.card h2{font-size:15px;font-weight:600;margin:0 0 14px;display:flex;align-items:center;gap:8px}
+label{display:block;margin:12px 0 5px;color:var(--muted-foreground);font-size:13px}
+input,select,textarea{width:100%;padding:8px 11px;border:1px solid var(--input);border-radius:8px;background:var(--background);color:var(--foreground);font-size:14px;outline:none;font-family:inherit}
+input:focus,select:focus,textarea:focus{border-color:var(--ring);box-shadow:0 0 0 2px color-mix(in oklch,var(--ring) 35%,transparent)}
+textarea{min-height:80px;resize:vertical}
 input[type=checkbox]{width:auto;accent-color:var(--primary)}
-button{padding:9px 16px;border:0;border-radius:8px;background:var(--primary);color:#fff;cursor:pointer;font-size:14px;font-weight:500}
-button:hover{opacity:.9}button:disabled{opacity:.5;cursor:not-allowed}button.danger{background:var(--danger)}button.ghost{background:transparent;color:var(--text);border:1px solid var(--border)}
+button{padding:8px 14px;border:0;border-radius:8px;background:var(--primary);color:var(--primary-foreground);cursor:pointer;font-size:13px;font-weight:500;line-height:1.3}
+button:hover{opacity:.9}button:disabled{opacity:.5;cursor:not-allowed}
+button.danger{background:var(--destructive);color:#fff}
+button.ghost{background:transparent;color:var(--foreground);border:1px solid var(--border)}
+button.ghost:hover{background:var(--accent)}
 .row{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}.row>*{flex:1;min-width:130px}.row .act{flex:0 0 auto}
-table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:10px 8px;border-bottom:1px solid var(--border);text-align:left}th{color:var(--muted);font-weight:600}tr:last-child td{border-bottom:0}
-.badge{display:inline-block;padding:2px 9px;border-radius:12px;font-size:12px;background:var(--primary-bg);color:var(--primary)}
-.badge.ok{background:rgba(26,127,55,.12);color:var(--success)}.badge.bad{background:rgba(207,34,46,.12);color:var(--danger)}
-.stat{display:flex;gap:16px;flex-wrap:wrap}.stat .box{flex:1;min-width:110px;background:var(--bg);border-radius:10px;padding:14px;text-align:center}
-.stat .box b{display:block;font-size:22px;margin-bottom:2px}.stat .box span{color:var(--muted);font-size:12px}
-.muted{color:var(--muted);font-size:12px}.hint{background:var(--bg);border-radius:8px;padding:10px 12px;margin:10px 0;font-size:12px;color:var(--muted)}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:10px 8px;border-bottom:1px solid var(--border);text-align:left}
+th{color:var(--muted-foreground);font-weight:500}tr:last-child td{border-bottom:0}
+.badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:6px;font-size:12px;font-weight:500;background:var(--secondary);color:var(--secondary-foreground)}
+.badge.ok{background:oklch(0.94 0.05 155 / 0.5);color:oklch(0.42 0.12 155)}
+.badge.bad{background:oklch(0.94 0.05 25 / 0.5);color:var(--destructive)}
+[data-theme=dark] .badge.ok{background:oklch(0.35 0.06 155 / 0.6);color:oklch(0.85 0.1 155)}
+[data-theme=dark] .badge.bad{background:oklch(0.35 0.08 25 / 0.6);color:oklch(0.85 0.1 25)}
+.stat{display:flex;gap:16px;flex-wrap:wrap}.stat .box{flex:1;min-width:110px;background:var(--muted);border-radius:10px;padding:14px;text-align:center}
+.stat .box b{display:block;font-size:22px;margin-bottom:2px}.stat .box span{color:var(--muted-foreground);font-size:12px}
+.muted{color:var(--muted-foreground);font-size:12px}
+.hint{background:var(--muted);border-radius:8px;padding:10px 12px;margin:10px 0;font-size:12px;color:var(--muted-foreground)}
 .qrbox{text-align:center;padding:16px}.qrbox img{max-width:220px;border:1px solid var(--border);border-radius:8px}
 .tabbar{display:none}
 @media(max-width:768px){
  .sidebar{display:none}.main{padding:16px 14px 90px;max-width:100%}
- .topbar{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:var(--sidebar);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:10}
- .topbar b{font-size:16px}.theme-btn{background:transparent;border:1px solid var(--border);color:var(--text);padding:6px 12px}
- .tabbar{display:flex;position:fixed;bottom:0;left:0;right:0;background:var(--sidebar);border-top:1px solid var(--border);z-index:20;padding-bottom:env(safe-area-inset-bottom)}
- .tabbar .tab{flex:1;text-align:center;padding:10px 2px;color:var(--muted);font-size:11px;cursor:pointer}.tabbar .tab.active{color:var(--primary);font-weight:600}
- .tabbar .tab .ico{display:block;font-size:19px;margin-bottom:2px}.page-head h1{font-size:19px}
+ .topbar{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:var(--sidebar);border-bottom:1px solid var(--sidebar-border);position:sticky;top:0;z-index:10}
+ .topbar b{font-size:15px;font-weight:600}.theme-btn{background:transparent;border:1px solid var(--border);color:var(--foreground);padding:6px 10px}
+ .tabbar{display:flex;position:fixed;bottom:0;left:0;right:0;background:var(--sidebar);border-top:1px solid var(--sidebar-border);z-index:20;padding-bottom:env(safe-area-inset-bottom)}
+ .tabbar .tab{flex:1;text-align:center;padding:8px 2px;color:var(--muted-foreground);font-size:11px;cursor:pointer}
+ .tabbar .tab.active{color:var(--foreground);font-weight:600}
+ .tabbar .tab .ico{display:block;font-size:18px;margin-bottom:2px}
+ .page-head h1{font-size:20px}
  .row>*{min-width:100%}.stat .box{min-width:calc(50% - 8px)}
  .setlayout{display:block!important}.setnav{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px;padding-bottom:4px}
  .setnav .nav-item{white-space:nowrap;padding:7px 12px;margin:0}
 }
 </style></head><body>
 <div class="app">
-<aside class="sidebar"><div class="brand"><img src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2225%22%20height%3D%2224%22%20fill%3D%22none%22%20viewBox%3D%220%200%2025%2024%22%20id%3D%22bilibili%22%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20x%3D%22.463%22%20fill%3D%22url%28%23paint0_linear_302_5217%29%22%20rx%3D%228%22%3E%3C%2Frect%3E%3Cpath%20fill%3D%22%23fff%22%20fill-rule%3D%22evenodd%22%20d%3D%22M8.74933%205.15976C8.53632%204.94675%208.19095%204.94675%207.97794%205.15976C7.76493%205.37277%207.76493%205.71814%207.97794%205.93115L9.41043%207.36363H6.18182C4.97684%207.36363%204%208.34047%204%209.54545V16.8182C4%2018.0232%204.97684%2019%206.18182%2019H7.45455V19.3636C7.45455%2019.6649%207.69876%2019.9091%208%2019.9091C8.30124%2019.9091%208.54545%2019.6649%208.54545%2019.3636V19H15.4545V19.3636C15.4545%2019.6649%2015.6988%2019.9091%2016%2019.9091C16.3012%2019.9091%2016.5455%2019.6649%2016.5455%2019.3636V19H17.8182C19.0232%2019%2020%2018.0232%2020%2016.8182V9.54545C20%208.34047%2019.0232%207.36363%2017.8182%207.36363H14.5896L16.022%205.93115C16.2351%205.71814%2016.2351%205.37277%2016.022%205.15976C15.809%204.94675%2015.4637%204.94675%2015.2507%205.15976L13.0689%207.34158C13.0617%207.34878%2013.0547%207.35614%2013.048%207.36363H10.952C10.9453%207.35614%2010.9383%207.34878%2010.9311%207.34158L8.74933%205.15976ZM5.81818%2010.2727C5.81818%209.67023%206.3066%209.18182%206.90909%209.18182H17.0909C17.6934%209.18182%2018.1818%209.67023%2018.1818%2010.2727V16.0909C18.1818%2016.6934%2017.6934%2017.1818%2017.0909%2017.1818H6.90909C6.3066%2017.1818%205.81818%2016.6934%205.81818%2016.0909V10.2727ZM13.6417%2012.4328L16.5508%2013.1601L16.9036%2011.7489L13.9945%2011.0217L13.6417%2012.4328ZM10.3582%2012.4328L7.44911%2013.1601L7.09633%2011.7489L10.0054%2011.0217L10.3582%2012.4328ZM12.4866%2015.1623C12.4231%2015.1108%2012.3765%2015.0596%2012.3468%2015.0225C12.2515%2014.9042%2012.1757%2014.7648%2012.1011%2014.6276C12.0677%2014.5663%2012.0345%2014.5053%2012%2014.4469C11.9655%2014.5053%2011.9324%2014.5663%2011.899%2014.6276C11.8244%2014.7648%2011.7485%2014.9041%2011.6532%2015.0225C11.6235%2015.0596%2011.5769%2015.1108%2011.5134%2015.1623C11.3883%2015.2636%2011.2015%2015.3636%2010.9393%2015.3636C10.8537%2015.3636%2010.7596%2015.307%2010.6612%2015.1607C10.6164%2015.094%2010.5823%2015.0248%2010.5592%2014.9708C10.5423%2014.9312%2010.5299%2014.8946%2010.5299%2014.8946L9.83423%2015.1068C9.84994%2015.1577%209.86943%2015.2075%209.89033%2015.2564C9.92551%2015.3388%209.98022%2015.4514%2010.0577%2015.5666C10.2039%2015.7839%2010.4886%2016.0909%2010.9393%2016.0909C11.4043%2016.0909%2011.7479%2015.9084%2011.9713%2015.7273C11.9811%2015.7193%2011.9907%2015.7114%2012%2015.7035C12.0094%2015.7114%2012.0189%2015.7193%2012.0287%2015.7273C12.2521%2015.9084%2012.5957%2016.0909%2013.0608%2016.0909C13.5114%2016.0909%2013.7961%2015.7839%2013.9423%2015.5666C14.0198%2015.4514%2014.0745%2015.3388%2014.1097%2015.2564C14.1306%2015.2075%2014.1501%2015.1577%2014.1658%2015.1068L13.4701%2014.8946C13.4701%2014.8946%2013.4577%2014.9312%2013.4409%2014.9708C13.4178%2015.0248%2013.3837%2015.094%2013.3389%2015.1607C13.2404%2015.307%2013.1464%2015.3636%2013.0608%2015.3636C12.7985%2015.3636%2012.6117%2015.2636%2012.4866%2015.1623Z%22%20clip-rule%3D%22evenodd%22%3E%3C%2Fpath%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22paint0_linear_302_5217%22%20x1%3D%22.463%22%20x2%3D%2224.463%22%20y1%3D%2212%22%20y2%3D%2212%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20stop-color%3D%22%23ED6D6B%22%3E%3C%2Fstop%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23F0B076%22%3E%3C%2Fstop%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3C%2Fsvg%3E" style="width:24px;height:24px;vertical-align:middle"> Bili Sync CF</div><nav class="nav" id="nav"></nav>
-<div class="sidebar-footer"><button class="ghost" style="width:100%" onclick="toggleTheme()">🌓 切换主题</button></div></aside>
-<div class="main"><div class="topbar"><b><img src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2225%22%20height%3D%2224%22%20fill%3D%22none%22%20viewBox%3D%220%200%2025%2024%22%20id%3D%22bilibili%22%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20x%3D%22.463%22%20fill%3D%22url%28%23paint0_linear_302_5217%29%22%20rx%3D%228%22%3E%3C%2Frect%3E%3Cpath%20fill%3D%22%23fff%22%20fill-rule%3D%22evenodd%22%20d%3D%22M8.74933%205.15976C8.53632%204.94675%208.19095%204.94675%207.97794%205.15976C7.76493%205.37277%207.76493%205.71814%207.97794%205.93115L9.41043%207.36363H6.18182C4.97684%207.36363%204%208.34047%204%209.54545V16.8182C4%2018.0232%204.97684%2019%206.18182%2019H7.45455V19.3636C7.45455%2019.6649%207.69876%2019.9091%208%2019.9091C8.30124%2019.9091%208.54545%2019.6649%208.54545%2019.3636V19H15.4545V19.3636C15.4545%2019.6649%2015.6988%2019.9091%2016%2019.9091C16.3012%2019.9091%2016.5455%2019.6649%2016.5455%2019.3636V19H17.8182C19.0232%2019%2020%2018.0232%2020%2016.8182V9.54545C20%208.34047%2019.0232%207.36363%2017.8182%207.36363H14.5896L16.022%205.93115C16.2351%205.71814%2016.2351%205.37277%2016.022%205.15976C15.809%204.94675%2015.4637%204.94675%2015.2507%205.15976L13.0689%207.34158C13.0617%207.34878%2013.0547%207.35614%2013.048%207.36363H10.952C10.9453%207.35614%2010.9383%207.34878%2010.9311%207.34158L8.74933%205.15976ZM5.81818%2010.2727C5.81818%209.67023%206.3066%209.18182%206.90909%209.18182H17.0909C17.6934%209.18182%2018.1818%209.67023%2018.1818%2010.2727V16.0909C18.1818%2016.6934%2017.6934%2017.1818%2017.0909%2017.1818H6.90909C6.3066%2017.1818%205.81818%2016.6934%205.81818%2016.0909V10.2727ZM13.6417%2012.4328L16.5508%2013.1601L16.9036%2011.7489L13.9945%2011.0217L13.6417%2012.4328ZM10.3582%2012.4328L7.44911%2013.1601L7.09633%2011.7489L10.0054%2011.0217L10.3582%2012.4328ZM12.4866%2015.1623C12.4231%2015.1108%2012.3765%2015.0596%2012.3468%2015.0225C12.2515%2014.9042%2012.1757%2014.7648%2012.1011%2014.6276C12.0677%2014.5663%2012.0345%2014.5053%2012%2014.4469C11.9655%2014.5053%2011.9324%2014.5663%2011.899%2014.6276C11.8244%2014.7648%2011.7485%2014.9041%2011.6532%2015.0225C11.6235%2015.0596%2011.5769%2015.1108%2011.5134%2015.1623C11.3883%2015.2636%2011.2015%2015.3636%2010.9393%2015.3636C10.8537%2015.3636%2010.7596%2015.307%2010.6612%2015.1607C10.6164%2015.094%2010.5823%2015.0248%2010.5592%2014.9708C10.5423%2014.9312%2010.5299%2014.8946%2010.5299%2014.8946L9.83423%2015.1068C9.84994%2015.1577%209.86943%2015.2075%209.89033%2015.2564C9.92551%2015.3388%209.98022%2015.4514%2010.0577%2015.5666C10.2039%2015.7839%2010.4886%2016.0909%2010.9393%2016.0909C11.4043%2016.0909%2011.7479%2015.9084%2011.9713%2015.7273C11.9811%2015.7193%2011.9907%2015.7114%2012%2015.7035C12.0094%2015.7114%2012.0189%2015.7193%2012.0287%2015.7273C12.2521%2015.9084%2012.5957%2016.0909%2013.0608%2016.0909C13.5114%2016.0909%2013.7961%2015.7839%2013.9423%2015.5666C14.0198%2015.4514%2014.0745%2015.3388%2014.1097%2015.2564C14.1306%2015.2075%2014.1501%2015.1577%2014.1658%2015.1068L13.4701%2014.8946C13.4701%2014.8946%2013.4577%2014.9312%2013.4409%2014.9708C13.4178%2015.0248%2013.3837%2015.094%2013.3389%2015.1607C13.2404%2015.307%2013.1464%2015.3636%2013.0608%2015.3636C12.7985%2015.3636%2012.6117%2015.2636%2012.4866%2015.1623Z%22%20clip-rule%3D%22evenodd%22%3E%3C%2Fpath%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22paint0_linear_302_5217%22%20x1%3D%22.463%22%20x2%3D%2224.463%22%20y1%3D%2212%22%20y2%3D%2212%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20stop-color%3D%22%23ED6D6B%22%3E%3C%2Fstop%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23F0B076%22%3E%3C%2Fstop%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3C%2Fsvg%3E" style="width:22px;height:22px;vertical-align:middle"> Bili Sync CF</b><button class="theme-btn" onclick="toggleTheme()">🌓</button></div><div id="pages"></div></div>
+<aside class="sidebar">
+<div class="brand"><div class="brand-logo"><img src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2225%22%20height%3D%2224%22%20fill%3D%22none%22%20viewBox%3D%220%200%2025%2024%22%20id%3D%22bilibili%22%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20x%3D%22.463%22%20fill%3D%22url%28%23paint0_linear_302_5217%29%22%20rx%3D%228%22%3E%3C%2Frect%3E%3Cpath%20fill%3D%22%23fff%22%20fill-rule%3D%22evenodd%22%20d%3D%22M8.74933%205.15976C8.53632%204.94675%208.19095%204.94675%207.97794%205.15976C7.76493%205.37277%207.76493%205.71814%207.97794%205.93115L9.41043%207.36363H6.18182C4.97684%207.36363%204%208.34047%204%209.54545V16.8182C4%2018.0232%204.97684%2019%206.18182%2019H7.45455V19.3636C7.45455%2019.6649%207.69876%2019.9091%208%2019.9091C8.30124%2019.9091%208.54545%2019.6649%208.54545%2019.3636V19H15.4545V19.3636C15.4545%2019.6649%2015.6988%2019.9091%2016%2019.9091C16.3012%2019.9091%2016.5455%2019.6649%2016.5455%2019.3636V19H17.8182C19.0232%2019%2020%2018.0232%2020%2016.8182V9.54545C20%208.34047%2019.0232%207.36363%2017.8182%207.36363H14.5896L16.022%205.93115C16.2351%205.71814%2016.2351%205.37277%2016.022%205.15976C15.809%204.94675%2015.4637%204.94675%2015.2507%205.15976L13.0689%207.34158C13.0617%207.34878%2013.0547%207.35614%2013.048%207.36363H10.952C10.9453%207.35614%2010.9383%207.34878%2010.9311%207.34158L8.74933%205.15976ZM5.81818%2010.2727C5.81818%209.67023%206.3066%209.18182%206.90909%209.18182H17.0909C17.6934%209.18182%2018.1818%209.67023%2018.1818%2010.2727V16.0909C18.1818%2016.6934%2017.6934%2017.1818%2017.0909%2017.1818H6.90909C6.3066%2017.1818%205.81818%2016.6934%205.81818%2016.0909V10.2727ZM13.6417%2012.4328L16.5508%2013.1601L16.9036%2011.7489L13.9945%2011.0217L13.6417%2012.4328ZM10.3582%2012.4328L7.44911%2013.1601L7.09633%2011.7489L10.0054%2011.0217L10.3582%2012.4328ZM12.4866%2015.1623C12.4231%2015.1108%2012.3765%2015.0596%2012.3468%2015.0225C12.2515%2014.9042%2012.1757%2014.7648%2012.1011%2014.6276C12.0677%2014.5663%2012.0345%2014.5053%2012%2014.4469C11.9655%2014.5053%2011.9324%2014.5663%2011.899%2014.6276C11.8244%2014.7648%2011.7485%2014.9041%2011.6532%2015.0225C11.6235%2015.0596%2011.5769%2015.1108%2011.5134%2015.1623C11.3883%2015.2636%2011.2015%2015.3636%2010.9393%2015.3636C10.8537%2015.3636%2010.7596%2015.307%2010.6612%2015.1607C10.6164%2015.094%2010.5823%2015.0248%2010.5592%2014.9708C10.5423%2014.9312%2010.5299%2014.8946%2010.5299%2014.8946L9.83423%2015.1068C9.84994%2015.1577%209.86943%2015.2075%209.89033%2015.2564C9.92551%2015.3388%209.98022%2015.4514%2010.0577%2015.5666C10.2039%2015.7839%2010.4886%2016.0909%2010.9393%2016.0909C11.4043%2016.0909%2011.7479%2015.9084%2011.9713%2015.7273C11.9811%2015.7193%2011.9907%2015.7114%2012%2015.7035C12.0094%2015.7114%2012.0189%2015.7193%2012.0287%2015.7273C12.2521%2015.9084%2012.5957%2016.0909%2013.0608%2016.0909C13.5114%2016.0909%2013.7961%2015.7839%2013.9423%2015.5666C14.0198%2015.4514%2014.0745%2015.3388%2014.1097%2015.2564C14.1306%2015.2075%2014.1501%2015.1577%2014.1658%2015.1068L13.4701%2014.8946C13.4701%2014.8946%2013.4577%2014.9312%2013.4409%2014.9708C13.4178%2015.0248%2013.3837%2015.094%2013.3389%2015.1607C13.2404%2015.307%2013.1464%2015.3636%2013.0608%2015.3636C12.7985%2015.3636%2012.6117%2015.2636%2012.4866%2015.1623Z%22%20clip-rule%3D%22evenodd%22%3E%3C%2Fpath%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22paint0_linear_302_5217%22%20x1%3D%22.463%22%20x2%3D%2224.463%22%20y1%3D%2212%22%20y2%3D%2212%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20stop-color%3D%22%23ED6D6B%22%3E%3C%2Fstop%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23F0B076%22%3E%3C%2Fstop%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3C%2Fsvg%3E" alt="Bili Sync"></div><div class="brand-text"><span class="brand-title">Bili Sync</span><span class="brand-sub">视频管理系统</span></div></div>
+<nav class="nav" id="nav"></nav>
+<div class="sidebar-footer"><button class="ghost" style="width:100%" onclick="toggleTheme()">🌓 切换主题</button></div>
+</aside>
+<div class="main"><div class="topbar"><b>Bili Sync · 视频管理系统</b><button class="theme-btn" onclick="toggleTheme()">🌓</button></div><div id="pages"></div></div>
 </div><nav class="tabbar" id="tabbar"></nav>
 <script>
 const PAGES=[
- {id:'sync',ico:'🚀',name:'同步',title:'同步控制',desc:'视频源与移动云盘同步',render:renderSync},
- {id:'sources',ico:'📺',name:'视频源',title:'视频源管理',desc:'B站 / YouTube / 抖音 / TikTok，4平台分开',render:renderSources},
+ {id:'dashboard',ico:'📊',name:'仪表盘',title:'仪表盘',desc:'同步概览与手动触发',render:renderSync},
+ {id:'logs',ico:'📄',name:'日志',title:'日志',desc:'同步日志与运行记录',render:renderLogs},
+ {id:'videos',ico:'🎞️',name:'视频',title:'视频',desc:'已同步的视频，搜索/筛选/删除',render:renderVideos},
+ {id:'sources',ico:'📺',name:'视频源',title:'视频源',desc:'B站 / YouTube / 抖音 / TikTok',render:renderSources},
+ {id:'queue',ico:'📋',name:'任务队列',title:'任务队列',desc:'同步任务记录与云盘文件',render:renderStatus},
  {id:'settings',ico:'⚙️',name:'设置',title:'设置',desc:'凭证、下载、推送、AI等全部配置',render:renderSettings},
- {id:'qr',ico:'📱',name:'扫码',title:'扫码登录',desc:'移动云盘 / B站扫码授权',render:renderQr},
- {id:'status',ico:'📋',name:'状态',title:'同步状态',desc:'任务记录与云盘文件',render:renderStatus},
- {id:'videos',ico:'🎞️',name:'视频',title:'视频列表',desc:'已同步的视频，搜索/筛选/删除',render:renderVideos},
- {id:'logs',ico:'📄',name:'日志',title:'同步日志',desc:'每轮同步的详细日志',render:renderLogs},
- {id:'database',ico:'🗄️',name:'数据库',title:'数据库管理',desc:'统计与清理',render:renderDatabase},
+ {id:'qr',ico:'📱',name:'扫码登录',title:'扫码登录',desc:'移动云盘 / B站扫码授权',render:renderQr},
+ {id:'database',ico:'🗄️',name:'数据库管理',title:'数据库管理',desc:'统计与清理',render:renderDatabase},
 ];
 const SETGROUPS=[
  {id:'cloud',ico:'☁️',name:'移动云盘',fields:[['mobile139_enabled','启用云盘同步','bool'],['mobile139_auth','Authorization（可扫码填入）','password'],['mobile139_remote_root','云盘根目录','text','BiliSync']]},
@@ -396,7 +464,7 @@ const SETGROUPS=[
  {id:'quickpaths',ico:'📁',name:'快捷路径',fields:[['favorite_quick_path','收藏夹默认路径模板','text','/Downloads/收藏夹/{{name}}'],['collection_quick_path','合集默认路径模板','text','/Downloads/合集/{{name}}'],['submission_quick_path','投稿默认路径模板','text','/Downloads/{{upper_name}}/{{name}}'],['bangumi_quick_path','番剧默认路径模板','text','/Downloads/番剧/{{name}}'],['youtube_quick_path','YouTube默认路径模板','text','/Downloads/YouTube/{{name}}'],['douyin_quick_path','抖音默认路径模板','text','/Downloads/抖音/{{name}}']]},
  {id:'system',ico:'⚙️',name:'系统设置',fields:[['interval','扫描间隔(秒)','number','21600'],['theme','主题','select:auto,light,dark'],['admin_password','登录密码(改后立即生效)','password'],['bind_address','服务端口','text','0.0.0.0:12345'],['upper_path','UP主头像路径','text'],['ffmpeg_path','ffmpeg路径','text'],['cdn_sorting','启用CDN排序','bool'],['scan_deleted_videos','默认扫描已删除','bool']]},
 ];
-let loggedIn=false,current='sync',setGroup='cloud',platformFilter='all',videoQ='',ST={},JOBS=[],FILES=[],SOURCES=[],VIDEOS=[],LOGS=[],DBSTATS={},qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
+let loggedIn=false,current='dashboard',setGroup='cloud',platformFilter='all',videoQ='',ST={},JOBS=[],FILES=[],SOURCES=[],VIDEOS=[],LOGS=[],DBSTATS={},qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function toggleTheme(){const d=document.documentElement.dataset.theme==='dark'?'':'dark';document.documentElement.dataset.theme=d;localStorage.setItem('theme',d)}
 function applyTheme(){let t=ST.theme||'auto';if(t==='auto')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t==='dark'?'dark':''}
@@ -405,8 +473,24 @@ let TOKEN=localStorage.getItem('bscf_token')||'';
 function showLogin(msg){document.getElementById('pages').innerHTML='<div class="card" style="max-width:380px;margin:60px auto"><h2>🔒 登录</h2><p class="muted">'+(msg||'请输入访问密码')+'</p><label>访问密码</label><input id="loginPwd" type="password" placeholder="默认 admin123" onkeydown="if(event.keyCode==13)doLogin()"><button style="margin-top:14px;width:100%" onclick="doLogin()">登录</button></div>'}
 async function doLogin(){const pwd=document.getElementById('loginPwd').value;const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pwd})});const d=await r.json();if(d.success){TOKEN=d.token;localStorage.setItem('bscf_token',TOKEN);loggedIn=true;loadAll()}else{showLogin(d.error||'密码错误')}}
 async function api(p,o){o=o||{};o.headers=o.headers||{};if(typeof Headers==='function'&&!(o.headers instanceof Headers)){}o.headers['Authorization']='Bearer '+TOKEN;const r=await fetch(p,o);const d=await r.json();if(d.unauthorized||r.status===401){loggedIn=false;showLogin(d.error);throw new Error('unauthorized')}return d.data??d}
-function renderNav(){document.getElementById('nav').innerHTML=PAGES.map(p=>'<div class="nav-item '+(p.id===current?'active':'')+'" onclick="go(\\''+p.id+'\\')"><span class="ico">'+p.ico+'</span>'+p.name+'</div>').join('');
-document.getElementById('tabbar').innerHTML=PAGES.map(p=>'<div class="tab '+(p.id===current?'active':'')+'" onclick="go(\\''+p.id+'\\')"><span class="ico">'+p.ico+'</span>'+p.name+'</div>').join('')}
+const NAV_GROUPS=[
+ {title:'总览', ids:['dashboard','logs']},
+ {title:'内容管理', ids:['videos','sources']},
+];
+const NAV_SYSTEM=[['queue','任务队列'],['qr','扫码登录'],['database','数据库管理'],['settings','设置']];
+function navIco(id){const p=PAGES.find(x=>x.id===id);return p?p.ico:''}
+function navItem(id,name){const p=PAGES.find(x=>x.id===id);return '<div class="nav-item '+(id===current?'active':'')+'" onclick="go(\''+id+'\')"><span class="ico">'+(p?p.ico:'')+'</span><span>'+esc(name||(p?p.name:id))+'</span></div>'}
+function renderNav(){
+ const nav=document.getElementById('nav');
+ let html='';
+ for(const g of NAV_GROUPS){
+   html+='<div class="nav-group"><div class="nav-sec">'+g.title+'</div>'+g.ids.map(id=>navItem(id)).join('')+'</div>';
+ }
+ html+='<div class="nav-bottom">'+NAV_SYSTEM.map(([id,n])=>navItem(id,n)).join('')+'</div>';
+ nav.innerHTML=html;
+ const tabs=['dashboard','videos','sources','queue','settings'];
+ document.getElementById('tabbar').innerHTML=tabs.map(id=>{const p=PAGES.find(x=>x.id===id);return '<div class="tab '+(id===current?'active':'')+'" onclick="go(\''+id+'\')"><span class="ico">'+(p?p.ico:'')+'</span>'+esc(p?p.name:id)+'</div>'}).join('');
+}
 function go(id){current=id;renderNav();renderPage()}
 function renderPage(){if(!loggedIn){showLogin();return}const p=PAGES.find(x=>x.id===current);document.getElementById('pages').innerHTML='<div class="page-head"><h1>'+p.title+'</h1><p>'+p.desc+'</p></div>'+p.render();if(current==='sources')setTimeout(updateSrcHint,0)}
 function renderSync(){const last=JOBS[0];return '<div class="card"><h2>🚀 立即同步</h2><p class="muted">排队后由 GitHub Actions 定时执行（每6小时）。4平台分开同步到云盘。</p><button onclick="triggerSync()">立即同步</button> <span id="syncMsg" class="muted"></span></div>'+

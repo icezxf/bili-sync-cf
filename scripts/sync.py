@@ -117,6 +117,57 @@ class Cloud139:
                                      'contentHash': digest, 'contentHashAlgorithm': 'SHA256', 'size': len(data)}, dir_id)
         return created['fileId']
 
+    def wait_task(self, task_id):
+        """等异步任务完成（实测 139 删除是异步的，父目录会短暂假非空）"""
+        if not task_id:
+            return
+        for _ in range(20):
+            time.sleep(1.5)
+            try:
+                st = self.call('/task/get', {'taskId': task_id}, '/')
+                s = str((st or {}).get('taskInfo', {}).get('status', (st or {}).get('status', ''))).lower()
+                if s in ('succeed', 'success'):
+                    return
+                if s in ('fail', 'failed', 'error'):
+                    return
+            except Exception:
+                pass
+
+    def remove(self, ids):
+        """批量删除（文件/目录通用，走回收站）"""
+        if not ids:
+            return
+        d = self.call('/recyclebin/batchTrash', {'fileIds': ids}, '/')
+        self.wait_task((d or {}).get('taskId') or (d or {}).get('taskInfo', {}).get('taskId'))
+
+    def resolve_dir_chain(self, path):
+        """路径 -> [(名称, fileId), ...] 逐级链"""
+        chain = []
+        parent = '/'
+        for part in [p for p in path.split('/') if p.strip()]:
+            hit = [x for x in self.list_dir(parent) if x.get('name') == part and x.get('type') == 'folder']
+            if not hit:
+                return chain
+            parent = hit[0]['fileId']
+            chain.append((part, parent))
+        return chain
+
+    def cleanup_empty_dirs(self, path):
+        """自底向上删空目录。非空时复查3次（抗异步延迟），继承 bili-sync-up 实测逻辑。"""
+        chain = self.resolve_dir_chain(path)
+        for name, fid in reversed(chain):
+            children = self.list_dir(fid)
+            for _ in range(3):
+                if not children:
+                    break
+                time.sleep(2)  # 139 异步任务延迟，等一下再查
+                children = self.list_dir(fid)
+            if children:
+                break  # 确认非空，停止（父目录可能还有其它视频）
+            self.remove([fid])
+            time.sleep(1)
+            log(f'清理云盘空目录: {name}')
+
 
 def d1_exec(sql, params=()):
     """回写 D1"""
@@ -129,6 +180,27 @@ def d1_exec(sql, params=()):
         return json.load(r)
 
 
+PLATFORM_DIRS = {
+    'submission': 'B站', 'favorite': 'B站', 'watch_later': 'B站', 'collection': 'B站', 'bangumi': 'B站',
+    'youtube': 'YouTube', 'douyin': '抖音', 'tiktok': 'TikTok',
+}
+
+
+def platform_of(src):
+    """按源类型或 URL 判断平台目录名"""
+    t = (src.get('type') or '').lower()
+    if t in PLATFORM_DIRS:
+        return PLATFORM_DIRS[t]
+    url = (src.get('source_id') or '').lower()
+    if 'youtube.com' in url or 'youtu.be' in url:
+        return 'YouTube'
+    if 'douyin.com' in url:
+        return '抖音'
+    if 'tiktok.com' in url:
+        return 'TikTok'
+    return 'B站'
+
+
 def main():
     auth = SETTINGS.get('mobile139_auth')
     enabled = SETTINGS.get('mobile139_enabled')
@@ -136,7 +208,29 @@ def main():
     if not enabled or not auth:
         log('云盘未启用或未配置凭据，跳过'); return
     cloud = Cloud139(auth)
-    stats = {'downloaded': 0, 'uploaded': 0, 'failed': 0, 'videos': []}
+    stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': []}
+
+    # ===== 反向同步：云盘映射里本地文件已不存在的 -> 删云盘文件 + 清映射 =====
+    maps = d1_exec('SELECT id,local_path,remote_path,remote_file_id FROM cloud_files').get('result', [{}])[0].get('results', [])
+    stale_ids, stale_rows, stale_dirs = [], [], set()
+    for m in maps:
+        if not m.get('local_path') or Path(m['local_path']).exists():
+            continue
+        stale_ids.append(m['remote_file_id'])
+        stale_rows.append(m['id'])
+        stale_dirs.add(m['remote_path'])
+    if stale_ids:
+        try:
+            cloud.remove(stale_ids)
+            time.sleep(2)
+            for mid in stale_rows:
+                d1_exec('DELETE FROM cloud_files WHERE id=?', (mid,))
+            for d in stale_dirs:
+                cloud.cleanup_empty_dirs(d)
+            stats['deleted'] = len(stale_ids)
+            log(f'反向同步：删除 {len(stale_ids)} 个本地已不存在的云盘文件')
+        except Exception as e:
+            log(f'反向同步失败: {e}')
 
     for src in SOURCES:
         url = src.get('source_id') or ''
@@ -148,19 +242,30 @@ def main():
         try:
             # yt-dlp 下载视频 + info.json（B站/YouTube/抖音/TikTok 通用）
             cmd = ['yt-dlp', '--no-playlist', '-f', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
-                   '--write-info-json', '--write-thumbnail', '-o', str(out / '%(title)s.%(ext)s'), url]
+                   '--write-info-json', '--write-thumbnail', '--write-subs', '--write-auto-subs',
+                   '--write-nfo', '--convert-nfo-and-info-json', '-o', str(out / '%(title)s.%(ext)s'), url]
             subprocess.run(cmd, check=True, timeout=1800, capture_output=True)
-            # 上传本源所有文件
-            rel_dir = '/'.join([p for p in [remote_root, src['name']] if p])
+            # 4平台分目录：BiliSync/<平台>/<源名称>/视频文件（含字幕/NFO/封面等附属文件）
+            platform = platform_of(src)
+            rel_dir = '/'.join([p for p in [remote_root, platform, src['name']] if p])
             dir_id = cloud.ensure_dir(rel_dir)
+            # 上传该源所有文件（视频 + 元数据 sidecar），传完即删
             for f in sorted(out.rglob('*')):
                 if f.is_file():
                     fid = cloud.upload(dir_id, str(f))
                     d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at) VALUES(?,?,?,?,?,?)',
                             (str(f), rel_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S')))
                     stats['uploaded'] += 1
-                    f.unlink()  # 传完即删
-            stats['videos'].append(src['name'])
+                    f.unlink()  # 传完即删，本地不留存
+            # 清理视频源本地目录里的空文件夹
+            for d in sorted([p for p in out.rglob('*') if p.is_dir()], key=lambda p: len(p.parts), reverse=True):
+                try:
+                    d.rmdir()
+                except OSError:
+                    pass
+            # 清理云盘上该源目录下的空目录（继承 bili-sync-up 逻辑）
+            cloud.cleanup_empty_dirs(rel_dir)
+            stats['videos'].append(f'{platform}/{src["name"]}')
         except Exception as e:
             log(f'源 {src["name"]} 处理失败: {e}')
             stats['failed'] += 1

@@ -479,7 +479,7 @@ const NAV_GROUPS=[
 ];
 const NAV_SYSTEM=[['queue','任务队列'],['qr','扫码登录'],['database','数据库管理'],['settings','设置']];
 function navIco(id){const p=PAGES.find(x=>x.id===id);return p?p.ico:''}
-function navItem(id,name){const p=PAGES.find(x=>x.id===id);return '<div class="nav-item '+(id===current?'active':'')+'" onclick="go(\''+id+'\')"><span class="ico">'+(p?p.ico:'')+'</span><span>'+esc(name||(p?p.name:id))+'</span></div>'}
+function navItem(id,name){const p=PAGES.find(x=>x.id===id);return '<div class="nav-item '+(id===current?'active':'')+'" onclick="go(\\''+id+'\\')"><span class="ico">'+(p?p.ico:'')+'</span><span>'+esc(name||(p?p.name:id))+'</span></div>'}
 function renderNav(){
  const nav=document.getElementById('nav');
  let html='';
@@ -489,7 +489,7 @@ function renderNav(){
  html+='<div class="nav-bottom">'+NAV_SYSTEM.map(([id,n])=>navItem(id,n)).join('')+'</div>';
  nav.innerHTML=html;
  const tabs=['dashboard','videos','sources','queue','settings'];
- document.getElementById('tabbar').innerHTML=tabs.map(id=>{const p=PAGES.find(x=>x.id===id);return '<div class="tab '+(id===current?'active':'')+'" onclick="go(\''+id+'\')"><span class="ico">'+(p?p.ico:'')+'</span>'+esc(p?p.name:id)+'</div>'}).join('');
+ document.getElementById('tabbar').innerHTML=tabs.map(id=>{const p=PAGES.find(x=>x.id===id);return '<div class="tab '+(id===current?'active':'')+'" onclick="go(\\''+id+'\\')"><span class="ico">'+(p?p.ico:'')+'</span>'+esc(p?p.name:id)+'</div>'}).join('');
 }
 function go(id){current=id;renderNav();renderPage()}
 function renderPage(){if(!loggedIn){showLogin();return}const p=PAGES.find(x=>x.id===current);document.getElementById('pages').innerHTML='<div class="page-head"><h1>'+p.title+'</h1><p>'+p.desc+'</p></div>'+p.render();if(current==='sources')setTimeout(updateSrcHint,0)}

@@ -3,6 +3,10 @@
 视频源统一用 yt-dlp 处理（B站/YouTube/抖音/TikTok 都支持），元数据用 --write-info-json。
 """
 import json, os, subprocess, shutil, hashlib, base64, urllib.request, urllib.parse, time, random, string, sys
+try:
+    import requests
+except Exception:
+    requests = None
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))  # 保证 danmaku.py 可导入
@@ -53,9 +57,11 @@ def sign(body, ts, rnd):
 
 
 class Cloud139:
-    def __init__(self, auth):
+    def __init__(self, auth, proxy=None):
         self.auth = auth.replace('Basic ', '').strip()
         self.phone = base64.b64decode(self.auth).decode().split(':')[1]
+        self.proxies = {'http': proxy, 'https': proxy} if proxy else None
+        self.sess = requests.Session() if (requests and self.proxies) else None
 
     def call(self, path, body, sign_catalog='/'):
         raw = json.dumps(body, separators=(',', ':'), ensure_ascii=False)
@@ -79,9 +85,14 @@ class Cloud139:
             'x-yun-client-info': '||9|7.14.0|chrome|120.0.0.0|||windows 10||zh-CN|||dW5kZWZpbmVk||',
             'x-yun-module-type': '100', 'x-yun-svc-type': '1',
         }
-        req = urllib.request.Request(BASE + path, data=raw.encode(), headers=headers, method='POST')
-        with urllib.request.urlopen(req, timeout=60) as r:
-            res = json.loads(r.read().decode())
+        if self.sess is not None:
+            r = self.sess.post(BASE + path, data=raw.encode(), headers=headers, proxies=self.proxies, timeout=90)
+            r.raise_for_status()
+            res = r.json()
+        else:
+            req = urllib.request.Request(BASE + path, data=raw.encode(), headers=headers, method='POST')
+            with urllib.request.urlopen(req, timeout=60) as r:
+                res = json.loads(r.read().decode())
         if str(res.get('code')) != '0000':
             raise RuntimeError(f'{path}: {res.get("code")} {res.get("desc")}')
         return res.get('data')
@@ -146,11 +157,16 @@ class Cloud139:
                     po = part['parallelHashCtx']['partOffset']
                     chunk = data[po:po + part['partSize']]
                     t0 = time.time()
-                    req = urllib.request.Request(url, data=chunk, method='PUT', headers={
-                        'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))})
-                    with urllib.request.urlopen(req, timeout=180) as r:
-                        if r.status // 100 != 2:
-                            raise RuntimeError(f'PUT 失败 {r.status}: {name} 片{i+1}')
+                    put_headers = {'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))}
+                    if self.sess is not None:
+                        r = self.sess.put(url, data=chunk, headers=put_headers, proxies=self.proxies, timeout=180)
+                        if r.status_code // 100 != 2:
+                            raise RuntimeError(f'PUT 失败 {r.status_code}: {name} 片{i+1}')
+                    else:
+                        req = urllib.request.Request(url, data=chunk, method='PUT', headers=put_headers)
+                        with urllib.request.urlopen(req, timeout=180) as r:
+                            if r.status // 100 != 2:
+                                raise RuntimeError(f'PUT 失败 {r.status}: {name} 片{i+1}')
                     dt = max(0.001, time.time() - t0)
                     print(f'[sync] 片{i+1}/{len(part_infos)} ok {len(chunk)/1048576:.1f}MB {dt:.1f}s ({len(chunk)/1024/dt:.0f}KB/s)', flush=True)
                 self.call('/file/complete', {'fileId': created['fileId'], 'uploadId': upload_id,
@@ -673,7 +689,7 @@ def main():
     remote_root = SETTINGS.get('mobile139_remote_root') or ''
     if not enabled or not auth:
         log('云盘未启用或未配置凭据，跳过'); return
-    cloud = Cloud139(auth)
+    cloud = Cloud139(auth, proxy=(SETTINGS.get('network_proxy') or None))
     stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': []}
 
     for src in SOURCES:
@@ -735,12 +751,15 @@ def main():
             sub_dir = custom_dir if custom_dir else f'{platform}/{src["name"]}'
             rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
             # 上传该源所有文件（视频 + 元数据 sidecar），保留相对目录层级（对齐 bili-sync-up），传完即删
+            dir_cache = {}
             for f in sorted(out.rglob('*')):
                 if f.is_file():
                     relp = f.relative_to(out)
                     rparent = '' if relp.parent.as_posix() in ('', '.') else relp.parent.as_posix()
                     target_dir = rel_dir if not rparent else f'{rel_dir}/{rparent}'
-                    dir_id = cloud.ensure_dir(target_dir)
+                    if target_dir not in dir_cache:
+                        dir_cache[target_dir] = cloud.ensure_dir(target_dir)
+                    dir_id = dir_cache[target_dir]
                     fid = cloud.upload(dir_id, str(f))
                     d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at) VALUES(?,?,?,?,?,?)',
                             (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S')))

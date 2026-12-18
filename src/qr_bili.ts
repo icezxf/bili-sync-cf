@@ -15,12 +15,32 @@ export function biliQrStart(): { token: string; qr_url: string; expires_in: numb
   throw new Error('use biliQrStartAsync');
 }
 
+/** 先访问 B站主页获取 buvid3 等访客 Cookie（机房IP风控时必需） */
+async function getVisitorCookie(): Promise<string> {
+  try {
+    const r = await fetch('https://www.bilibili.com/', {
+      headers: { 'User-Agent': UA, 'Accept': 'text/html' },
+      signal: AbortSignal.timeout(10000),
+    });
+    const raw = (r.headers as any).getAll?.('set-cookie') || [r.headers.get('set-cookie') || ''];
+    const cookies: string[] = [];
+    for (const line of raw) {
+      const kv = String(line).split(';')[0].trim();
+      if (/^(buvid3|b_nut|buvid4|bili_ticket)=/.test(kv)) cookies.push(kv);
+    }
+    return cookies.join('; ');
+  } catch { return ''; }
+}
+
 /** 生成二维码（异步调 B站 API） */
 export async function biliQrGenerate(): Promise<{ token: string; qr_url: string; expires_in: number }> {
+  const cookie = await getVisitorCookie();
   const resp = await fetch('https://passport.bilibili.com/x/passport-login/web/qrcode/generate', {
-    headers: { 'User-Agent': UA, 'Referer': 'https://www.bilibili.com/' },
+    headers: { 'User-Agent': UA, 'Referer': 'https://www.bilibili.com/', ...(cookie ? { 'Cookie': cookie } : {}) },
   });
-  const data = await resp.json() as any;
+  let data: any;
+  try { data = await resp.json(); }
+  catch { throw new Error('B站返回了验证页（Worker机房IP被风控），请手动填写凭证'); }
   if (data?.code !== 0 || !data?.data?.qrcode_key) {
     throw new Error(`B站二维码生成失败: ${data?.code} ${data?.message}`);
   }
@@ -54,11 +74,14 @@ export async function biliQrPoll(token: string): Promise<{ status: string; messa
   }
 
   try {
+    const cookie = await getVisitorCookie();
     const resp = await fetch(
       `https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${encodeURIComponent(sess.qrcode_key)}`,
-      { headers: { 'User-Agent': UA, 'Referer': 'https://www.bilibili.com/' } }
+      { headers: { 'User-Agent': UA, 'Referer': 'https://www.bilibili.com/', ...(cookie ? { 'Cookie': cookie } : {}) } }
     );
-    const data = await resp.json() as any;
+    let data: any;
+    try { data = await resp.json(); }
+    catch { return { status: 'waiting', message: '等待扫码（B站验证页）' }; }
     const code = data?.data?.code;
     // 86101 未扫码 / 86090 已扫码未确认 / 86038 已过期
     if (code === 0) {

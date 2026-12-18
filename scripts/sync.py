@@ -2,8 +2,10 @@
 """核心同步：从视频源下载视频+元数据 -> 上传移动云盘 -> 删本地 -> 记录映射。
 视频源统一用 yt-dlp 处理（B站/YouTube/抖音/TikTok 都支持），元数据用 --write-info-json。
 """
-import json, os, subprocess, shutil, hashlib, base64, urllib.request, urllib.parse, time, random, string
+import json, os, subprocess, shutil, hashlib, base64, urllib.request, urllib.parse, time, random, string, sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))  # 保证 danmaku.py 可导入
 
 WORKDIR = Path('/tmp/bili-sync-work')
 WORKDIR.mkdir(exist_ok=True)
@@ -237,41 +239,37 @@ def save_archive_to_d1(src_id, archive_path):
     return n
 
 
-def generate_nfo_and_covers(local_dir):
+def generate_nfo_and_covers(local_dir, src=None):
     """下载后处理：把 yt-dlp 产物对齐 bili-sync-up 的附属文件结构。
-    - info.json -> 同名 .nfo（Emby/Jellyfin 可识别）
+    - info.json -> NFO（普通视频 movie.nfo；合集/番剧 tvshow.nfo+season.nfo+episode.nfo）
     - 封面图 -> poster.jpg（每个视频目录）
     - 目录级 folder.jpg（取第一个封面）
     """
-    import re as _re
-    # info.json -> .nfo
+    import nfo as _nfo
+    src = src or {}
+    cfg = SETTINGS
+    infos = []
     for jf in list(local_dir.rglob('*.info.json')):
         try:
             info = json.loads(jf.read_text(encoding='utf-8'))
         except Exception:
             continue
-        title = info.get('title') or ''
-        uploader = info.get('uploader') or info.get('channel') or ''
-        uploaded = info.get('upload_date') or ''
-        duration = info.get('duration') or 0
-        desc = info.get('description') or ''
-        nfo = (
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-            '<movie>\n'
-            f'  <title>{_re.sub(r"<[^>]+>", "", title)}</title>\n'
-            f'  <studio>{_re.sub(r"<[^>]+>", "", uploader)}</studio>\n'
-            f'  <year>{uploaded[:4]}</year>\n'
-            f'  <premiered>{uploaded[:4]}-{uploaded[4:6]}-{uploaded[6:8]}</premiered>\n'
-            f'  <runtime>{int(duration) // 60}</runtime>\n'
-            f'  <plot>{_re.sub(r"<[^>]+>", "", desc)[:2000]}</plot>\n'
-        )
-        actors = info.get('categories') or []
-        for a in actors[:10]:
-            nfo += f'  <genre>{_re.sub(r"<[^>]+>", "", str(a))}</genre>\n'
-        nfo += '</movie>\n'
-        nfo_path = jf.with_suffix('')  # 去掉 .json -> .info
-        nfo_path = str(jf).replace('.info.json', '.nfo')
-        Path(nfo_path).write_text(nfo, encoding='utf-8')
+        infos.append((jf, info))
+    series = src.get('type') in ('collection', 'bangumi', 'favorite') or src.get('season_structure')
+    if series and infos:
+        # 合集/番剧：写剧集级 NFO + 每集 episode.nfo
+        try:
+            _nfo.write_series_nfos(local_dir, src, infos, cfg)
+        except Exception as e:
+            warn_msg = f'分季NFO生成失败: {e}'
+            log(warn_msg)
+            # 回退到普通 movie.nfo
+            for jf, info in infos:
+                Path(str(jf).replace('.info.json', '.nfo')).write_text(_nfo.movie_nfo(info, cfg), encoding='utf-8')
+    else:
+        # 普通视频：movie.nfo
+        for jf, info in infos:
+            Path(str(jf).replace('.info.json', '.nfo')).write_text(_nfo.movie_nfo(info, cfg), encoding='utf-8')
     # 封面 -> poster.jpg（yt-dlp 封面与 info.json 同名，或任意 jpg/png/webp）
     covers = [f for f in local_dir.rglob('*')
               if f.suffix.lower() in ('.jpg', '.png', '.webp')
@@ -634,8 +632,28 @@ def main():
                 log(f'源 {src["name"]} 无新视频（或已全部同步）')
                 continue
             # 生成 NFO + 规范封面命名（对齐 bili-sync-up 的附属文件）
-            generate_nfo_and_covers(out)
-            downloaded = [f for f in out.rglob('*') if f.is_file()]  # 重新收集（含新生成的 NFO/poster）
+            generate_nfo_and_covers(out, src)
+            # 下载B站弹幕并转ASS（对齐 bili-sync-up 的 danmaku 功能）
+            if platform == 'B站' and src.get('download_danmaku', 1):
+                try:
+                    import danmaku as _dm
+                    for jf in out.rglob('*.info.json'):
+                        try:
+                            info = json.loads(jf.read_text(encoding='utf-8'))
+                        except Exception:
+                            continue
+                        bvid = info.get('id') or ''
+                        if not str(bvid).startswith('BV'):
+                            continue
+                        title = info.get('title') or str(bvid)
+                        res = _dm.download_danmaku_for_video(bvid, title, cfg=SETTINGS)
+                        for page, data in res.items():
+                            ass_path = jf.with_name(jf.name.replace('.info.json', '.zh-CN.default.ass'))
+                            ass_path.write_text(data['ass'], encoding='utf-8')
+                            log(f'弹幕: {title[:20]} P{page} {data["count"]}条')
+                except Exception as e:
+                    log(f'弹幕下载失败: {e}')
+            downloaded = [f for f in out.rglob('*') if f.is_file()]  # 重新收集（含新生成的 NFO/poster/弹幕）
             # 云盘目录：优先用源单独设置的 cloud_dir，否则按平台/源名自动分（4平台分开）
             custom_dir = (src.get('cloud_dir') or '').strip()
             sub_dir = custom_dir if custom_dir else f'{platform}/{src["name"]}'

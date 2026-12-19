@@ -561,8 +561,16 @@ def generate_nfo_and_covers(local_dir, src=None):
         _src = _imgs[0]
         _write_jpg(_src, _jf.parent / (_base + '-thumb.jpg'))
         _write_jpg(_src, _jf.parent / (_base + '-fanart.jpg'))
+        _write_jpg(_src, _jf.parent / (_base + '-poster.jpg'), '400:600')
         _write_jpg(_src, _jf.parent / 'poster.jpg', '400:600')
         _write_jpg(_src, _jf.parent / 'folder.jpg')
+        # 清理重复的原图（仅当转换产物已生成）
+        if (_jf.parent / (_base + '-thumb.jpg')).exists() and (_jf.parent / (_base + '-fanart.jpg')).exists():
+            for _c in _imgs:
+                try:
+                    _c.unlink()
+                except Exception:
+                    pass
     # 兜底：其他封面图 -> poster/folder
     for c in list(local_dir.rglob('*')):
         if not c.is_file() or c.suffix.lower() not in ('.jpg', '.png', '.webp'):
@@ -575,7 +583,7 @@ def generate_nfo_and_covers(local_dir, src=None):
     for vdir in {f.parent for f in local_dir.rglob('*') if f.suffix.lower() in ('.mp4', '.mkv', '.flv', '.webm')}:
         if (vdir / 'poster.jpg').exists():
             _write_jpg(vdir / 'poster.jpg', vdir / 'folder.jpg')
-    # 合集/番剧：tvshow.nfo 所在根目录补 poster/folder
+    # 合集/番剧：tvshow.nfo 所在根目录补 poster/folder + SeasonXX 素材
     if series:
         for _tn in local_dir.rglob('tvshow.nfo'):
             _root = _tn.parent
@@ -583,6 +591,27 @@ def generate_nfo_and_covers(local_dir, src=None):
             if _ps:
                 _write_jpg(_ps[0], _root / 'poster.jpg')
                 _write_jpg(_ps[0], _root / 'folder.jpg')
+            _seasons = {}
+            for _jf, _info in infos:
+                try:
+                    if _root in _jf.parents:
+                        _sn = int(_info.get('season_number') or 1)
+                        _seasons.setdefault(_sn, []).append((_jf, _info))
+                except Exception:
+                    pass
+            for _sn, _items in _seasons.items():
+                try:
+                    _f0, _ = _items[0]
+                    _b0 = _f0.name[:-len('.info.json')]
+                    _img = _f0.parent / (_b0 + '-fanart.jpg')
+                    if not _img.exists():
+                        _img = _f0.parent / (_b0 + '-thumb.jpg')
+                    if _img.exists():
+                        _write_jpg(_img, _root / ('Season%02d-thumb.jpg' % _sn))
+                        _write_jpg(_img, _root / ('Season%02d-fanart.jpg' % _sn))
+                        _write_jpg(_img, _root / ('Season%02d-poster.jpg' % _sn), '400:600')
+                except Exception:
+                    pass
 
 def scan_source_deleted(src, cloud, remote_root, platform, stats):
     """扫描源侧已删除视频：yt-dlp 列出源当前视频ID，与 synced_items 对比，
@@ -2417,13 +2446,16 @@ def main():
                         'upload_date': _inf.get('upload_date') or ''}
             _ass_rows = []
             _name_to_vid = {}
+            _dir_vids = {}
             for _jf2 in out.rglob('*.info.json'):
                 try:
                     _inf2 = json.loads(_jf2.read_text(encoding='utf-8'))
                 except Exception:
                     continue
                 if _inf2.get('id'):
-                    _name_to_vid[_jf2.name[:-len('.info.json')]] = str(_inf2['id'])
+                    _vid2 = str(_inf2['id'])
+                    _name_to_vid[_jf2.name[:-len('.info.json')]] = _vid2
+                    _dir_vids.setdefault(str(_jf2.parent), set()).add(_vid2)
             # 上传该源所有文件（视频 + 元数据 sidecar），保留相对目录层级（对齐 bili-sync-up），传完即删
             dir_cache = {}
             for f in sorted(out.rglob('*')):
@@ -2441,6 +2473,10 @@ def main():
                         if (f.name == _b or f.name.startswith(_b + '.') or f.name.startswith(_b + '-')) and len(_b) > _vk_len:
                             _vk = _vid
                             _vk_len = len(_b)
+                    if _vk is None:
+                        _dv = _dir_vids.get(str(f.parent))
+                        if _dv and len(_dv) == 1:
+                            _vk = next(iter(_dv))
                     d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key) VALUES(?,?,?,?,?,?,?)',
                             (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), _vk))
                     if relp.as_posix() in ass_meta:

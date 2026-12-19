@@ -937,7 +937,50 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     extra = (prop.get('ytdlp_args') or SETTINGS.get('ytdlp_args') or '').strip()
     if extra:
         cmd += extra.split()
-    cmd.append(url)
+    urls = [url]
+    if src.get('type') == 'bangumi':
+        import re as _re
+        sel = []
+        raw_sel = src.get('selected_seasons')
+        if isinstance(raw_sel, list):
+            sel = [str(x) for x in raw_sel if str(x).strip()]
+        elif isinstance(raw_sel, str) and raw_sel.strip():
+            try:
+                vv = json.loads(raw_sel)
+                sel = [str(x) for x in vv if str(x).strip()] if isinstance(vv, list) else []
+            except Exception:
+                sel = [x.strip() for x in raw_sel.replace('\n', ',').split(',') if x.strip()]
+        if src.get('download_all_seasons') and not sel:
+            try:
+                _m = _re.search(r'(?:ss|season_id=)(\d+)', url)
+                if _m and requests is not None:
+                    _ck = bili_cookie_str()
+                    _hd = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.bilibili.com/'}
+                    if _ck:
+                        _hd['Cookie'] = _ck
+                    _px = SETTINGS.get('network_proxy') or None
+                    _r = requests.get(f'https://api.bilibili.com/pgc/view/web/season?season_id={_m.group(1)}', headers=_hd,
+                                      proxies={'http': _px, 'https': _px} if _px else None, timeout=20)
+                    _j = _r.json()
+                    _d = _j.get('result') or _j.get('data') or {}
+                    _ss = _d.get('seasons') or []
+                    sel = [str(x.get('season_id')) for x in _ss if x.get('season_id')]
+                    if not sel and _d.get('season_id'):
+                        sel = [str(_d.get('season_id'))]
+            except Exception as e:
+                log(f'获取番剧季度失败，回退当前季度: {e}')
+        if sel:
+            urls = []
+            for x in sel:
+                mm = _re.search(r'(\d+)', str(x))
+                if mm:
+                    urls.append(f'https://www.bilibili.com/bangumi/play/ss{mm.group(1)}')
+            if not urls:
+                urls = [url]
+    if len(urls) == 1:
+        cmd.append(urls[0])
+    else:
+        cmd.extend(urls)
     return cmd
 
 def _collect_ds_content(value):

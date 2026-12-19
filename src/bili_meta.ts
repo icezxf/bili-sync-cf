@@ -268,3 +268,18 @@ export async function getUserVideos(mid: string, cookie = '', keyword = ''): Pro
   const vlist = j?.data?.list?.vlist || [];
   return vlist.map((v: any) => ({ bvid: v.bvid || '', title: v.title || '', cover: v.pic || '', created: v.created || 0, length: v.length || '', play: v.play || 0 }));
 }
+
+/** 获取番剧各季度列表（用于 selected_seasons 选择） */
+export async function getBangumiSeasons(ssid: string, cookie = ''): Promise<any[]> {
+  const m = /(ss)?\s*(\d+)/i.exec(String(ssid || '').trim());
+  if (!m) throw new Error('无效的番剧 ss 号');
+  const sid = m[2];
+  const j = await biliApi(`/pgc/view/web/season?season_id=${sid}`, cookie);
+  const d = j?.result || j?.data || {};
+  const arr = Array.isArray(d.seasons) ? d.seasons : [];
+  const out: any[] = arr.map((x: any) => ({ ssid: 'ss' + String(x.season_id || x.id || ''), title: x.season_title || x.title || '', cover: x.cover || '' }));
+  const cur = { ssid: 'ss' + String(d.season_id || sid), title: d.title || '', cover: d.cover || '' };
+  if (!out.length) return [cur];
+  if (!out.some((x: any) => x.ssid === cur.ssid)) out.unshift(cur);
+  return out;
+}

@@ -283,7 +283,7 @@ def d1_exec(sql, params=()):
 
 PLATFORM_DIRS = {
     'submission': 'B站', 'favorite': 'B站', 'watch_later': 'B站', 'collection': 'B站', 'bangumi': 'B站',
-    'youtube': 'YouTube', 'douyin': '抖音', 'tiktok': 'TikTok',
+    'youtube': 'YouTube', 'douyin': '抖音', 'tiktok': 'TikTok', 'manga': 'B站漫画', 'pugv': 'B站课程',
 }
 
 
@@ -1925,6 +1925,17 @@ def normalize_source_url(src):
         m = _re.match(r'^(\d+)$', url)
         if m:
             return f'https://www.bilibili.com/bangumi/play/ss{m.group(1)}'
+    if t == 'manga':
+        m = _re.search(r'mc(\d+)', url, _re.I) or _re.match(r'^(\d+)$', url)
+        if m:
+            return f'https://manga.bilibili.com/detail/mc{m.group(1)}'
+        return url
+    if t == 'pugv':
+        m = (_re.search(r'[?&]season_id=(\d+)', url) or _re.search(r'/cheese/(\d+)', url)
+             or _re.match(r'^(\d+)$', url))
+        if m:
+            return f'https://www.bilibili.com/cheese/play/ss{m.group(1)}'
+        return url
     if t == 'collection':
         _ct = str(src.get('collection_type') or 'season').strip().lower()
         if _ct not in ('season', 'series'):

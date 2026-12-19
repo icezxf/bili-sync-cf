@@ -48,6 +48,16 @@ export async function resolveSourceName(type: string, rawId: string): Promise<st
     return title;
   }
 
+  if (type === 'manga') {
+    const m = /mc(\d+)/i.exec(id) || /^(\d+)$/.exec(id);
+    if (!m) throw new Error('请输入 mc 号、漫画链接或数字 comic_id');
+    throw new Error('漫画名称无法自动获取，请手动填写名称');
+  }
+  if (type === 'pugv') {
+    const m = /ss(\d+)/i.exec(id) || /[?&]season_id=(\d+)/.exec(id) || /^(\d+)$/.exec(id);
+    if (!m) throw new Error('请输入课程 season_id 或课程链接');
+    throw new Error('课程名称无法自动获取，请手动填写名称');
+  }
   if (type === 'collection') {
     // 合集链接通常含 mid 和 sid：space.bilibili.com/<mid>/channel/collectiondetail?sid=xxx
     const midM = /space\.bilibili\.com\/(\d+)/.exec(id) || /^(\d+)/.exec(id);

@@ -144,7 +144,7 @@ class Cloud139:
                 raise RuntimeError(f'PUT 失败 {r.status_code} {r.text[:200]}')
 
         last_err = None
-        for attempt in range(1, 3):
+        for attempt in range(1, 4):
             try:
                 created = self.call('/file/create', {
                     'parentFileId': dir_id, 'name': name, 'type': 'file', 'contentHash': digest,
@@ -610,6 +610,54 @@ def fix_multi_page_season_layout(out, src):
                                 f.rename(dst)
                             except Exception:
                                 pass
+
+
+def skip_bangumi_preview_files(out, src):
+    """skip_bangumi_preview: 删除番剧预告集文件并从 archive 移除。"""
+    if src.get('type') != 'bangumi':
+        return 0
+    if not bool(SETTINGS.get('skip_bangumi_preview', True)):
+        return 0
+    removed_ids = set()
+    removed = 0
+    for jf in list(out.rglob('*.info.json')):
+        try:
+            info = json.loads(jf.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        try:
+            _enrich_bangumi_info(info)
+        except Exception:
+            pass
+        if not (info.get('is_preview') or int(info.get('section_type') or 0) == 1):
+            continue
+        base = jf.name[:-len('.info.json')]
+        vid = str(info.get('id') or '')
+        for f in list(jf.parent.iterdir()):
+            if f.is_file() and (f.name == base or f.name.startswith(base + '.') or f.name.startswith(base + '-')):
+                try:
+                    f.unlink()
+                except Exception:
+                    pass
+        if vid:
+            removed_ids.add(vid)
+        removed += 1
+    if removed_ids:
+        arc = WORKDIR / f'archive_{src["id"]}.txt'
+        if arc.exists():
+            try:
+                lines = []
+                for ln in arc.read_text(encoding='utf-8').splitlines():
+                    toks = ln.strip().split()
+                    if toks and toks[-1] in removed_ids:
+                        continue
+                    lines.append(ln)
+                arc.write_text('\n'.join(lines) + ('\n' if lines else ''), encoding='utf-8')
+            except Exception:
+                pass
+    if removed:
+        log(f'跳过番剧预告 {removed} 个（skip_bangumi_preview）')
+    return removed
 
 
 def generate_nfo_and_covers(local_dir, src=None):
@@ -1150,6 +1198,7 @@ def _enrich_favorite_time(src, infos):
 
 
 _BANGUMI_SEASON_CACHE = {}
+_BANGUMI_PREVIEW_CACHE = {}
 
 
 def _enrich_bangumi_info(info):
@@ -1167,6 +1216,49 @@ def _enrich_bangumi_info(info):
         _BANGUMI_SEASON_CACHE[sid] = d
     if not d:
         return
+    try:
+        pids = set()
+        def _scan_eps(lst, _pids=pids):
+            if not isinstance(lst, list):
+                return
+            for ep in lst:
+                if not isinstance(ep, dict):
+                    continue
+                try:
+                    if int(ep.get('section_type') or 0) == 1 and ep.get('id') is not None:
+                        _pids.add(str(ep.get('id')))
+                except Exception:
+                    pass
+                for k in ('episodes', 'section'):
+                    if isinstance(ep.get(k), list):
+                        _scan_eps(ep.get(k))
+        _scan_eps(d.get('episodes'))
+        for sec in (d.get('section') or []):
+            if isinstance(sec, dict):
+                try:
+                    if int(sec.get('section_type') or 0) == 1:
+                        for ep in (sec.get('episodes') or []):
+                            if isinstance(ep, dict) and ep.get('id') is not None:
+                                pids.add(str(ep.get('id')))
+                except Exception:
+                    pass
+                _scan_eps(sec.get('episodes'))
+        ms = d.get('main_section')
+        if isinstance(ms, dict):
+            try:
+                if int(ms.get('section_type') or 0) == 1:
+                    for ep in (ms.get('episodes') or []):
+                        if isinstance(ep, dict) and ep.get('id') is not None:
+                            pids.add(str(ep.get('id')))
+            except Exception:
+                pass
+            _scan_eps(ms.get('episodes'))
+        if pids:
+            _BANGUMI_PREVIEW_CACHE[str(sid)] = pids
+            if str(info.get('id') or '') in pids:
+                info['is_preview'] = True
+    except Exception:
+        pass
     try:
         rt = d.get('rating') or {}
         if rt.get('score') not in (None, '', 0) and not info.get('rating_score'):
@@ -2010,7 +2102,43 @@ def ai_rename_videos(src, out):
 import datetime as _dt
 
 
-def _notify_post(url, *, json_body=None, data=None, headers=None, timeout=None):
+def _webhook_response_ok(status, body):
+    """webhook 响应判定（对齐 bili-sync-up：非2xx但响应体表示成功也算成功）。"""
+    try:
+        if 200 <= int(status) < 300:
+            return True
+    except Exception:
+        pass
+    body = str(body or '').strip()
+    if not body:
+        return False
+    if body.lower() in ('ok', 'success'):
+        return True
+    try:
+        j = json.loads(body)
+    except Exception:
+        return False
+    if not isinstance(j, dict):
+        return False
+    if j.get('success') is True or j.get('ok') is True:
+        return True
+    for k in ('code', 'errcode', 'status', 'status_code', 'errno'):
+        if k in j:
+            v = j.get(k)
+            if isinstance(v, (int, float)) and int(v) in (0, 200):
+                return True
+            if isinstance(v, str) and v.strip().lower() in ('0', '200', 'ok', 'success'):
+                return True
+    for k in ('message', 'msg', 'errmsg'):
+        v = j.get(k)
+        if isinstance(v, str):
+            vl = v.lower()
+            if 'success' in vl or 'ok' in vl or '成功' in v:
+                return True
+    return False
+
+
+def _notify_post(url, *, json_body=None, data=None, headers=None, timeout=None, accept=None):
     if requests is None:
         raise RuntimeError('requests 未安装')
     try:
@@ -2026,7 +2154,7 @@ def _notify_post(url, *, json_body=None, data=None, headers=None, timeout=None):
         try:
             proxies = None
             r = requests.post(url, json=json_body, data=data, headers=headers or {}, timeout=_to, proxies=proxies)
-            if r.status_code // 100 == 2:
+            if r.status_code // 100 == 2 or (accept is not None and accept(r)):
                 return r
             last = RuntimeError(f'HTTP {r.status_code} {r.text[:150]}')
         except Exception as e:
@@ -2111,14 +2239,15 @@ def send_notification(title, content, event='cloud_changes'):
                     wf = 'custom'
                 else:
                     wf = 'generic'
+            _accept = lambda _r: _webhook_response_ok(_r.status_code, _r.text)
             if wf == 'opensend':
                 r = _notify_post(url, json_body={'title': title, 'content': content,
-                                                 'imageUrl': None, 'proxy': False}, headers=headers)
+                                                 'imageUrl': None, 'proxy': False}, headers=headers, accept=_accept)
             elif wf == 'custom':
                 if not (isinstance(cust, str) and cust.strip()):
                     log('通知: Webhook custom 格式但未配置自定义 Body'); return
                 body = cust.replace('{{title}}', title).replace('{{content}}', content).replace('{{event}}', event)
-                r = _notify_post(url, data=body.encode('utf-8'), headers=headers)
+                r = _notify_post(url, data=body.encode('utf-8'), headers=headers, accept=_accept)
             elif wf == 'synology_chat':
                 import urllib.parse as _up
                 txt = (syn if isinstance(syn, str) and syn.strip() else (title + '\n\n' + content))
@@ -2127,10 +2256,10 @@ def send_notification(title, content, event='cloud_changes'):
                 form = _up.urlencode({'payload': syn_payload}).encode('utf-8')
                 headers2 = dict(headers)
                 headers2['Content-Type'] = 'application/x-www-form-urlencoded'
-                r = _notify_post(url, data=form, headers=headers2)
+                r = _notify_post(url, data=form, headers=headers2, accept=_accept)
             else:
-                r = _notify_post(url, json_body=payload, headers=headers)
-            log('通知: Webhook 发送成功' if r.status_code // 100 == 2 else '通知: Webhook 失败')
+                r = _notify_post(url, json_body=payload, headers=headers, accept=_accept)
+            log('通知: Webhook 发送成功')
         elif channel == 'wecom_test' or channel == 'none':
             pass
     except Exception as e:
@@ -2840,6 +2969,13 @@ def main():
                 except Exception:
                     pass
             new_videos += len(archive_titles)
+            # 跳过番剧预告（skip_bangumi_preview）
+            try:
+                _rm_prev = skip_bangumi_preview_files(out, src)
+                if _rm_prev:
+                    new_videos = max(0, new_videos - _rm_prev)
+            except Exception as _e:
+                log(f'跳过番剧预告失败: {_e}')
             # 文件名严格清理（filename_strict_cleaning）
             strict_clean_filenames(out)
             # 单P命名对齐 page_name 模板（yt-dlp 单P会得到 PNA.xxx）

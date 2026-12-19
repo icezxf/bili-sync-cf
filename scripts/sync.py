@@ -414,7 +414,16 @@ def generate_nfo_and_covers(local_dir, src=None):
         except Exception:
             continue
         infos.append((jf, info))
-    # UP主头像（写入 info.json 与 NFO actor thumb）
+    # B站元数据富化 + UP主头像（写入 info.json 与 NFO actor thumb）
+    for _jf, _info in infos:
+        try:
+            _before = json.dumps(_info, sort_keys=True, ensure_ascii=False)
+            _enrich_bili_info(_info)
+            _changed = json.dumps(_info, sort_keys=True, ensure_ascii=False) != _before
+            if _changed:
+                _jf.write_text(json.dumps(_info, ensure_ascii=False), encoding='utf-8')
+        except Exception:
+            pass
     for _jf, _info in infos:
         try:
             if not (_info.get('uploader_face') or _info.get('uploader_thumb')):
@@ -705,6 +714,65 @@ def _get_uploader_face(info):
         face = ''
     _UPLOADER_FACE_CACHE[mid] = face
     return face
+
+
+_BILI_VIEW_CACHE = {}
+
+
+def _enrich_bili_info(info):
+    """用 B站 view/tag API 补全 yt-dlp info 缺的元数据（失败忽略）。"""
+    bvid = str(info.get('id') or '')
+    d = {}
+    if bvid.startswith('BV'):
+        if bvid in _BILI_VIEW_CACHE:
+            d = _BILI_VIEW_CACHE[bvid]
+        else:
+            try:
+                j = _bili_http_get('https://api.bilibili.com/x/web-interface/view?bvid=' + bvid).json()
+                d = j.get('data') or {}
+            except Exception:
+                d = {}
+            _BILI_VIEW_CACHE[bvid] = d
+    if d:
+        owner = d.get('owner') or {}
+        if not info.get('uploader_face') and owner.get('face'):
+            info['uploader_face'] = owner['face']
+        if not info.get('uploader_id') and owner.get('mid'):
+            info['uploader_id'] = owner['mid']
+        if not info.get('uploader') and owner.get('name'):
+            info['uploader'] = owner['name']
+        if not info.get('categories') and d.get('tname'):
+            info['categories'] = [d.get('tname')]
+        if not info.get('tagline') and d.get('dynamic'):
+            info['tagline'] = d.get('dynamic')
+        if d.get('staff') and not info.get('staff'):
+            info['staff'] = d.get('staff')
+        if d.get('desc') and not info.get('description'):
+            info['description'] = d.get('desc')
+        stat = d.get('stat') or {}
+        for key, src in (('view_count', 'view'), ('like_count', 'like'), ('coin_count', 'coin'),
+                         ('favorite_count', 'favorite'), ('repost_count', 'share'),
+                         ('comment_count', 'reply'), ('danmaku_count', 'danmaku')):
+            if info.get(key) in (None, '', 0) and stat.get(src) is not None:
+                info[key] = stat[src]
+        # 标签（/x/tag/archive/tags）
+        if not info.get('tags'):
+            try:
+                time.sleep(0.2)
+                tj = _bili_http_get('https://api.bilibili.com/x/tag/archive/tags?bvid=' + bvid).json()
+                tl = []
+                for x in (tj.get('data') or []):
+                    if isinstance(x, dict):
+                        nm = x.get('tag_name') or x.get('name')
+                        if nm:
+                            tl.append(str(nm))
+                    elif isinstance(x, str):
+                        tl.append(x)
+                if tl:
+                    info['tags'] = tl
+            except Exception:
+                pass
+    return info
 
 
 def src_credential(src, platform):

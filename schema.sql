@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS cloud_files (
   remote_file_id TEXT NOT NULL,
   file_name TEXT NOT NULL,
   size INTEGER,
+  video_key TEXT,                  -- 视频标识（bvid / 外源 id），供面板删除时定位云盘文件
   created_at TEXT NOT NULL
 );
 
@@ -70,6 +71,23 @@ CREATE TABLE IF NOT EXISTS synced_items (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(source_id, item_key)
+);
+
+-- 面板发起的删除请求（由 Actions 下次运行时执行云盘删除）
+CREATE TABLE IF NOT EXISTS pending_deletions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  video_key TEXT,
+  title TEXT,
+  created_at TEXT
+);
+
+-- 弹幕定期更新记录（danmaku_update_*）
+CREATE TABLE IF NOT EXISTS danmaku_refresh (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_key TEXT NOT NULL UNIQUE,
+  bvid TEXT, page INTEGER, title TEXT, upload_date TEXT, source_id INTEGER,
+  remote_path TEXT, file_name TEXT, remote_file_id TEXT,
+  last_update INTEGER, updated_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_sources_type ON sources(type);

@@ -295,11 +295,19 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const { results } = await db.prepare(sql).bind(...binds).all();
     return json({ success: true, data: results });
   }
-  // 删除单个已同步视频（清记录+云盘映射由下次反向同步处理）
+  // 删除单个已同步视频：记录待删除请求（Actions 下次运行删云盘文件+映射）
   if (path.startsWith("/api/videos/") && method === "DELETE") {
     const id = path.split("/")[3];
+    try {
+      await db.prepare("CREATE TABLE IF NOT EXISTS pending_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, video_key TEXT, title TEXT, created_at TEXT)").run();
+    } catch {}
+    const row = await db.prepare("SELECT item_key,title FROM synced_items WHERE id=?").bind(id).first<any>();
+    if (row) {
+      const vk = String(row.item_key || "").split(" ").pop() || "";
+      await db.prepare("INSERT INTO pending_deletions(video_key,title,created_at) VALUES(?,?,?)").bind(vk, row.title || "", now()).run();
+    }
     await db.prepare("DELETE FROM synced_items WHERE id=?").bind(id).run();
-    return json({ success: true });
+    return json({ success: true, message: "已加入删除队列，下次同步时删除云盘文件" });
   }
 
   // 数据库管理：统计
@@ -516,7 +524,7 @@ function renderNav(){
 }
 function go(id){current=id;renderNav();renderPage()}
 function renderPage(){if(!loggedIn){showLogin();return}const p=PAGES.find(x=>x.id===current);document.getElementById('pages').innerHTML='<div class="page-head"><h1>'+p.title+'</h1><p>'+p.desc+'</p></div>'+p.render();if(current==='sources')setTimeout(updateSrcHint,0)}
-function renderSync(){const last=JOBS[0];return '<div class="card"><h2>🚀 立即同步</h2><p class="muted">排队后由 GitHub Actions 定时执行（每6小时）。4平台分开同步到云盘。</p><button onclick="triggerSync()">立即同步</button> <span id="syncMsg" class="muted"></span></div>'+
+function renderSync(){const last=JOBS[0];return '<div class="card"><h2>🚀 立即同步</h2><p class="muted">排队后由 GitHub Actions 执行：每小时检查一次，按设置里的 interval（默认 6 小时）判断是否同步；手动排队立即生效。</p><button onclick="triggerSync()">立即同步</button> <span id="syncMsg" class="muted"></span></div>'+
 '<div class="card"><h2>📊 概览</h2><div class="stat"><div class="box"><b>'+SOURCES.length+'</b><span>视频源</span></div><div class="box"><b>'+FILES.length+'</b><span>云盘文件</span></div><div class="box"><b>'+(last?esc(last.status):'-')+'</b><span>最近状态</span></div></div></div>'+
 '<div class="card"><h2>📋 最近任务</h2>'+(JOBS.length?'<table><tr><th>时间</th><th>状态</th><th>触发</th></tr>'+JOBS.slice(0,8).map(j=>'<tr><td>'+esc(j.started_at)+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
 function renderSources(){return '<div class="card"><h2>➕ 添加视频源</h2><div class="hint">填写 ID/链接 即可，名称留空会自动从B站获取；云盘目录留空按平台自动分。</div><div class="row"><select id="sType" onchange="updateSrcHint()"><option value="submission">B站-UP主投稿</option><option value="favorite">B站-收藏夹</option><option value="watch_later">B站-稍后再看</option><option value="collection">B站-合集</option><option value="bangumi">B站-番剧</option><option value="youtube">YouTube</option><option value="douyin">抖音</option><option value="tiktok">TikTok</option></select><input id="sId" placeholder="源ID/链接" oninput="updateSrcHint()"><input id="sName" placeholder="源名称（留空自动获取）"></div><div class="hint" id="srcHint"></div><div class="row"><input id="sCloudDir" placeholder="云盘目录（可选）"><div class="act"><button class="ghost" onclick="resolveNameBtn()">获取名称</button></div><div class="act"><button onclick="addSource()">添加</button></div></div></div>'+
@@ -536,12 +544,12 @@ function renderStatus(){return '<div class="card"><h2>📋 任务记录</h2>'+(J
 '<div class="card"><h2>☁️ 云盘文件（最近100）</h2>'+(FILES.length?'<table><tr><th>文件名</th><th>云盘目录</th><th>大小</th></tr>'+FILES.map(f=>'<tr><td>'+esc(f.file_name)+'</td><td>'+esc(f.remote_path)+'</td><td>'+(f.size?Math.round(f.size/1024/1024)+'MB':'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
 function renderVideos(){const list=VIDEOS.filter(v=>platformFilter==='all'||platformName(v.source_type)===platformFilter);
 return '<div class="card"><h2>🎞️ 已同步视频（'+list.length+'）</h2><div class="row"><input id="vq" placeholder="搜索标题" value="'+esc(videoQ)+'" onkeydown="if(event.keyCode==13)searchVideos()"><select id="vplat" onchange="platformFilter=this.value;renderPage()"><option value="all"'+(platformFilter==='all'?' selected':'')+'>全部平台</option>'+['B站','YouTube','抖音','TikTok'].map(p=>'<option value="'+p+'" '+(platformFilter===p?'selected':'')+'>'+p+'</option>').join('')+'</select><div class="act"><button onclick="searchVideos()">搜索</button></div></div>'+
-'<table style="margin-top:12px"><tr><th>标题</th><th>来源</th><th>状态</th><th>时间</th><th></th></tr>'+list.slice(0,200).map(v=>'<tr><td>'+esc(v.title||'-')+'</td><td>'+esc(v.source_name||'-')+'</td><td><span class="badge '+(v.status==='synced'?'ok':'bad')+'">'+esc(v.status)+'</span></td><td>'+esc(v.created_at||'-')+'</td><td><button class="danger" onclick="delVideo('+v.id+')">删记录</button></td></tr>').join('')+'</table>'+(list.length?'':'<p class="muted">暂无视频记录</p>')+'</div>'}
+'<table style="margin-top:12px"><tr><th>标题</th><th>来源</th><th>状态</th><th>时间</th><th></th></tr>'+list.slice(0,200).map(v=>'<tr><td>'+esc(v.title||'-')+'</td><td>'+esc(v.source_name||'-')+'</td><td><span class="badge '+(v.status==='synced'?'ok':'bad')+'">'+esc(v.status)+'</span></td><td>'+esc(v.created_at||'-')+'</td><td><button class="danger" onclick="delVideo('+v.id+')">删视频</button></td></tr>').join('')+'</table>'+(list.length?'':'<p class="muted">暂无视频记录</p>')+'</div>'}
 function renderLogs(){return '<div class="card"><h2>📄 同步日志（'+LOGS.length+'）</h2><button class="ghost" onclick="loadAll()">刷新</button><div style="margin-top:12px;max-height:600px;overflow:auto;font-family:monospace;font-size:12px;line-height:1.7">'+LOGS.map(l=>'<div><span class="muted">'+esc(l.created_at||'')+'</span> '+esc(l.message)+'</div>').join('')+'</div>'+(LOGS.length?'':'<p class="muted">暂无日志，跑一次同步后会有</p>')+'</div>'}
 function renderDatabase(){const d=DBSTATS||{};return '<div class="card"><h2>🗄️ 数据统计</h2><div class="stat"><div class="box"><b>'+(d.sources||0)+'</b><span>视频源</span></div><div class="box"><b>'+(d.videos||0)+'</b><span>视频记录</span></div><div class="box"><b>'+(d.files||0)+'</b><span>云盘映射</span></div><div class="box"><b>'+(d.jobs||0)+'</b><span>任务记录</span></div><div class="box"><b>'+(d.logs||0)+'</b><span>日志</span></div></div></div>'+
 '<div class="card"><h2>🧹 清理</h2><p class="muted">清理只删本项目的记录，不动云盘文件。</p><button class="ghost" onclick="cleanDB(LOG)">清理日志</button> <button class="ghost" onclick="cleanDB(JOB)">清理任务记录</button> <button class="ghost" onclick="cleanDB(ORPHAN)">清理孤立视频记录</button> <button class="danger" onclick="cleanDB(ALL)">全部清理</button></div>'}
 async function searchVideos(){videoQ=document.getElementById('vq').value;platformFilter=document.getElementById('vplat').value;const v=await api('/api/videos?q='+encodeURIComponent(videoQ));VIDEOS=v||[];renderPage()}
-async function delVideo(id){if(!confirm('删除该视频记录？（不删云盘文件，下次反向同步会处理）'))return;await fetch('/api/videos/'+id,{method:'DELETE',headers:{'Authorization':'Bearer '+TOKEN}});loadAll()}
+async function delVideo(id){if(!confirm('删除该视频？会删除云盘文件（下次同步时执行）'))return;const d=await api('/api/videos/'+id,{method:'DELETE'});if(d&&d.message)alert(d.message);loadAll()}
 async function cleanDB(code){const map={LOG:'logs',JOB:'jobs',ORPHAN:'orphan_files',ALL:'all'};const what=map[code];if(!what||!confirm('确认清理？此操作不可撤销'))return;const d=await api('/api/db/clean',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({what:what})});alert(d.message||'完成');loadAll()}
 
 async function loadAll(){const [s,j,f,src,v,l,ds]=await Promise.all([api('/api/settings'),api('/api/jobs'),api('/api/cloud-files'),api('/api/sources'),api('/api/videos'),api('/api/logs'),api('/api/db/stats')]);ST=s||{};JOBS=j||[];FILES=f||[];SOURCES=src||[];VIDEOS=v||[];LOGS=l||[];DBSTATS=ds||{};applyTheme();renderPage()}

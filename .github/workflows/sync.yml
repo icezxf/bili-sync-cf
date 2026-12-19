@@ -43,7 +43,9 @@ jobs:
           echo "sources=$(python3 -c 'import json;print(len(json.load(open("sources.json"))))')"
 
       - name: Mark sync running
-        run: python3 scripts/d1.py "UPDATE sync_jobs SET status='running' WHERE status='pending'" > /dev/null || true
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/job_start.py
 
       - name: Sync videos to cloud
         env:

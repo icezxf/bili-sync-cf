@@ -477,7 +477,8 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
         return
     # 查该源已同步的视频
     rows = d1_exec('SELECT id,item_key,title FROM synced_items WHERE source_id=?', (src['id'],)).get('result', [{}])[0].get('results', [])
-    to_delete = [(r['id'], r.get('item_key'), r.get('title')) for r in rows if r.get('item_key') and r['item_key'] not in current_ids]
+    to_delete = [(r['id'], r.get('item_key'), r.get('title')) for r in rows
+                 if r.get('item_key') and r['item_key'].split()[-1] not in current_ids]
     if not to_delete:
         return
     # 云盘目录：优先 cloud_dir
@@ -487,11 +488,14 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
     # 逐视频删：按 title 找云盘文件（本地路径已不在，走反向同步逻辑删云盘文件）
     deleted = 0
     for row_id, key, title in to_delete:
-        # 从 cloud_files 按 title 匹配该目录下的文件
-        maps = d1_exec('SELECT id,remote_file_id,file_name FROM cloud_files WHERE remote_path=?', (rel_dir,)).get('result', [{}])[0].get('results', [])
-        # 该视频的文件名通常含 title，找到后删
-        fids = [m['remote_file_id'] for m in maps if title and title in (m.get('file_name') or '')]
-        mapids = [m['id'] for m in maps if title and title in (m.get('file_name') or '')]
+        # 优先按 video_key 匹配，旧记录回退按 title 匹配
+        maps = d1_exec('SELECT id,remote_file_id,file_name,video_key FROM cloud_files WHERE remote_path=?', (rel_dir,)).get('result', [{}])[0].get('results', [])
+        _vid = (key or '').split()[-1] if key else ''
+        picked = [m for m in maps if m.get('video_key') and m.get('video_key') == _vid]
+        if not picked:
+            picked = [m for m in maps if not m.get('video_key') and title and title in (m.get('file_name') or '')]
+        fids = [m['remote_file_id'] for m in picked]
+        mapids = [m['id'] for m in picked]
         if fids:
             try:
                 cloud.remove(fids)
@@ -1478,9 +1482,52 @@ def _parallel_download(cmd, archive_path, platform, conc, timeout):
     return (True, len(todo) - ok)
 
 
+def process_pending_deletions(cloud):
+    """处理面板「删除视频」请求：按 video_key（回退 title）删除云盘文件与映射。"""
+    try:
+        d1_exec("CREATE TABLE IF NOT EXISTS pending_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, video_key TEXT, title TEXT, created_at TEXT)")
+        rows = (d1_exec('SELECT * FROM pending_deletions ORDER BY id').get('result') or [{}])[0].get('results') or []
+    except Exception as e:
+        log(f'读取删除请求失败: {e}')
+        return 0
+    total = 0
+    for r in rows:
+        vk = (r.get('video_key') or '').strip()
+        title = (r.get('title') or '').strip()
+        try:
+            maps = []
+            if vk:
+                maps = (d1_exec('SELECT id,remote_file_id,remote_path,file_name,video_key FROM cloud_files WHERE video_key=?', (vk,)).get('result') or [{}])[0].get('results') or []
+            if not maps and title:
+                maps = (d1_exec('SELECT id,remote_file_id,remote_path,file_name,video_key FROM cloud_files WHERE video_key IS NULL AND (instr(local_path,?)>0 OR instr(file_name,?)>0)', (title, title)).get('result') or [{}])[0].get('results') or []
+            fids = [m['remote_file_id'] for m in maps if m.get('remote_file_id')]
+            dirs = {m.get('remote_path') for m in maps if m.get('remote_path')}
+            if fids:
+                cloud.remove(fids)
+                time.sleep(1.5)
+                for m in maps:
+                    d1_exec('DELETE FROM cloud_files WHERE id=?', (m.get('id'),))
+            for d in dirs:
+                try:
+                    cloud.cleanup_empty_dirs(d)
+                except Exception:
+                    pass
+            d1_exec('DELETE FROM pending_deletions WHERE id=?', (r.get('id'),))
+            total += len(fids)
+            log(f'面板删除请求已处理: {title or vk} 删除云盘 {len(fids)} 个文件')
+        except Exception as e:
+            log(f'面板删除请求处理失败 {title or vk}: {e}')
+    return total
+
+
 def main():
     # interval：schedule 触发时按 设置 interval 秒判断是否到期（手动触发不受限）
-    if os.environ.get('EVENT_NAME') == 'schedule':
+    try:
+        _jr = (d1_exec("SELECT trigger FROM sync_jobs WHERE status='running' ORDER BY id DESC LIMIT 1").get('result') or [{}])[0].get('results') or []
+        _job_trigger = (_jr[0].get('trigger') if _jr else '') or ''
+    except Exception:
+        _job_trigger = ''
+    if os.environ.get('EVENT_NAME') == 'schedule' and _job_trigger != 'manual':
         try:
             _iv = int(float(SETTINGS.get('interval') or 21600))
             _last = SETTINGS.get('last_sync_at')
@@ -1506,6 +1553,10 @@ def main():
     cloud = Cloud139(auth, proxy=(SETTINGS.get('network_proxy') or None))
     ensure_danmaku_refresh_table()
     stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
+    try:
+        stats['deleted'] += process_pending_deletions(cloud)
+    except Exception as _e:
+        log(f'处理面板删除请求失败: {_e}')
 
     _start_t = time.time()
     _new_videos = 0
@@ -1713,6 +1764,14 @@ def main():
                         'bvid': str(_inf.get('id')), 'page': _pg, 'title': _inf.get('title') or '',
                         'upload_date': _inf.get('upload_date') or ''}
             _ass_rows = []
+            _name_to_vid = {}
+            for _jf2 in out.rglob('*.info.json'):
+                try:
+                    _inf2 = json.loads(_jf2.read_text(encoding='utf-8'))
+                except Exception:
+                    continue
+                if _inf2.get('id'):
+                    _name_to_vid[_jf2.name[:-len('.info.json')]] = str(_inf2['id'])
             # 上传该源所有文件（视频 + 元数据 sidecar），保留相对目录层级（对齐 bili-sync-up），传完即删
             dir_cache = {}
             for f in sorted(out.rglob('*')):
@@ -1724,8 +1783,14 @@ def main():
                         dir_cache[target_dir] = cloud_obj.ensure_dir(target_dir)
                     dir_id = dir_cache[target_dir]
                     fid = cloud_obj.upload(dir_id, str(f))
-                    d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at) VALUES(?,?,?,?,?,?)',
-                            (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S')))
+                    _vk = None
+                    _vk_len = -1
+                    for _b, _vid in _name_to_vid.items():
+                        if (f.name == _b or f.name.startswith(_b + '.')) and len(_b) > _vk_len:
+                            _vk = _vid
+                            _vk_len = len(_b)
+                    d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key) VALUES(?,?,?,?,?,?,?)',
+                            (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), _vk))
                     if relp.as_posix() in ass_meta:
                         _ass_rows.append((ass_meta[relp.as_posix()], target_dir, f.name, fid))
                     lstats['uploaded'] += 1

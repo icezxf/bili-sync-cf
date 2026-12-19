@@ -3236,10 +3236,23 @@ def main():
                     _name_to_vid[_jf2.name[:-len('.info.json')]] = _vid2
                     _dir_vids.setdefault(str(_jf2.parent), set()).add(_vid2)
             # 上传该源所有文件（视频 + 元数据 sidecar），保留相对目录层级（对齐 bili-sync-up），传完即删
-            # 单文件失败重试；视频文件失败则跳过其附属文件，且该视频不写 archive（下一轮重试）
+            # 视频优先上传；单文件失败进入重试列表（收尾再试 2 轮）；最终失败的视频不写 archive
             _MEDIA_EXT = {'.mp4', '.mkv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.aac', '.ogg'}
             dir_cache = {}
             _failed_vids = set()
+            _retry_uploads = []
+
+            def _after_upload(f, relp, fid, target_dir, _vk):
+                d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key) VALUES(?,?,?,?,?,?,?)',
+                        (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), _vk))
+                if relp.as_posix() in ass_meta:
+                    _ass_rows.append((ass_meta[relp.as_posix()], target_dir, f.name, fid))
+                lstats['uploaded'] += 1
+                try:
+                    f.unlink()  # 传完即删，本地不留存
+                except Exception:
+                    pass
+
             _upload_files = sorted(
                 [f for f in out.rglob('*') if f.is_file()],
                 key=lambda _p: (0 if _p.suffix.lower() in _MEDIA_EXT else 1, str(_p)))
@@ -3259,7 +3272,8 @@ def main():
                     if _dv and len(_dv) == 1:
                         _vk = next(iter(_dv))
                 if (not _is_media) and _vk and _vk in _failed_vids:
-                    log(f'跳过视频上传失败后的附属文件: {relp}')
+                    log(f'视频上传失败，附属文件延后重试: {relp}')
+                    _retry_uploads.append((f, relp, None, _vk, _is_media, 'media failed'))
                     continue
                 rparent = '' if relp.parent.as_posix() in ('', '.') else relp.parent.as_posix()
                 target_dir = rel_dir if not rparent else f'{rel_dir}/{rparent}'
@@ -3277,17 +3291,50 @@ def main():
                         if _try < 2:
                             time.sleep(5)
                 if not fid:
-                    log(f'上传失败(跳过): {relp} - {last_err}')
-                    lstats['failed'] += 1
+                    log(f'上传失败(进入重试): {relp} - {last_err}')
                     if _is_media and _vk:
                         _failed_vids.add(_vk)
+                    _retry_uploads.append((f, relp, target_dir, _vk, _is_media, str(last_err)))
                     continue
-                d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key) VALUES(?,?,?,?,?,?,?)',
-                        (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), _vk))
-                if relp.as_posix() in ass_meta:
-                    _ass_rows.append((ass_meta[relp.as_posix()], target_dir, f.name, fid))
-                lstats['uploaded'] += 1
-                f.unlink()  # 传完即删，本地不留存
+                _after_upload(f, relp, fid, target_dir, _vk)
+
+            # 收尾重试：再做 2 轮（媒体先重试；媒体成功后其附属文件才能上传）
+            for _round in range(2):
+                if not _retry_uploads:
+                    break
+                time.sleep(5 * (_round + 1))
+                _still = []
+                for (f, relp, target_dir, _vk, _is_media, _last) in _retry_uploads:
+                    if not f.exists():
+                        continue
+                    if (not _is_media) and _vk and _vk in _failed_vids:
+                        _still.append((f, relp, target_dir, _vk, _is_media, 'media failed'))
+                        continue
+                    if not target_dir:
+                        rparent = '' if relp.parent.as_posix() in ('', '.') else relp.parent.as_posix()
+                        target_dir = rel_dir if not rparent else f'{rel_dir}/{rparent}'
+                    try:
+                        if target_dir not in dir_cache:
+                            dir_cache[target_dir] = cloud_obj.ensure_dir(target_dir)
+                        dir_id = dir_cache[target_dir]
+                        fid = cloud_obj.upload(dir_id, str(f))
+                    except Exception as _ue:
+                        _still.append((f, relp, target_dir, _vk, _is_media, str(_ue)))
+                        continue
+                    _after_upload(f, relp, fid, target_dir, _vk)
+                    if _is_media and _vk:
+                        _failed_vids.discard(_vk)
+                _retry_uploads = _still
+            for (_f, _relp, _td, _vk, _im, _last) in _retry_uploads:
+                log(f'上传最终失败: {_relp} - {_last}')
+                lstats['failed'] += 1
+                if _im and _vk:
+                    _failed_vids.add(_vk)
+            if _retry_uploads:
+                try:
+                    _retry_uploads = []
+                except Exception:
+                    pass
             for _m, _td, _fn, _fid in _ass_rows:
                 try:
                     _key = _td + '/' + _fn

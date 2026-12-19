@@ -663,9 +663,6 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     _ffp = str(SETTINGS.get('ffmpeg_path') or '').strip()
     if _ffp:
         cmd += ['--ffmpeg-location', _ffp]
-    _rl = str(SETTINGS.get('rate_limit') or '').strip()
-    if _rl:
-        cmd += ['--limit-rate', _rl]
     _frag_added = False
     if SETTINGS.get('parallel_download_enabled'):
         try:
@@ -694,7 +691,17 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
             if SETTINGS.get('enable_progressive_delay'):
                 _sleep_mult *= max(1.0, float(SETTINGS.get('max_delay_multiplier') or 1))
             _brd *= _sleep_mult
-            cmd += ['--sleep-requests', str(_brd)]
+        # bili-sync-up 的 rate_limit/rate_duration: 每 rate_duration 毫秒最多 rate_limit 次请求
+        _rl_raw = str(SETTINGS.get('rate_limit') or '').strip()
+        _rd_raw = str(SETTINGS.get('rate_duration') or '').strip()
+        _rate_interval = 0.0
+        if _rl_raw.isdigit() and _rd_raw.isdigit() and int(_rl_raw) > 0 and int(_rd_raw) > 0:
+            _rate_interval = (int(_rd_raw) / 1000.0) / int(_rl_raw)
+        elif _rl_raw:
+            cmd += ['--limit-rate', _rl_raw]
+        _sleep_total = max(_brd, _rate_interval)
+        if _sleep_total > 0:
+            cmd += ['--sleep-requests', str(_sleep_total)]
     except Exception:
         pass
     if src.get('type') == 'youtube':
@@ -825,6 +832,33 @@ def _collect_ds_content(value):
     return ''.join(out)
 
 
+def _ai_history_table():
+    try:
+        d1_exec("""CREATE TABLE IF NOT EXISTS ai_rename_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_id INTEGER, role TEXT, content TEXT, created_at TEXT
+        )""")
+    except Exception:
+        pass
+
+
+def _ai_history_get(source_id, limit=6):
+    try:
+        rows = (d1_exec('SELECT role,content FROM ai_rename_history WHERE source_id=? ORDER BY id DESC LIMIT ?',
+                        (source_id, int(limit))).get('result') or [{}])[0].get('results') or []
+        return list(reversed(rows))
+    except Exception:
+        return []
+
+
+def _ai_history_add(source_id, role, content):
+    try:
+        d1_exec('INSERT INTO ai_rename_history(source_id,role,content,created_at) VALUES(?,?,?,?)',
+                (source_id, role, str(content)[:2000], time.strftime('%Y-%m-%d %H:%M:%S')))
+    except Exception:
+        pass
+
+
 def _deepseek_web_chat(token, prompt, timeout=60):
     """DeepSeek Web 对话（会话 + PoW + SSE），对齐 bili-sync-up deepseek_web.rs。"""
     import base64 as _b64, uuid as _uuid, datetime as _d
@@ -952,6 +986,9 @@ def ai_rename_videos(src, out):
         return
     if requests is None:
         return
+    _ai_history_table()
+    _sid = src.get('id')
+    _hist = _ai_history_get(_sid)
     provider = (SETTINGS.get('ai_provider') or 'deepseek').strip()
     api_key = (SETTINGS.get('ai_api_key') or '').strip()
     web_token = (SETTINGS.get('ai_token') or '').strip()
@@ -984,16 +1021,22 @@ def ai_rename_videos(src, out):
         user = (prompt_cfg + '\n\n' if prompt_cfg else '') + (
             f'视频标题：{title}\nUP主：{uploader}\n简介：{desc}\n\n'
             '请生成一个新的视频文件名（不带扩展名），只返回 JSON 字符串数组，例如 ["新标题"]，不要解释。')
+        if _hist:
+            _hist_txt = '\n\n此前的命名风格参考：\n' + '\n'.join(
+                (f"用户: {h.get('content')}" if h.get('role') == 'user' else f"助手: {h.get('content')}") for h in _hist)
+            user = user + _hist_txt
         try:
             if provider == 'deepseek_web':
                 content = _deepseek_web_chat(web_token, user, timeout=timeout)
             else:
+                _msgs = [{'role': 'system', 'content': '你是文件命名助手，严格遵循之前的命名风格，只返回 JSON 数组，不要解释。'}]
+                for h in _hist:
+                    if h.get('role') in ('user', 'assistant'):
+                        _msgs.append({'role': h['role'], 'content': h.get('content') or ''})
+                _msgs.append({'role': 'user', 'content': user})
                 body = {
                     'model': model,
-                    'messages': [
-                        {'role': 'system', 'content': '你是文件命名助手，只返回 JSON 数组，不要解释。'},
-                        {'role': 'user', 'content': user},
-                    ],
+                    'messages': _msgs,
                     'temperature': 0.1,
                     'max_tokens': 300,
                 }
@@ -1047,6 +1090,8 @@ def ai_rename_videos(src, out):
                         jf.parent.rename(_np)
                 except Exception:
                     pass
+            _ai_history_add(_sid, 'user', '为1个文件生成命名')
+            _ai_history_add(_sid, 'assistant', new_base)
             log(f'AI重命名: {old_base[:30]} -> {new_base[:40]}')
         except Exception as e:
             log(f'AI重命名文件失败: {e}')

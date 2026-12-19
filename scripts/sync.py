@@ -172,6 +172,21 @@ class Cloud139:
         def put_part(url, chunk, idx, timeout=300):
             if requests is None:
                 raise RuntimeError('requests 未安装')
+            # 优先通过 CF Worker 中转（CF 网络直连139，速度远快于境外runner）
+            _relay = str(SETTINGS.get('worker_url') or '').strip().rstrip('/')
+            _pwd = str(SETTINGS.get('admin_password') or 'admin123').strip()
+            if _relay and SETTINGS.get('cloud_upload_relay', True):
+                try:
+                    import urllib.parse as _up
+                    _target = _relay + '/api/cloud/relay-put?mode=139&url=' + _up.quote(url, safe='') + '&token=' + _up.quote(_pwd, safe='')
+                    r = requests.put(_target, data=chunk, headers={'Content-Type': 'application/octet-stream'}, timeout=timeout)
+                    _rj = r.json()
+                    if r.status_code // 100 == 2 and _rj.get('success'):
+                        return
+                    log(f'Worker中转失败(片{idx+1}), 回退直连: HTTP {r.status_code} {str(_rj)[:120]}')
+                except Exception as _re:
+                    log(f'Worker中转异常(片{idx+1}), 回退直连: {_re}')
+            # 回退：runner 直连预签名 URL（走代理）
             r = requests.put(url, data=chunk, headers={
                 'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))},
                 proxies=self.proxies, timeout=timeout)

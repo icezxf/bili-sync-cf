@@ -415,11 +415,19 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
   }
 
   // 云盘上传中转：Actions -> Worker -> 139 OSS（解决 GitHub runner 到 139 带宽过低）
+  // mode=139：用 admin_password 鉴权，PUT 到任意 https 预签名 URL
+  // 默认模式：仅允许 cmecloud.cn（115 网盘历史路径）
   if (path === "/api/cloud/relay-put" && method === "PUT") {
     const target = url.searchParams.get("url") || "";
+    const mode = (url.searchParams.get("mode") || "").toLowerCase();
     try {
       const u = new URL(target);
-      if (u.protocol !== "https:" || !/\.cmecloud\.cn$/i.test(u.hostname)) {
+      if (u.protocol !== "https:") return json({ success: false, error: "https only" }, 400);
+      if (mode === "139") {
+        const token = url.searchParams.get("token") || bearer(request);
+        const pwd = await getPassword(env);
+        if (!token || token !== pwd) return json({ success: false, error: "unauthorized" }, 401);
+      } else if (!/\.cmecloud\.cn$/i.test(u.hostname)) {
         return json({ success: false, error: "target host not allowed" }, 400);
       }
       const body = await request.arrayBuffer();

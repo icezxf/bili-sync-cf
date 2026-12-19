@@ -52,34 +52,57 @@ def _staff_info(info):
     return info.get('credits') or ', '.join(names), info.get('director') or director
 
 
+def _actor_block(info, uploader, cfg):
+    """生成 actor 块：优先联合投稿 staff（role/order/profile），否则 UP主。"""
+    if not (cfg or {}).get('nfo_include_actor_info', True):
+        return []
+    lines = []
+    staff = info.get('staff') if isinstance(info, dict) else None
+    if isinstance(staff, list) and staff:
+        idx = 0
+        for st in staff:
+            if not isinstance(st, dict):
+                continue
+            nm = _clean(st.get('name') or '').strip()
+            if not nm:
+                continue
+            idx += 1
+            title = _clean(st.get('title') or st.get('role') or '参与者').strip() or '参与者'
+            lines.append('  <actor>')
+            lines.append(f'    <name>{_x(nm)}</name>')
+            lines.append(f'    <role>{_x(title)}</role>')
+            face = st.get('face') or ''
+            if face:
+                lines.append(f'    <thumb>{_x(face)}</thumb>')
+            mid = str(st.get('mid') or '')
+            if mid.isdigit() and int(mid) > 0:
+                lines.append(f'    <profile>https://space.bilibili.com/{mid}</profile>')
+            lines.append(f'    <order>{idx}</order>')
+            lines.append('  </actor>')
+        if lines:
+            return lines
+    aname = _actor_name(uploader, cfg)
+    if not aname:
+        return []
+    lines.append('  <actor>')
+    lines.append(f'    <name>{_x(aname)}</name>')
+    lines.append('    <role>UP主</role>')
+    face = info.get('uploader_face') or info.get('uploader_thumb') or '' if isinstance(info, dict) else ''
+    if face:
+        lines.append(f'    <thumb>{_x(face)}</thumb>')
+    uid = str(info.get('uploader_id') or '') if isinstance(info, dict) else ''
+    if uid.isdigit() and int(uid) > 0:
+        lines.append(f'    <profile>https://space.bilibili.com/{uid}</profile>')
+    lines.append('    <order>1</order>')
+    lines.append('  </actor>')
+    return lines
+
+
 def _date(uploaded):
     uploaded = str(uploaded or '')
     if len(uploaded) >= 8:
         return f'{uploaded[:4]}-{uploaded[4:6]}-{uploaded[6:8]}'
     return ''
-
-
-def _apply_nfo_format(lines, kind, cfg):
-    """nfo_format_type: simple 精简字段；kodi/detailed 保持完整输出。"""
-    fmt = str((cfg or {}).get('nfo_format_type') or 'kodi').strip().lower()
-    if fmt != 'simple':
-        return lines
-    allowed = {
-        'movie': {'movie', 'title', 'originaltitle', 'year', 'premiered', 'aired', 'runtime', 'plot', 'uniqueid', 'id', 'thumb'},
-        'episodedetails': {'episodedetails', 'title', 'season', 'episode', 'showtitle', 'aired', 'runtime', 'plot', 'uniqueid', 'thumb'},
-        'tvshow': {'tvshow', 'title', 'originaltitle', 'showtitle', 'year', 'premiered', 'plot', 'thumb', 'fanart'},
-        'season': {'season', 'title', 'seasonnumber', 'showtitle', 'year', 'premiered', 'plot'},
-    }.get(kind, set())
-    out = []
-    for ln in lines:
-        st = ln.strip()
-        if st.startswith('<?xml'):
-            out.append(ln)
-            continue
-        m = re.match(r'</?([a-zA-Z][a-zA-Z0-9_]*)\b', st)
-        if m and (m.group(1) in allowed):
-            out.append(ln)
-    return out
 
 
 def movie_nfo(info, cfg=None):
@@ -113,6 +136,8 @@ def movie_nfo(info, cfg=None):
         f'  <aired>{_date(uploaded)}</aired>',
         f'  <runtime>{duration // 60}</runtime>',
         f'  <plot>{_cdata(desc)}</plot>',
+        '  <outline/>',
+        '  <lockdata>true</lockdata>',
         f'  <dateadded>{_date(uploaded)}</dateadded>',
         f'  <uniqueid type="bilibili" default="true">{_x(bvid)}</uniqueid>',
         f'  <id>{_x(bvid)}</id>',
@@ -161,17 +186,8 @@ def movie_nfo(info, cfg=None):
     if include_genre:
         for c in list(dict.fromkeys([_clean(x) for x in cats if _clean(x)]))[:10]:
             lines.append(f'  <genre>{_x(c)}</genre>')
-    _actor = _actor_name(uploader, cfg)
-    if include_actor and _actor:
-        _face = info.get('uploader_face') or info.get('uploader_thumb') or ''
-        lines.append('  <actor>')
-        lines.append(f'    <name>{_x(_actor)}</name>')
-        lines.append('    <role>UP主</role>')
-        if _face:
-            lines.append(f'    <thumb>{_x(_face)}</thumb>')
-        lines.append('  </actor>')
+    lines.extend(_actor_block(info, uploader, cfg))
     lines.append('</movie>')
-    lines = _apply_nfo_format(lines, 'movie', cfg)
     return '\n'.join(lines) + '\n'
 
 
@@ -198,6 +214,8 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
         f'  <aired>{_date(uploaded)}</aired>',
         f'  <runtime>{duration // 60}</runtime>',
         f'  <plot>{_cdata(desc)}</plot>',
+        '  <outline/>',
+        '  <lockdata>true</lockdata>',
         f'  <uniqueid type="bilibili" default="true">{_x(bvid)}</uniqueid>',
     ]
     _uid = str(info.get('uploader_id') or '')
@@ -230,17 +248,8 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
         lines.append(f'  <credits>{_x(_credits)}</credits>')
     if _director:
         lines.append(f'  <director>{_x(_director)}</director>')
-    _actor = _actor_name(uploader, cfg)
-    if cfg.get('nfo_include_actor_info', True) and _actor:
-        _face = info.get('uploader_face') or info.get('uploader_thumb') or ''
-        lines.append('  <actor>')
-        lines.append(f'    <name>{_x(_actor)}</name>')
-        lines.append('    <role>UP主</role>')
-        if _face:
-            lines.append(f'    <thumb>{_x(_face)}</thumb>')
-        lines.append('  </actor>')
+    lines.extend(_actor_block(info, uploader, cfg))
     lines.append('</episodedetails>')
-    lines = _apply_nfo_format(lines, 'episodedetails', cfg)
     return '\n'.join(lines) + '\n'
 
 
@@ -257,6 +266,8 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
         f'  <year>{_x(str(uploaded)[:4])}</year>',
         f'  <premiered>{_date(uploaded)}</premiered>',
         f'  <plot>{_cdata(_clean(intro))}</plot>',
+        '  <outline/>',
+        '  <lockdata>true</lockdata>',
         f'  <status>{_x(cfg.get("nfo_default_tvshow_status") or "Continuing")}</status>',
     ]
     _country = _clean(cfg.get('nfo_default_country') or '')
@@ -280,16 +291,8 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
         lines.append(f'  <thumb aspect="poster">{_x(poster_url)}</thumb>')
     if fanart_url:
         lines.append(f'  <fanart><thumb>{_x(fanart_url)}</thumb></fanart>')
-    _actor = _actor_name(uploader, cfg)
-    if cfg.get('nfo_include_actor_info', True) and _actor:
-        lines.append('  <actor>')
-        lines.append(f'    <name>{_x(_actor)}</name>')
-        lines.append('    <role>UP主</role>')
-        if uploader_face:
-            lines.append(f'    <thumb>{_x(uploader_face)}</thumb>')
-        lines.append('  </actor>')
+    lines.extend(_actor_block({'uploader_face': uploader_face, 'uploader_id': uploader_id}, uploader, cfg))
     lines.append('</tvshow>')
-    lines = _apply_nfo_format(lines, 'tvshow', cfg)
     return '\n'.join(lines) + '\n'
 
 
@@ -304,6 +307,8 @@ def season_nfo(show_name, season, intro, uploaded, cfg=None, rating=''):
         f'  <year>{_x(str(uploaded)[:4])}</year>',
         f'  <premiered>{_date(uploaded)}</premiered>',
         f'  <plot>{_cdata(_clean(intro))}</plot>',
+        '  <outline/>',
+        '  <lockdata>true</lockdata>',
     ]
     if rating not in (None, '', 0):
         lines.append(f'  <userrating>{_x(rating)}</userrating>')
@@ -311,7 +316,6 @@ def season_nfo(show_name, season, intro, uploaded, cfg=None, rating=''):
     if _mpaa:
         lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
     lines.append('</season>')
-    lines = _apply_nfo_format(lines, 'season', cfg)
     return '\n'.join(lines) + '\n'
 
 

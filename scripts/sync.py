@@ -1457,7 +1457,12 @@ def main():
                 _risk_hit = any(k in _stderr_low for k in ('风控', 'risk', '412', '429', 'captcha', 'precondition failed'))
                 if _risk_hit and SETTINGS.get('risk_control_enabled'):
                     if SETTINGS.get('auto_solve_api_key'):
-                        log('检测到风控；auto_solve 打码服务在 Actions 环境不可用，跳过自动验证')
+                        try:
+                            _asr = int(SETTINGS.get('auto_solve_max_retries') or 0)
+                            _ast = int(SETTINGS.get('auto_solve_timeout') or 0)
+                        except Exception:
+                            _asr, _ast = 0, 0
+                        log(f'检测到风控；auto_solve 打码在 Actions 不可用（配置重试 {_asr} 次/超时 {_ast}s），跳过自动验证')
                     try:
                         _wt = min(float(SETTINGS.get('risk_control_timeout') or 30), 600.0)
                     except Exception:

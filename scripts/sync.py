@@ -347,19 +347,154 @@ def fix_single_page_names(out):
                     pass
 
 
+def _collect_ds_content(value):
+    out = []
+    if isinstance(value, list):
+        for x in value:
+            out.append(_collect_ds_content(x))
+    elif isinstance(value, dict):
+        if isinstance(value.get('content'), str):
+            out.append(value['content'])
+        if 'v' in value:
+            out.append(_collect_ds_content(value['v']))
+    return ''.join(out)
+
+
+def _deepseek_web_chat(token, prompt, timeout=60):
+    """DeepSeek Web 对话（会话 + PoW + SSE），对齐 bili-sync-up deepseek_web.rs。"""
+    import base64 as _b64, uuid as _uuid, datetime as _d
+    if requests is None:
+        raise RuntimeError('requests 未安装')
+    if not token:
+        raise RuntimeError('未配置 DeepSeek Web Token（ai_token）')
+    base = 'https://chat.deepseek.com'
+    hdr = {
+        'Accept': '*/*', 'Accept-Encoding': 'identity', 'Content-Type': 'application/json',
+        'Origin': base, 'Referer': base + '/',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        'x-app-version': '2.0.0', 'x-client-locale': 'zh_CN', 'x-client-platform': 'web',
+        'x-client-version': '2.0.0', 'x-client-timezone-offset': '28800',
+        'Authorization': f'Bearer {token}',
+    }
+    r = requests.post(base + '/api/v0/chat_session/create', json={}, headers=hdr, timeout=timeout)
+    if r.status_code // 100 != 2:
+        raise RuntimeError(f'创建会话失败: HTTP {r.status_code} {r.text[:200]}')
+    j = r.json()
+    data = j.get('data') or {}
+    bd = data.get('biz_data') or data
+    sid = ((bd.get('chat_session') or {}).get('id') if isinstance(bd, dict) else None) or (bd.get('id') if isinstance(bd, dict) else None)
+    if not sid:
+        raise RuntimeError('创建会话失败: 无 session id')
+    r = requests.post(base + '/api/v0/chat/create_pow_challenge',
+                      json={'target_path': '/api/v0/chat/completion'}, headers=hdr, timeout=timeout)
+    if r.status_code // 100 != 2:
+        raise RuntimeError(f'获取POW失败: HTTP {r.status_code} {r.text[:200]}')
+    j = r.json()
+    ch = ((j.get('data') or {}).get('biz_data') or {}).get('challenge') or {}
+    if not ch.get('challenge'):
+        raise RuntimeError(f'POW挑战无数据: {str(j)[:200]}')
+    try:
+        from Crypto.Hash import keccak
+    except Exception:
+        raise RuntimeError('deepseek_web 需要 pycryptodome 库（Keccak-256）')
+    prefix = f"{ch.get('salt')}_{ch.get('expire_at')}_"
+    difficulty = int(ch.get('difficulty') or 1)
+    target = (2 ** 64 - 1) // max(1, difficulty)
+    answer = None
+    for nonce in range(0, 3_000_000):
+        k = keccak.new(digest_bits=256)
+        k.update((prefix + str(nonce)).encode())
+        if int.from_bytes(k.digest()[:8], 'big') < target:
+            answer = nonce
+            break
+    if answer is None:
+        raise RuntimeError('POW 求解失败')
+    pow_resp = {'algorithm': ch.get('algorithm'), 'challenge': ch.get('challenge'),
+                'salt': ch.get('salt'), 'answer': answer, 'signature': ch.get('signature'),
+                'target_path': ch.get('target_path')}
+    pow_hdr = _b64.b64encode(json.dumps(pow_resp, separators=(',', ':')).encode()).decode()
+    hdr2 = dict(hdr)
+    hdr2['x-ds-pow-response'] = pow_hdr
+    cid = _d.datetime.now().strftime('%Y%m%d') + '-' + _uuid.uuid4().hex[:16]
+    payload = {'chat_session_id': sid, 'parent_message_id': None, 'prompt': prompt,
+               'ref_file_ids': [], 'thinking_enabled': False, 'search_enabled': False,
+               'client_stream_id': cid}
+    r = requests.post(base + '/api/v0/chat/completion', json=payload, headers=hdr2, timeout=timeout)
+    if r.status_code // 100 != 2:
+        raise RuntimeError(f'聊天请求失败: HTTP {r.status_code} {r.text[:200]}')
+    body = r.text
+    if body.strip().startswith('{') and 'data:' not in body:
+        try:
+            jj = json.loads(body)
+            if jj.get('code') not in (0, None):
+                raise RuntimeError(f'DeepSeek API错误: code={jj.get("code")} msg={jj.get("msg")}')
+        except RuntimeError:
+            raise
+        except Exception:
+            pass
+    full = ''
+    event = None
+    for line in body.splitlines():
+        if line.startswith('event:'):
+            event = line[6:].strip()
+            continue
+        if not line.startswith('data:'):
+            continue
+        ds = line[5:].strip()
+        if not ds:
+            continue
+        if event == 'hint':
+            try:
+                hd = json.loads(ds)
+                if hd.get('type') == 'error':
+                    raise RuntimeError('DeepSeek hint: ' + str(hd.get('content', ''))[:200])
+            except RuntimeError:
+                raise
+            except Exception:
+                pass
+            event = None
+            continue
+        event = None
+        try:
+            d = json.loads(ds)
+        except Exception:
+            continue
+        v = d.get('v')
+        p = d.get('p')
+        o = d.get('o')
+        if isinstance(v, dict):
+            resp = v.get('response')
+            if isinstance(resp, dict) and isinstance(resp.get('fragments'), list):
+                cont = ''.join(str(fr.get('content') or '') for fr in resp['fragments'] if isinstance(fr, dict))
+                if cont and (not full or cont.startswith(full)):
+                    full = cont
+        if p == 'response' and o == 'BATCH' and isinstance(v, list):
+            for item in v:
+                if isinstance(item, dict) and item.get('p') == 'fragments':
+                    full += _collect_ds_content(item.get('v'))
+        elif isinstance(p, str) and 'fragments' in p and 'content' in p and o == 'APPEND' and isinstance(v, str):
+            full += v
+        elif p == 'response/content' and (o in (None, '', 'APPEND')) and isinstance(v, str):
+            full += v
+    if not full:
+        raise RuntimeError('DeepSeek Web 响应为空')
+    return full
+
+
 def ai_rename_videos(src, out):
-    """按 AI 重命名设置（ai_rename_enabled + 源 ai_rename）调用 OpenAI 兼容接口给视频改名。
-    简化对齐 bili-sync-up：返回 JSON 数组，取第一个名字重命名视频及附属文件。"""
+    """按 AI 重命名设置（ai_rename_enabled + 源 ai_rename）调用 OpenAI 兼容接口或 DeepSeek Web 给视频改名。"""
     if not SETTINGS.get('ai_rename_enabled') or not src.get('ai_rename'):
         return
     if requests is None:
         return
     provider = (SETTINGS.get('ai_provider') or 'deepseek').strip()
-    if provider == 'deepseek_web':
-        log('AI重命名跳过: deepseek_web 方式未实现，请用 deepseek/custom（OpenAI 兼容）')
-        return
     api_key = (SETTINGS.get('ai_api_key') or '').strip()
-    if not api_key:
+    web_token = (SETTINGS.get('ai_token') or '').strip()
+    if provider == 'deepseek_web':
+        if not web_token:
+            log('AI重命名跳过: 未配置 DeepSeek Web Token')
+            return
+    elif not api_key:
         log('AI重命名跳过: 未配置 API Key')
         return
     base_url = (SETTINGS.get('ai_base_url') or 'https://api.deepseek.com/v1').rstrip('/')
@@ -381,23 +516,26 @@ def ai_rename_videos(src, out):
         user = (prompt_cfg + '\n\n' if prompt_cfg else '') + (
             f'视频标题：{title}\nUP主：{uploader}\n简介：{desc}\n\n'
             '请生成一个新的视频文件名（不带扩展名），只返回 JSON 字符串数组，例如 ["新标题"]，不要解释。')
-        body = {
-            'model': model,
-            'messages': [
-                {'role': 'system', 'content': '你是文件命名助手，只返回 JSON 数组，不要解释。'},
-                {'role': 'user', 'content': user},
-            ],
-            'temperature': 0.1,
-            'max_tokens': 300,
-        }
         try:
-            r = requests.post(base_url + '/chat/completions', json=body,
-                              headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
-                              timeout=timeout)
-            if r.status_code // 100 != 2:
-                log(f'AI重命名请求失败: HTTP {r.status_code} {r.text[:120]}')
-                continue
-            content = (((r.json() or {}).get('choices') or [{}])[0].get('message') or {}).get('content') or ''
+            if provider == 'deepseek_web':
+                content = _deepseek_web_chat(web_token, user, timeout=timeout)
+            else:
+                body = {
+                    'model': model,
+                    'messages': [
+                        {'role': 'system', 'content': '你是文件命名助手，只返回 JSON 数组，不要解释。'},
+                        {'role': 'user', 'content': user},
+                    ],
+                    'temperature': 0.1,
+                    'max_tokens': 300,
+                }
+                r = requests.post(base_url + '/chat/completions', json=body,
+                                  headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
+                                  timeout=timeout)
+                if r.status_code // 100 != 2:
+                    log(f'AI重命名请求失败: HTTP {r.status_code} {r.text[:120]}')
+                    continue
+                content = (((r.json() or {}).get('choices') or [{}])[0].get('message') or {}).get('content') or ''
         except Exception as e:
             log(f'AI重命名失败: {e}')
             continue
@@ -433,396 +571,10 @@ def ai_rename_videos(src, out):
             for f in list(jf.parent.iterdir()):
                 if f.name == old_base or f.name.startswith(old_base + '.'):
                     f.rename(f.with_name(new_base + f.name[len(old_base):]))
-            # 重命名后写回 info.json
             (jf.parent / (new_base + '.info.json')).write_text(json.dumps(info, ensure_ascii=False), encoding='utf-8')
             log(f'AI重命名: {old_base[:30]} -> {new_base[:40]}')
         except Exception as e:
             log(f'AI重命名文件失败: {e}')
-
-
-def generate_nfo_and_covers(local_dir, src=None):
-    """下载后处理：把 yt-dlp 产物对齐 bili-sync-up 的附属文件结构。
-    - info.json -> NFO（普通视频 movie.nfo；合集/番剧 tvshow.nfo+season.nfo+episode.nfo）
-    - 封面图 -> poster.jpg（每个视频目录）
-    - 目录级 folder.jpg（取第一个封面）
-    """
-    import nfo as _nfo
-    src = src or {}
-    cfg = SETTINGS
-    infos = []
-    for jf in list(local_dir.rglob('*.info.json')):
-        try:
-            info = json.loads(jf.read_text(encoding='utf-8'))
-        except Exception:
-            continue
-        infos.append((jf, info))
-    series = src.get('type') in ('collection', 'bangumi', 'favorite') or src.get('season_structure')
-    if series and infos:
-        # 合集/番剧：写剧集级 NFO + 每集 episode.nfo
-        try:
-            _nfo.write_series_nfos(local_dir, src, infos, cfg)
-        except Exception as e:
-            warn_msg = f'分季NFO生成失败: {e}'
-            log(warn_msg)
-            # 回退到普通 movie.nfo
-            for jf, info in infos:
-                Path(str(jf).replace('.info.json', '.nfo')).write_text(_nfo.movie_nfo(info, cfg), encoding='utf-8')
-    else:
-        # 普通视频：movie.nfo
-        for jf, info in infos:
-            Path(str(jf).replace('.info.json', '.nfo')).write_text(_nfo.movie_nfo(info, cfg), encoding='utf-8')
-    # 封面 -> poster.jpg（yt-dlp 封面与 info.json 同名，或任意 jpg/png/webp）
-    covers = [f for f in local_dir.rglob('*')
-              if f.suffix.lower() in ('.jpg', '.png', '.webp')
-              and f.name.lower() not in ('poster.jpg', 'folder.jpg', 'fanart.jpg')]
-    for c in covers:
-        poster = c.with_name('poster.jpg')
-        if c != poster and not poster.exists():
-            try:
-                poster.write_bytes(c.read_bytes())
-            except Exception:
-                pass
-    # 目录级 folder.jpg（每个含视频的目录取第一个 poster）
-    for vdir in {f.parent for f in local_dir.rglob('*') if f.suffix.lower() in ('.mp4','.mkv','.flv','.webm')}:
-        posters = list(vdir.glob('poster.jpg'))
-        folder = vdir / 'folder.jpg'
-        if posters and not folder.exists():
-            try:
-                folder.write_bytes(posters[0].read_bytes())
-            except Exception:
-                pass
-
-
-def scan_source_deleted(src, cloud, remote_root, platform, stats):
-    """扫描源侧已删除视频：yt-dlp 列出源当前视频ID，与 synced_items 对比，
-    删除源里已不存在但云盘还留着的视频（对齐 bili-sync-up 的 scan_deleted_videos）。"""
-    # 只支持可全量枚举的源；增量/缓存类源跳过（与 bili-sync-up 一致）
-    if src.get('type') in ('watch_later', 'collection', 'favorite', 'submission', 'youtube', 'bangumi'):
-        pass  # 这些可枚举
-    else:
-        return
-    url = src.get('source_id') or ''
-    if not url:
-        return
-    # 构造 yt-dlp 命令（带凭证）
-    cmd = ['yt-dlp', '--flat-playlist', '--dump-single-json', '--no-warnings']
-    cred = src_credential(src, platform)
-    cf = None
-    if cred:
-        cf = write_cookie_file(cred, platform)
-        if cf:
-            cmd += ['--cookies', str(cf)]
-    elif platform == 'B站':
-        _ck = bili_cookie_str()
-        cf = write_cookie_file(_ck, 'bili') if _ck else None
-        if cf:
-            cmd += ['--cookies', str(cf)]
-    proxy = SETTINGS.get('network_proxy')
-    if proxy:
-        cmd += ['--proxy', str(proxy)]
-    cmd.append(url)
-    try:
-        r = subprocess.run(cmd, check=True, timeout=600, capture_output=True, text=True)
-        info = json.loads(r.stdout)
-        current_ids = set()
-        for e in (info.get('entries') or []):
-            if e and e.get('id'):
-                current_ids.add(str(e['id']))
-        if not current_ids:
-            log(f'源 {src["name"]} 枚举为空，跳过删除扫描')
-            return
-    except Exception as e:
-        log(f'源 {src["name"]} 枚举失败，跳过删除扫描: {e}')
-        return
-    # 查该源已同步的视频
-    rows = d1_exec('SELECT id,item_key,title FROM synced_items WHERE source_id=?', (src['id'],)).get('result', [{}])[0].get('results', [])
-    to_delete = [(r['id'], r.get('item_key'), r.get('title')) for r in rows if r.get('item_key') and r['item_key'] not in current_ids]
-    if not to_delete:
-        return
-    # 云盘目录：优先 cloud_dir
-    custom = (src.get('cloud_dir') or '').strip()
-    sub_dir = custom if custom else f'{platform}/{src["name"]}'
-    rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
-    # 逐视频删：按 title 找云盘文件（本地路径已不在，走反向同步逻辑删云盘文件）
-    deleted = 0
-    for row_id, key, title in to_delete:
-        # 从 cloud_files 按 title 匹配该目录下的文件
-        maps = d1_exec('SELECT id,remote_file_id,file_name FROM cloud_files WHERE remote_path=?', (rel_dir,)).get('result', [{}])[0].get('results', [])
-        # 该视频的文件名通常含 title，找到后删
-        fids = [m['remote_file_id'] for m in maps if title and title in (m.get('file_name') or '')]
-        mapids = [m['id'] for m in maps if title and title in (m.get('file_name') or '')]
-        if fids:
-            try:
-                cloud.remove(fids)
-                time.sleep(2)
-                for mid in mapids:
-                    d1_exec('DELETE FROM cloud_files WHERE id=?', (mid,))
-                deleted += len(fids)
-            except Exception as e:
-                log(f'删除源侧已下架视频失败 {title}: {e}')
-        d1_exec('DELETE FROM synced_items WHERE id=?', (row_id,))
-    if deleted:
-        cloud.cleanup_empty_dirs(rel_dir)
-        log(f'源 {src["name"]} 扫描已删除：删除 {deleted} 个云盘文件')
-        stats['deleted'] += deleted
-
-
-def write_cookie_file(content, name):
-    """把 Cookie 内容写成 Netscape 格式临时文件（yt-dlp --cookies 用）。"""
-    if not content:
-        return None
-    p = WORKDIR / f'cookies_{name}.txt'
-    text = content.strip()
-    if not text.startswith('# Netscape HTTP Cookie File'):
-        # 是原始 Cookie 字符串（k=v; k2=v2），合成简化 Netscape 文件
-        lines = ['# Netscape HTTP Cookie File', '# This is a generated file!']
-        domain = {'bili': '.bilibili.com', 'youtube': '.youtube.com', 'douyin': '.douyin.com', 'tiktok': '.tiktok.com'}.get(name, '.bilibili.com')
-        for pair in text.split(';'):
-            pair = pair.strip()
-            if '=' in pair:
-                k, v = pair.split('=', 1)
-                lines.append(f'{domain}\tTRUE\t/\tFALSE\t0\t{k.strip()}\t{v.strip()}')
-        text = '\n'.join(lines) + '\n'
-    p.write_text(text, encoding='utf-8')
-    return p
-
-
-
-
-
-
-
-
-def bili_cookie_str():
-    """组装 B 站完整 Cookie（SESSDATA 等），供 yt-dlp 使用。"""
-    parts = []
-    for key, name in [('sessdata','SESSDATA'), ('bili_jct','bili_jct'), ('buvid3','buvid3'),
-                      ('buvid4','buvid4'), ('dedeuserid','DedeUserID'), ('ac_time_value','ac_time_value')]:
-        v = SETTINGS.get(key)
-        if v:
-            parts.append(f'{name}={v}')
-    return '; '.join(parts)
-
-
-
-def src_credential(src, platform):
-    """取该源专用凭证，没有则用全局设置。"""
-    prop = src.get('property') or {}
-    if isinstance(prop, str):
-        try:
-            prop = json.loads(prop)
-        except Exception:
-            prop = {}
-    return (prop.get('credential') or '').strip()
-
-
-def template_to_ytdlp(tpl):
-    """把 bili-sync-up 的 {{变量}} 模板转成 yt-dlp 的 %(字段)s 输出模板。
-    支持 {{pubtime|%Y-%m-%d}} 日期格式（未指定时用 time_format 设置）。"""
-    if not tpl:
-        return '%(title)s.%(ext)s'
-    mapping = {
-        'upper_name': '%(uploader)s',
-        'title': '%(title)s',
-        'show_title': '%(title)s',
-        'bvid': '%(id)s',
-        'pid_pad': '%(playlist_index)02d',
-        'ptitle': '%(title)s',
-        'season_pad': '01',
-        'episode_pad': '%(playlist_index)02d',
-        'upper_mid': '%(channel_id)s',
-    }
-    import re
-    def repl(m):
-        raw = m.group(1).strip()
-        parts = raw.split('|', 1)
-        base = parts[0].strip()
-        fmt = parts[1].strip() if len(parts) > 1 and parts[1].strip() else None
-        if base in ('pubtime', 'fav_time'):
-            f = fmt or (SETTINGS.get('time_format') or '%Y-%m-%d')
-            return f'%(upload_date>{f})s'
-        return mapping.get(base, '')
-    t = re.sub(r'\{\{([^}]+)\}\}', repl, tpl)
-    t = t.replace('//', '/').strip('/')
-    return t + '.%(ext)s'
-
-
-def quality_to_format():
-    """把 bili-sync-up 风格的质量设置转成 yt-dlp format 选择器。
-    用户手动填了 ytdlp_format 则优先用它。"""
-    manual = (SETTINGS.get('ytdlp_format') or '').strip()
-    if manual:
-        return manual
-    vmax = SETTINGS.get('video_max_quality') or '1080p'
-    vmin = SETTINGS.get('video_min_quality') or '360p'
-    amax = SETTINGS.get('audio_max_quality') or '320k'
-    codec = SETTINGS.get('codec_priority') or 'av1_hev_avc'
-    # 高度映射
-    hmax = {'8k': 4320, '4k': 2160, '1080p': 1080, '720p': 720, '480p': 480, '360p': 360}.get(str(vmax), 1080)
-    hmin = {'360p': 360, '480p': 480, '720p': 720, '1080p': 1080, '4k': 2160}.get(str(vmin), 360)
-    # 编解码器优先级
-    # 注意 yt-dlp 的 vcodec 形如 avc1.640032 / hev1.1.6... / av01.0.08M...
-    codec_order = {
-        'av1_hev_avc': ['av01', 'hev', 'avc'],
-        'hev_avc_av1': ['hev', 'avc', 'av01'],
-        'avc_only': ['avc'],
-    }.get(str(codec), ['av01', 'hev', 'avc'])
-    # 杜比/HDR/HiRes 过滤
-    no_dolby = SETTINGS.get('no_dolby_video') or SETTINGS.get('no_dolby_audio')
-    no_hdr = SETTINGS.get('no_hdr')
-    no_hires = SETTINGS.get('no_hires')
-    # 视频选择器：按高度范围 + 编码优先级（yt-dlp 过滤器需分开写 [a][b]）
-    vparts = []
-    for c in codec_order:
-        base = f'bestvideo[height>={hmin}][height<={hmax}][vcodec^={c}]'
-        if no_hdr:
-            vparts.append(base + '[dynamic_range=SDR]')
-        vparts.append(base)
-    vparts.append(f'bestvideo[height>={hmin}][height<={hmax}]')
-    if no_hdr:
-        vparts.append(f'bestvideo[height>={hmin}][height<={hmax}][dynamic_range=SDR]')
-    vparts.append('bestvideo')
-    vsel = '/'.join(vparts)
-    # 音频选择器
-    aparts = []
-    if not no_hires:
-        aparts.append('bestaudio[acodec=flac]/bestaudio[acodec^=mp4a]')
-    abitrate = {'hires': 0, '320k': 320, '192k': 192, '128k': 128, '64k': 64}.get(str(amax), 0)
-    if abitrate:
-        aparts.append(f'bestaudio[abr<={abitrate}]')
-    aparts.append('bestaudio')
-    asel = '/'.join(dict.fromkeys(aparts))
-    return f'{vsel}+{asel}/best'
-
-
-def ytdlp_cmd(src, out, platform, fmt):
-    """构造 yt-dlp 命令，带凭证/增量/参数。"""
-    url = src.get('source_id') or ''
-    prop = src.get('property') or {}
-    if isinstance(prop, str):
-        try:
-            prop = json.loads(prop)
-        except Exception:
-            prop = {}
-    # 是否处理整个播放列表
-    is_list = src.get('type') in ('submission', 'favorite', 'watch_later', 'collection', 'youtube', 'bangumi')
-    # 增量：从 D1 加载已同步 ID 生成 archive 文件
-    archive = load_archive_from_d1(src['id'])
-    # 命名模板对齐 bili-sync-up：文件夹=video_name，文件名=page_name
-    video_tpl = (SETTINGS.get('video_name') or '{{upper_name}}/{{title}}').strip()
-    page_tpl = (SETTINGS.get('page_name') or '{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}').strip()
-    if src.get('type') == 'bangumi':
-        page_tpl = (SETTINGS.get('bangumi_name') or 'S{{season_pad}}E{{pid_pad}}').strip()
-    elif is_list and src.get('type') != 'watch_later':
-        page_tpl = (SETTINGS.get('multi_page_name') or 'P{{pid_pad}}.{{ptitle}}').strip()
-    out_tpl = template_to_ytdlp(f'{video_tpl}/{page_tpl}')
-    cmd = ['yt-dlp', '--no-warnings', '--no-playlist' if not is_list else '--yes-playlist',
-           '-f', fmt,
-           '--download-archive', str(archive),
-           '-o', str(out / out_tpl)]
-    # 风控/限速/并发/批量设置（对齐 bili-sync-up 配置）
-    _rl = str(SETTINGS.get('rate_limit') or '').strip()
-    if _rl:
-        cmd += ['--limit-rate', _rl]
-    if SETTINGS.get('parallel_download_enabled'):
-        try:
-            _thr = int(SETTINGS.get('parallel_download_threads') or 1)
-            if _thr > 1:
-                cmd += ['--concurrent-fragments', str(_thr)]
-        except Exception:
-            pass
-    try:
-        _brd = float(SETTINGS.get('base_request_delay') or 0) / 1000.0
-        if _brd > 0:
-            cmd += ['--sleep-requests', str(_brd)]
-    except Exception:
-        pass
-    if SETTINGS.get('enable_batch_processing'):
-        try:
-            _bs = int(SETTINGS.get('batch_size') or 0)
-            if _bs > 0:
-                cmd += ['--max-downloads', str(_bs)]
-        except Exception:
-            pass
-    # 下载选项（对齐 bili-sync-up 的源级开关，B站/外源通用）
-    sub_lang = (src.get('subtitle_language') or src.get('ai_subtitle_language') or '').strip()
-    if src.get('download_subtitle', 1):
-        cmd += ['--write-subs', '--write-auto-subs']
-        if sub_lang:
-            cmd += ['--sub-langs', sub_lang]
-    if src.get('download_danmaku', 1):
-        cmd += ['--write-comments']
-    if src.get('audio_only'):
-        afmt = 'bestaudio[ext=m4a]/bestaudio' if src.get('audio_only_m4a_only') else 'bestaudio/best'
-        cmd += ['-f', afmt, '--extract-audio']
-    else:
-        # yt-dlp 没有 --write-nfo；用 info.json + description，下载后由 generate_nfo 生成 NFO
-        cmd += ['--write-thumbnail', '--write-info-json', '--write-description']
-    # 过滤条件合并成一个 --match-filter（多个会被覆盖）
-    filters = []
-    mn = src.get('min_duration') or 0
-    mx = src.get('max_duration') or 0
-    if mn:
-        filters.append(f'duration>={mn}')
-    if mx:
-        filters.append(f'duration<={mx}')
-    kf = (src.get('keyword_filters') or '').strip()
-    kws = [k.strip() for k in kf.split(',') if k.strip()]
-    if kws:
-        filters.append('title?=~(?i)(' + '|'.join(kws) + ')')
-    bl = (src.get('blacklist_keywords') or '').strip()
-    blws = [k.strip() for k in bl.split(',') if k.strip()]
-    if blws:
-        filters += [f'title!?=~(?i){k}' for k in blws]
-    pa = (src.get('published_after') or '').strip()
-    pb = (src.get('published_before') or '').strip()
-    if pa:
-        filters.append(f'upload_date>={pa.replace("-", "")}')
-    if pb:
-        filters.append(f'upload_date<={pb.replace("-", "")}')
-    if filters:
-        cmd += ['--match-filter', ' & '.join(filters)]
-    # 凭证
-    cred = src_credential(src, platform)
-    cookie_file = None
-    if cred:
-        cookie_file = write_cookie_file(cred, platform)
-        if cookie_file:
-            cmd += ['--cookies', str(cookie_file)]
-    elif platform == 'B站':
-        _ck = bili_cookie_str()
-        if _ck:
-            cookie_file = write_cookie_file(_ck, 'bili')
-            if cookie_file:
-                cmd += ['--cookies', str(cookie_file)]
-    elif platform == 'YouTube':
-        yc = SETTINGS.get('youtube_cookies')
-        if yc:
-            cookie_file = write_cookie_file(yc, 'youtube')
-            if cookie_file:
-                cmd += ['--cookies', str(cookie_file)]
-    elif platform == '抖音':
-        dc = SETTINGS.get('douyin_cookie')
-        if dc:
-            cookie_file = write_cookie_file(dc, 'douyin')
-            if cookie_file:
-                cmd += ['--cookies', str(cookie_file)]
-    elif platform == 'TikTok':
-        tc = SETTINGS.get('tiktok_cookie')
-        if tc:
-            cookie_file = write_cookie_file(tc, 'tiktok')
-            if cookie_file:
-                cmd += ['--cookies', str(cookie_file)]
-    # 代理
-    proxy = SETTINGS.get('network_proxy')
-    if proxy:
-        cmd += ['--proxy', str(proxy)]
-    # 额外参数
-    extra = (prop.get('ytdlp_args') or SETTINGS.get('ytdlp_args') or '').strip()
-    if extra:
-        cmd += extra.split()
-    cmd.append(url)
-    return cmd
 
 
 # ==================== 推送通知（对齐 bili-sync-up） ====================
@@ -910,9 +662,18 @@ def send_notification(title, content, event='cloud_changes'):
             sent_at = _dt.datetime.now().astimezone().isoformat(timespec='seconds')
             payload = {'source': 'bili-sync', 'title': title, 'content': content,
                        'channel': 'webhook', 'event': event, 'sent_at': sent_at}
-            body = None
+            syn = SETTINGS.get('webhook_synology_chat_template') or ''
             cust = SETTINGS.get('webhook_body') or ''
-            if isinstance(cust, str) and cust.strip():
+            if isinstance(syn, str) and syn.strip():
+                # 群晖 Chat：form-urlencoded，payload 字段为 JSON 字符串
+                txt = syn.replace('{{title}}', title).replace('{{content}}', content).replace('{{event}}', event)
+                import urllib.parse as _up
+                syn_payload = json.dumps({'text': txt, 'username': 'bili-sync'}, ensure_ascii=False)
+                form = _up.urlencode({'payload': syn_payload}).encode('utf-8')
+                headers2 = dict(headers)
+                headers2['Content-Type'] = 'application/x-www-form-urlencoded'
+                r = _notify_post(url, data=form, headers=headers2)
+            elif isinstance(cust, str) and cust.strip():
                 body = cust.replace('{{title}}', title).replace('{{content}}', content).replace('{{event}}', event)
                 r = _notify_post(url, data=body.encode('utf-8'), headers=headers)
             else:
@@ -959,6 +720,110 @@ def _format_cloud_changes_notification(stats):
     return '☁️ 移动云盘变化', '\n'.join(lines)
 
 
+def ensure_danmaku_refresh_table():
+    try:
+        d1_exec("""CREATE TABLE IF NOT EXISTS danmaku_refresh (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_key TEXT NOT NULL UNIQUE,
+            bvid TEXT, page INTEGER, title TEXT, upload_date TEXT, source_id INTEGER,
+            remote_path TEXT, file_name TEXT, remote_file_id TEXT,
+            last_update INTEGER, updated_at TEXT
+        )""")
+    except Exception as e:
+        log(f'创建 danmaku_refresh 表失败: {e}')
+
+
+def refresh_danmaku_due(cloud):
+    """按 danmaku_update_* 设置，为已同步的 B站视频定期更新云盘上的弹幕 ASS。"""
+    if not SETTINGS.get('danmaku_update_enabled'):
+        return
+    if not cloud:
+        return
+    try:
+        rows = (d1_exec('SELECT * FROM danmaku_refresh').get('result') or [{}])[0].get('results') or []
+    except Exception as e:
+        log(f'读取弹幕更新表失败: {e}')
+        return
+    if not rows:
+        return
+    now = int(time.time())
+    try:
+        fresh_days = float(SETTINGS.get('danmaku_update_fresh_days') or 7)
+        fresh_hours = float(SETTINGS.get('danmaku_update_fresh_interval_hours') or 6)
+        mature_days = float(SETTINGS.get('danmaku_update_mature_days') or 30)
+        mature_days_i = float(SETTINGS.get('danmaku_update_mature_interval_days') or 3)
+        cold_days = float(SETTINGS.get('danmaku_update_cold_days') or 90)
+        cold_days_i = float(SETTINGS.get('danmaku_update_cold_interval_days') or 15)
+    except Exception:
+        return
+    import datetime as _d
+    due = {}
+    for r in rows:
+        try:
+            ud = str(r.get('upload_date') or '')
+            dt = _d.datetime.strptime(ud, '%Y%m%d')
+        except Exception:
+            continue
+        age = (now - dt.timestamp()) / 86400.0
+        if age <= fresh_days:
+            interval = fresh_hours * 3600
+        elif age <= mature_days:
+            interval = mature_days_i * 86400
+        elif age <= cold_days:
+            interval = cold_days_i * 86400
+        else:
+            continue
+        last = int(r.get('last_update') or 0)
+        if now - last < interval:
+            continue
+        bvid = r.get('bvid') or ''
+        if not str(bvid).startswith('BV'):
+            continue
+        due.setdefault(bvid, []).append(r)
+    if not due:
+        return
+    import danmaku as _dm
+    tmpdir = WORKDIR / 'dm_refresh'
+    tmpdir.mkdir(exist_ok=True)
+    for bvid, rows_ in due.items():
+        title = rows_[0].get('title') or bvid
+        try:
+            res = _dm.download_danmaku_for_video(bvid, title, cfg=SETTINGS)
+        except Exception as e:
+            log(f'弹幕更新失败 {bvid}: {e}')
+            continue
+        for r in rows_:
+            page = int(r.get('page') or 1)
+            data = res.get(page)
+            if not data or not data.get('ass'):
+                continue
+            try:
+                fn = r.get('file_name') or 'danmaku.ass'
+                tmp = tmpdir / fn
+                tmp.write_text(data['ass'], encoding='utf-8')
+                old_fid = r.get('remote_file_id') or ''
+                if old_fid:
+                    try:
+                        cloud.remove([old_fid])
+                    except Exception:
+                        pass
+                dir_id = cloud.ensure_dir(r.get('remote_path') or '')
+                fid = cloud.upload(dir_id, str(tmp))
+                try:
+                    tmp.unlink()
+                except Exception:
+                    pass
+                tsnow = time.strftime('%Y-%m-%d %H:%M:%S')
+                d1_exec('UPDATE danmaku_refresh SET remote_file_id=?, last_update=?, updated_at=? WHERE id=?',
+                        (fid, now, tsnow, r.get('id')))
+                if old_fid:
+                    d1_exec('UPDATE cloud_files SET remote_file_id=?, size=?, created_at=? WHERE remote_file_id=?',
+                            (fid, len(data['ass'].encode('utf-8')), tsnow, old_fid))
+                log(f'弹幕更新: {title[:24]} P{page} {data.get("count", 0)}条')
+            except Exception as e:
+                log(f'弹幕更新上传失败 {bvid} P{page}: {e}')
+
+
 def main():
     auth = SETTINGS.get('mobile139_auth')
     enabled = SETTINGS.get('mobile139_enabled')
@@ -966,29 +831,23 @@ def main():
     if not enabled or not auth:
         log('云盘未启用或未配置凭据，跳过'); return
     cloud = Cloud139(auth, proxy=(SETTINGS.get('network_proxy') or None))
+    ensure_danmaku_refresh_table()
     stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
 
     _start_t = time.time()
     _new_videos = 0
     _first_source = True
-    for src in SOURCES:
+    import threading as _threading
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+
+    def _process_src(src, cloud_obj, lstats):
         url = src.get('source_id') or ''
-        if not url:
-            continue
-        if not _first_source:
-            try:
-                _dk = 'submission_source_delay' if src.get('type') == 'submission' else 'source_delay'
-                _delay = min(float(SETTINGS.get(_dk) or 0), 600.0)
-            except Exception:
-                _delay = 0.0
-            if _delay > 0:
-                time.sleep(_delay)
-        _first_source = False
         log(f"处理源: {src['name']} ({url})")
+        new_videos = 0
         platform = platform_of(src)
         # 扫描源侧已删除（对齐 bili-sync-up 的 scan_deleted_videos）
         if src.get('scan_deleted_videos') or src.get('scan_deleted_once'):
-            scan_source_deleted(src, cloud, remote_root, platform, stats)
+            scan_source_deleted(src, cloud_obj, remote_root, platform, stats)
             if src.get('scan_deleted_once'):
                 d1_exec('UPDATE sources SET scan_deleted_once=0 WHERE id=?', (src['id'],))
         out = WORKDIR / f"src_{src['id']}"
@@ -1022,7 +881,7 @@ def main():
             downloaded = [f for f in out.rglob('*') if f.is_file()]
             if not downloaded:
                 log(f'源 {src["name"]} 无新视频（或已全部同步）')
-                continue
+                return new_videos
             # 记录本轮下载视频的 id->标题（供 archive 写回 D1 用，上传后本地文件会删除）
             archive_titles = {}
             for _jf in out.rglob('*.info.json'):
@@ -1030,10 +889,10 @@ def main():
                     _info = json.loads(_jf.read_text(encoding='utf-8'))
                     if _info.get('id'):
                         archive_titles[str(_info['id'])] = _info.get('title') or ''
-                        stats['video_titles'].append(_info.get('title') or str(_info['id']))
+                        lstats['video_titles'].append(_info.get('title') or str(_info['id']))
                 except Exception:
                     pass
-            _new_videos += len(archive_titles)
+            new_videos += len(archive_titles)
             # 单P命名对齐 page_name 模板（yt-dlp 单P会得到 PNA.xxx）
             fix_single_page_names(out)
             # AI重命名（源级 ai_rename + 全局 ai_rename_enabled）
@@ -1065,6 +924,23 @@ def main():
             custom_dir = (src.get('cloud_dir') or '').strip()
             sub_dir = custom_dir if custom_dir else f'{platform}/{src["name"]}'
             rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
+            # 记录弹幕 ASS 元数据（供 danmaku_update 定期刷新）
+            ass_meta = {}
+            for _jf in out.rglob('*.info.json'):
+                try:
+                    _inf = json.loads(_jf.read_text(encoding='utf-8'))
+                except Exception:
+                    continue
+                _ass = _jf.with_name(_jf.name.replace('.info.json', '.zh-CN.default.ass'))
+                if _ass.exists() and _inf.get('id'):
+                    try:
+                        _pg = int(_inf.get('playlist_index') or 1)
+                    except Exception:
+                        _pg = 1
+                    ass_meta[_ass.relative_to(out).as_posix()] = {
+                        'bvid': str(_inf.get('id')), 'page': _pg, 'title': _inf.get('title') or '',
+                        'upload_date': _inf.get('upload_date') or ''}
+            _ass_rows = []
             # 上传该源所有文件（视频 + 元数据 sidecar），保留相对目录层级（对齐 bili-sync-up），传完即删
             dir_cache = {}
             for f in sorted(out.rglob('*')):
@@ -1073,13 +949,23 @@ def main():
                     rparent = '' if relp.parent.as_posix() in ('', '.') else relp.parent.as_posix()
                     target_dir = rel_dir if not rparent else f'{rel_dir}/{rparent}'
                     if target_dir not in dir_cache:
-                        dir_cache[target_dir] = cloud.ensure_dir(target_dir)
+                        dir_cache[target_dir] = cloud_obj.ensure_dir(target_dir)
                     dir_id = dir_cache[target_dir]
-                    fid = cloud.upload(dir_id, str(f))
+                    fid = cloud_obj.upload(dir_id, str(f))
                     d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at) VALUES(?,?,?,?,?,?)',
                             (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S')))
-                    stats['uploaded'] += 1
+                    if relp.as_posix() in ass_meta:
+                        _ass_rows.append((ass_meta[relp.as_posix()], target_dir, f.name, fid))
+                    lstats['uploaded'] += 1
                     f.unlink()  # 传完即删，本地不留存
+            for _m, _td, _fn, _fid in _ass_rows:
+                try:
+                    _key = _td + '/' + _fn
+                    _now = int(time.time())
+                    d1_exec('INSERT INTO danmaku_refresh(item_key,bvid,page,title,upload_date,source_id,remote_path,file_name,remote_file_id,last_update,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(item_key) DO UPDATE SET remote_file_id=excluded.remote_file_id,last_update=excluded.last_update,title=excluded.title,updated_at=excluded.updated_at',
+                            (_key, _m['bvid'], _m['page'], _m['title'], _m['upload_date'], src.get('id'), _td, _fn, _fid, _now, time.strftime('%Y-%m-%d %H:%M:%S')))
+                except Exception as _e:
+                    log(f'记录弹幕刷新信息失败: {_e}')
             # 清理视频源本地目录里的空文件夹
             for d in sorted([p for p in out.rglob('*') if p.is_dir()], key=lambda p: len(p.parts), reverse=True):
                 try:
@@ -1087,16 +973,68 @@ def main():
                 except OSError:
                     pass
             # 清理云盘上该源目录下的空目录（继承 bili-sync-up 逻辑）
-            cloud.cleanup_empty_dirs(rel_dir)
+            cloud_obj.cleanup_empty_dirs(rel_dir)
             # 把本轮下载的 ID 持久化到 D1（增量去重跨 runner 有效）
             save_archive_to_d1(src['id'], WORKDIR / f'archive_{src["id"]}.txt', archive_titles)
-            stats['videos'].append(f'{platform}/{src["name"]}')
+            lstats['videos'].append(f'{platform}/{src["name"]}')
         except Exception as e:
             log(f'源 {src["name"]} 处理失败: {e}')
-            stats['failed'] += 1
+            lstats['failed'] += 1
         finally:
             shutil.rmtree(out, ignore_errors=True)
+        return new_videos
 
+    _src_list = [s for s in SOURCES if (s.get('source_id') or '')]
+    _conc = 1
+    try:
+        _conc = max(1, int(SETTINGS.get('concurrent_sources') or 1))
+    except Exception:
+        _conc = 1
+    if _conc > 1 and len(_src_list) > 1:
+        log(f'并发处理源: {len(_src_list)} 个, 并发数 {_conc}')
+        with _TPE(max_workers=min(_conc, len(_src_list))) as _ex:
+            _futs = []
+            for _src in _src_list:
+                _ls = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
+                _cl = Cloud139(auth, proxy=(SETTINGS.get('network_proxy') or None))
+                _futs.append((_ex.submit(_process_src, _src, _cl, _ls), _ls))
+            for _fu, _ls in _futs:
+                try:
+                    _new_videos += _fu.result()
+                except Exception as _e:
+                    log(f'源处理异常: {_e}')
+                    _ls['failed'] += 1
+                for _k in ('uploaded', 'deleted', 'failed'):
+                    stats[_k] += _ls.get(_k, 0)
+                stats['videos'].extend(_ls.get('videos', []))
+                stats['video_titles'].extend(_ls.get('video_titles', []))
+    else:
+        _first_source = True
+        for _src in _src_list:
+            if not _first_source:
+                try:
+                    _dk = 'submission_source_delay' if _src.get('type') == 'submission' else 'source_delay'
+                    _delay = min(float(SETTINGS.get(_dk) or 0), 600.0)
+                except Exception:
+                    _delay = 0.0
+                if _delay > 0:
+                    time.sleep(_delay)
+            _first_source = False
+            _ls = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
+            try:
+                _new_videos += _process_src(_src, cloud, _ls)
+            except Exception as _e:
+                log(f'源处理异常: {_e}')
+                _ls['failed'] += 1
+            for _k in ('uploaded', 'deleted', 'failed'):
+                stats[_k] += _ls.get(_k, 0)
+            stats['videos'].extend(_ls.get('videos', []))
+            stats['video_titles'].extend(_ls.get('video_titles', []))
+
+    try:
+        refresh_danmaku_due(cloud)
+    except Exception as _e:
+        log(f'弹幕更新调度失败: {_e}')
     stats['logs'] = LOG_LINES
     json.dump(stats, open('sync_result.json', 'w'), ensure_ascii=False)
     log(f'完成: {stats}')

@@ -597,31 +597,60 @@ def template_to_ytdlp(tpl):
     t = t.replace('//', '/').strip('/')
     return t + '.%(ext)s'
 
-def quality_to_format():
+def quality_to_format(src=None):
     """把 bili-sync-up 风格的质量设置转成 yt-dlp format 选择器。
-    用户手动填了 ytdlp_format 则优先用它。"""
-    manual = (SETTINGS.get('ytdlp_format') or '').strip()
+    源级 filter_option（JSON）可覆盖全局设置（max_quality/min_quality/codecs/no_hdr...）。"""
+    fo = {}
+    if src:
+        raw = src.get('filter_option')
+        if isinstance(raw, str) and raw.strip():
+            try:
+                fo = json.loads(raw)
+            except Exception:
+                fo = {}
+        elif isinstance(raw, dict):
+            fo = raw
+        if not isinstance(fo, dict):
+            fo = {}
+
+    def _pick(*names, default=None):
+        for n in names:
+            if n in fo and fo.get(n) is not None and fo.get(n) != '':
+                return fo[n]
+        for n in names:
+            v = SETTINGS.get(n)
+            if v is not None and v != '':
+                return v
+        return default
+
+    manual = str(_pick('ytdlp_format', default='')).strip()
     if manual:
         return manual
-    vmax = SETTINGS.get('video_max_quality') or '8k'
-    vmin = SETTINGS.get('video_min_quality') or '360p'
-    amax = SETTINGS.get('audio_max_quality') or 'hires'
-    codec = SETTINGS.get('codec_priority') or 'avc_hev_av1'
+    vmax = _pick('video_max_quality', 'max_quality', default='8k')
+    vmin = _pick('video_min_quality', 'min_quality', default='360p')
+    amax = _pick('audio_max_quality', default='hires')
+    amin = _pick('audio_min_quality', default='64k')
+    codec = _pick('codec_priority', 'codecs', default='avc_hev_av1')
     # 高度映射
-    hmax = {'8k': 4320, '4k': 2160, '1080p': 1080, '720p': 720, '480p': 480, '360p': 360}.get(str(vmax), 1080)
-    hmin = {'360p': 360, '480p': 480, '720p': 720, '1080p': 1080, '4k': 2160}.get(str(vmin), 360)
-    # 编解码器优先级
-    # 注意 yt-dlp 的 vcodec 形如 avc1.640032 / hev1.1.6... / av01.0.08M...
-    codec_order = {
-        'avc_hev_av1': ['avc', 'hev', 'av01'],
-        'av1_hev_avc': ['av01', 'hev', 'avc'],
-        'hev_avc_av1': ['hev', 'avc', 'av01'],
-        'avc_only': ['avc'],
-    }.get(str(codec), ['av01', 'hev', 'avc'])
-    # 杜比/HDR/HiRes 过滤
-    no_dolby = SETTINGS.get('no_dolby_video') or SETTINGS.get('no_dolby_audio')
-    no_hdr = SETTINGS.get('no_hdr')
-    no_hires = SETTINGS.get('no_hires')
+    hmax = {'8k': 4320, '4k': 2160, '1080p': 1080, '720p': 720, '480p': 480, '360p': 360}.get(str(vmax).lower(), 1080)
+    hmin = {'360p': 360, '480p': 480, '720p': 720, '1080p': 1080, '4k': 2160}.get(str(vmin).lower(), 360)
+    # 编解码器优先级（支持字符串 "avc_hev_av1" 或数组 ["AVC","HEV","AV1"]）
+    def _codec_tokens(v):
+        if isinstance(v, (list, tuple)):
+            raw = [str(x).lower() for x in v]
+        else:
+            raw = str(v).lower().replace(',', '_').split('_')
+        alias = {'avc': 'avc', 'avc1': 'avc', 'hev': 'hev', 'hevc': 'hev', 'h265': 'hev', 'av1': 'av01', 'av01': 'av01'}
+        out = []
+        for tok in raw:
+            m = alias.get(tok)
+            if m and m not in out:
+                out.append(m)
+        return out or ['avc', 'hev', 'av01']
+    codec_order = _codec_tokens(codec)
+    no_dolby = bool(_pick('no_dolby_video', default=False)) or bool(_pick('no_dolby_audio', default=False))
+    no_hdr = bool(_pick('no_hdr', default=False))
+    no_hires = bool(_pick('no_hires', default=False))
     # 视频选择器：按高度范围 + 编码优先级（yt-dlp 过滤器需分开写 [a][b]）
     vparts = []
     for c in codec_order:
@@ -636,7 +665,6 @@ def quality_to_format():
     vsel = '/'.join(vparts)
     # 音频选择器
     aparts = []
-    amin = SETTINGS.get('audio_min_quality') or '64k'
     abmin = {'64k': 64, '128k': 128, '192k': 192, '320k': 320}.get(str(amin), 64)
     if not no_hires:
         aparts.append('bestaudio[acodec=flac]/bestaudio[acodec^=mp4a]')
@@ -809,11 +837,17 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
         else:
             log('Aria2 已启用但未找到 aria2c，回退 yt-dlp 内置下载器')
     # 下载选项（对齐 bili-sync-up 的源级开关，B站/外源通用）
-    sub_lang = (src.get('subtitle_language') or src.get('ai_subtitle_language') or '').strip()
-    if src.get('download_subtitle', 1):
+    sub_lang = (src.get('subtitle_language') or '').strip()
+    if src.get('download_ai_subtitle') and not sub_lang:
+        sub_lang = (src.get('ai_subtitle_language') or '').strip() or 'zh-CN'
+        if 'ai-zh' not in sub_lang:
+            sub_lang = 'ai-zh,' + sub_lang
+    if src.get('download_subtitle', 1) or src.get('download_ai_subtitle'):
         cmd += ['--write-subs', '--write-auto-subs']
         if sub_lang:
             cmd += ['--sub-langs', sub_lang]
+    if src.get('split_chapters_after_download'):
+        cmd += ['--split-chapters']
     if src.get('download_danmaku', 1):
         cmd += ['--write-comments']
     if src.get('audio_only'):
@@ -1079,9 +1113,9 @@ def ai_rename_videos(src, out):
     except Exception:
         timeout = 60
     if src.get('audio_only'):
-        prompt_cfg = (src.get('ai_rename_prompt') or '').strip() or (SETTINGS.get('ai_audio_prompt') or '').strip() or (SETTINGS.get('ai_video_prompt') or '').strip()
+        prompt_cfg = (src.get('ai_rename_audio_prompt') or '').strip() or (src.get('ai_rename_prompt') or '').strip() or (SETTINGS.get('ai_audio_prompt') or '').strip() or (SETTINGS.get('ai_video_prompt') or '').strip()
     else:
-        prompt_cfg = (src.get('ai_rename_prompt') or '').strip() or (SETTINGS.get('ai_video_prompt') or '').strip()
+        prompt_cfg = (src.get('ai_rename_video_prompt') or '').strip() or (src.get('ai_rename_prompt') or '').strip() or (SETTINGS.get('ai_video_prompt') or '').strip()
     import re
     for jf in list(out.rglob('*.info.json')):
         try:
@@ -1156,7 +1190,9 @@ def ai_rename_videos(src, out):
                 if f.name == old_base or f.name.startswith(old_base + '.'):
                     f.rename(f.with_name(new_base + f.name[len(old_base):]))
             (jf.parent / (new_base + '.info.json')).write_text(json.dumps(info, ensure_ascii=False), encoding='utf-8')
-            if SETTINGS.get('ai_rename_parent_dir') and jf.parent != out:
+            _rpd = src.get('ai_rename_rename_parent_dir')
+            _rpd_on = SETTINGS.get('ai_rename_parent_dir') if _rpd is None else bool(_rpd)
+            if _rpd_on and jf.parent != out:
                 try:
                     _np = jf.parent.with_name(new_base)
                     if not _np.exists():
@@ -1704,7 +1740,7 @@ def main():
         out.mkdir(parents=True, exist_ok=True)
         _a_holder = {}
         try:
-            fmt = quality_to_format()
+            fmt = quality_to_format(src)
             log(f'质量格式: {fmt[:80]}')
             _large_active = False
             if SETTINGS.get('enable_large_source_download_limit', True):

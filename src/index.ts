@@ -263,8 +263,11 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const cols = ['name','enabled','source_id','path','cloud_dir','property','scan_deleted_videos','scan_deleted_once',
       'keyword_filters','blacklist_keywords','whitelist_keywords','min_duration','max_duration',
       'download_subtitle','download_danmaku','audio_only','flat_folder','ai_rename','ai_rename_prompt','season_structure',
-      'ai_subtitle_language','generate_image_post_video','published_after','published_before','audio_only_m4a_only','subtitle_language'];
-    const boolCols = new Set(['enabled','scan_deleted_videos','scan_deleted_once','download_subtitle','download_danmaku','audio_only','flat_folder','ai_rename','season_structure','generate_image_post_video','audio_only_m4a_only']);
+      'ai_subtitle_language','generate_image_post_video','published_after','published_before','audio_only_m4a_only','subtitle_language',
+      'download_ai_subtitle','download_charge_videos','split_chapters_after_download','use_dynamic_api',
+      'collection_aggregate_enabled','download_all_seasons','collection_type','cover',
+      'ai_rename_video_prompt','ai_rename_audio_prompt','filter_option','selected_seasons','selected_videos'];
+    const boolCols = new Set(['enabled','scan_deleted_videos','scan_deleted_once','download_subtitle','download_danmaku','audio_only','flat_folder','ai_rename','season_structure','generate_image_post_video','audio_only_m4a_only','download_ai_subtitle','download_charge_videos','split_chapters_after_download','use_dynamic_api','collection_aggregate_enabled','download_all_seasons']);
     // 未传字段用 schema 默认值（对齐 bili-sync-up），避免 undefined→0
     const defaults: Record<string, any> = {
       enabled: 1, scan_deleted_videos: 0, scan_deleted_once: 0,
@@ -273,12 +276,16 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       path: '', cloud_dir: '', property: {}, keyword_filters: '', blacklist_keywords: '', whitelist_keywords: '',
       min_duration: 0, max_duration: 0, ai_rename_prompt: '', ai_subtitle_language: 'zh-CN',
       published_after: '', published_before: '', subtitle_language: '', source_id: '',
+      download_ai_subtitle: 0, download_charge_videos: 0, split_chapters_after_download: 0, use_dynamic_api: 0,
+      collection_aggregate_enabled: 0, download_all_seasons: 0, collection_type: 'season', cover: '',
+      ai_rename_video_prompt: '', ai_rename_audio_prompt: '', filter_option: '', selected_seasons: '', selected_videos: '',
     };
     const vals = cols.map(c => {
       let v = body[c];
       if (v === undefined || v === null) v = defaults[c];
       if (boolCols.has(c)) v = v ? 1 : 0;
       if (c === 'property') return JSON.stringify(v || {});
+      if (c === 'filter_option') return typeof v === 'string' ? v : JSON.stringify(v ?? null);
       if (typeof v === 'string') return v;
       if (typeof v === 'number') return v;
       return boolCols.has(c) ? 0 : '';
@@ -952,7 +959,7 @@ async function showJobLogs(id){const box=document.getElementById('jobLogBox');if
 function renderStatus(){return '<div class="card"><h2>📋 任务记录</h2>'+(JOBS.length?'<table><tr><th>ID</th><th>状态</th><th>触发</th><th>开始</th><th>结束</th><th>结果</th><th></th></tr>'+JOBS.map(j=>'<tr><td>'+j.id+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td><td>'+esc(j.started_at||'-')+'</td><td>'+esc(j.finished_at||'-')+'</td><td class="muted">'+esc(jobSummary(j))+'</td><td><button class="ghost" onclick="showJobLogs('+j.id+')">日志</button></td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
 '<div id="jobLogBox"></div>'+
 '<div class="card"><h2>☁️ 云盘文件（最近100）</h2>'+(FILES.length?'<table><tr><th>文件名</th><th>云盘目录</th><th>大小</th></tr>'+FILES.map(f=>'<tr><td>'+esc(f.file_name)+'</td><td>'+esc(f.remote_path)+'</td><td>'+(f.size?Math.round(f.size/1024/1024)+'MB':'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
-function renderVideos(){return '<div class="card"><div class="vhead"><h2 style="margin:0">🎞️ 已同步视频（'+VIDEOTOTAL+'）</h2><span class="grow"></span><span class="muted" id="vselInfo">已选 0</span><button class="ghost" onclick="batchDeleteVideos()">批量删除</button></div>'+
+function renderVideos(){return '<div class="card"><div class="vhead"><h2 style="margin:0">🎞️ 已同步视频（'+VIDEOTOTAL+'）</h2><span class="grow"></span><span class="muted" id="vselInfo">已选 0</span><button class="ghost" onclick="batchRefreshDanmaku()">刷新弹幕</button><button class="ghost" onclick="batchDeleteVideos()">批量删除</button></div>'+
 '<div class="row">'+
 '<input id="vq" placeholder="搜索标题" value="'+esc(VIDEOFILTER.q)+'" onkeydown="if(event.key===\\'Enter\\')videoSearch(1)">'+
 '<select id="vplat" onchange="videoSearch(1)">'+['all','B站','YouTube','抖音','TikTok'].map(p=>'<option value="'+p+'"'+(VIDEOFILTER.platform===p?' selected':'')+'>'+(p==='all'?'全部平台':p)+'</option>').join('')+'</select>'+
@@ -963,6 +970,7 @@ function renderVideos(){return '<div class="card"><div class="vhead"><h2 style="
 '<div class="pager">'+(VIDEOPAGE>1?'<button class="ghost" onclick="loadVideos('+(VIDEOPAGE-1)+').then(renderPage)">上一页</button>':'')+'<span class="muted">第 '+VIDEOPAGE+' / '+VPAGES+' 页 · 共 '+VIDEOTOTAL+' 条</span>'+(VIDEOPAGE<VPAGES?'<button class="ghost" onclick="loadVideos('+(VIDEOPAGE+1)+').then(renderPage)">下一页</button>':'')+'</div>'+
 '</div>'}
 function toggleVideoSel(id,on){if(on)VSEL.add(id);else VSEL.delete(id);const el=document.getElementById('vselInfo');if(el)el.textContent='已选 '+VSEL.size}
+async function batchRefreshDanmaku(){if(!VSEL.size){toast('请先勾选视频');return}let ok=0,fail=0;for(const id of Array.from(VSEL)){const v=VIDEOS.find(x=>x.id===id);if(!v||!['submission','favorite','watch_later','collection','bangumi'].includes(v.source_type)){fail++;continue}try{const d=await api('/api/videos/'+id+'/danmaku',{method:'POST'});if(d&&d.success!==false)ok++;else fail++}catch(e){fail++}}toast('已加入弹幕刷新队列 '+ok+' 个'+(fail?'，跳过/失败 '+fail:''));VSEL.clear();renderPage()}
 async function batchDeleteVideos(){if(!VSEL.size){toast('请先勾选视频');return}if(!(await confirmDialog('批量删除 '+VSEL.size+' 个视频？（下次同步时删除云盘文件）')))return;let ok=0;for(const id of Array.from(VSEL)){try{await api('/api/videos/'+id,{method:'DELETE'});ok++}catch(e){} }VSEL.clear();toast('已加入删除队列 '+ok+' 个');loadAll()}
 function renderVideoDetail(){const v=CURRENTVIDEO;if(!v)return '<div class="card"><p class="muted">未选择视频</p></div>';
 const raw=String(v.item_key||'');const vid=raw.split(' ').pop()||'';
@@ -1028,19 +1036,19 @@ cb('scan_deleted_videos','扫描源侧已删除视频（删除本地+云盘）')
 tx('keyword_filters','关键词过滤（逗号分隔）',s.keyword_filters)+tx('blacklist_keywords','黑名单关键词',s.blacklist_keywords)+tx('whitelist_keywords','白名单关键词',s.whitelist_keywords)+
 '<div class="row">'+tx('min_duration','最短时长(秒)',s.min_duration)+tx('max_duration','最长时长(秒)',s.max_duration)+'</div>'+
 '<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">下载选项（B站/外源通用）</h3>'+
-cb('download_subtitle','下载字幕')+cb('download_danmaku','下载弹幕')+cb('audio_only','仅音频')+cb('audio_only_m4a_only','仅音频仅M4A')+cb('flat_folder','平铺目录')+cb('season_structure','分季结构')+cb('generate_image_post_video','生成图片帖子视频')+
+cb('download_subtitle','下载字幕')+cb('download_danmaku','下载弹幕')+cb('audio_only','仅音频')+cb('audio_only_m4a_only','仅音频仅M4A')+cb('flat_folder','平铺目录')+cb('season_structure','分季结构')+cb('generate_image_post_video','生成图片帖子视频')+cb('download_ai_subtitle','下载AI字幕')+cb('download_charge_videos','下载充电专享视频')+cb('split_chapters_after_download','下载后按章节切分')+cb('use_dynamic_api','使用动态API获取投稿')+cb('collection_aggregate_enabled','启用合集聚合')+cb('download_all_seasons','下载全部季度')+
 '<div class="row">'+tx('ai_subtitle_language','AI字幕语言',s.ai_subtitle_language||'zh-CN')+tx('subtitle_language','字幕语言',s.subtitle_language)+'</div>'+
 '<div class="row">'+tx('published_after','发布时间起',s.published_after)+tx('published_before','发布时间止',s.published_before)+'</div>'+
 '<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">AI 重命名</h3>'+
-cb('ai_rename','启用AI重命名')+tx('ai_rename_prompt','命名提示词',s.ai_rename_prompt)+
+cb('ai_rename','启用AI重命名')+tx('ai_rename_prompt','命名提示词(通用)',s.ai_rename_prompt)+tx('ai_rename_video_prompt','视频AI提示词',s.ai_rename_video_prompt)+tx('ai_rename_audio_prompt','音频AI提示词',s.ai_rename_audio_prompt)+
 '<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">凭证 / 参数</h3>'+
 '<label>该源专用 Cookie</label><input id="e_cred" type="password" value="'+esc(p.credential||'')+'">'+
-tx('ytdlp_args','yt-dlp 额外参数',p.ytdlp_args)+
+tx('ytdlp_args','yt-dlp 额外参数',p.ytdlp_args)+tx('collection_type','合集类型(season/series)',s.collection_type)+tx('cover','封面URL',s.cover)+tx('filter_option','源级filter_option(JSON)',s.filter_option)+tx('selected_seasons','选中季度(JSON)',s.selected_seasons)+tx('selected_videos','选中投稿BVID(JSON)',s.selected_videos)+
 '<div style="margin-top:16px"><button onclick="saveSource('+id+')">保存</button> <button class="ghost" onclick="document.getElementById(\\'editBox\\').innerHTML=\\''+''+'\\'">取消</button></div></div>'}
 async function saveSource(id){const s=SOURCES.find(x=>x.id===id);let p={};try{p=JSON.parse(s.property||'{}')}catch{}
 p.credential=document.getElementById('e_cred').value;p.ytdlp_args=document.getElementById('e_ytdlp_args').value;
-const bools=['enabled','scan_deleted_videos','scan_deleted_once','download_subtitle','download_danmaku','audio_only','audio_only_m4a_only','flat_folder','ai_rename','season_structure','generate_image_post_video'];
-const texts=['name','source_id','cloud_dir','keyword_filters','blacklist_keywords','whitelist_keywords','min_duration','max_duration','ai_rename_prompt','ai_subtitle_language','subtitle_language','published_after','published_before'];
+const bools=['enabled','scan_deleted_videos','scan_deleted_once','download_subtitle','download_danmaku','audio_only','audio_only_m4a_only','flat_folder','ai_rename','season_structure','generate_image_post_video','download_ai_subtitle','download_charge_videos','split_chapters_after_download','use_dynamic_api','collection_aggregate_enabled','download_all_seasons'];
+const texts=['name','source_id','cloud_dir','keyword_filters','blacklist_keywords','whitelist_keywords','min_duration','max_duration','ai_rename_prompt','ai_rename_video_prompt','ai_rename_audio_prompt','ai_subtitle_language','subtitle_language','published_after','published_before','collection_type','cover','filter_option','selected_seasons','selected_videos'];
 const body={id:id,property:p};
 bools.forEach(k=>{const el=document.getElementById('e_'+k);if(el)body[k]=el.checked});
 texts.forEach(k=>{const el=document.getElementById('e_'+k);if(el)body[k]=el.value});

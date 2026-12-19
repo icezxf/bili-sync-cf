@@ -530,7 +530,8 @@ def bili_cookie_str():
     """组装 B 站完整 Cookie（SESSDATA 等），供 yt-dlp 使用。"""
     parts = []
     for key, name in [('sessdata','SESSDATA'), ('bili_jct','bili_jct'), ('buvid3','buvid3'),
-                      ('buvid4','buvid4'), ('dedeuserid','DedeUserID'), ('ac_time_value','ac_time_value')]:
+                      ('buvid4','buvid4'), ('dedeuserid','DedeUserID'),
+                      ('dedeuserid_ck_md5','DedeUserID__ckMd5'), ('ac_time_value','ac_time_value')]:
         v = SETTINGS.get(key)
         if v:
             parts.append(f'{name}={v}')
@@ -554,12 +555,12 @@ def template_to_ytdlp(tpl):
     mapping = {
         'upper_name': '%(uploader)s',
         'title': '%(title)s',
-        'show_title': '%(title)s',
+        'show_title': '%(series,title)s',
         'bvid': '%(id)s',
         'pid_pad': '%(playlist_index)02d',
         'ptitle': '%(title)s',
-        'season_pad': '01',
-        'episode_pad': '%(playlist_index)02d',
+        'season_pad': '%(season_number|1)02d',
+        'episode_pad': '%(episode_number,playlist_index|1)02d',
         'upper_mid': '%(channel_id)s',
     }
     import re
@@ -626,7 +627,7 @@ def quality_to_format():
     asel = '/'.join(dict.fromkeys(aparts))
     return f'{vsel}+{asel}/best'
 
-def ytdlp_cmd(src, out, platform, fmt):
+def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     """构造 yt-dlp 命令，带凭证/增量/参数。"""
     url = src.get('source_id') or ''
     prop = src.get('property') or {}
@@ -644,6 +645,9 @@ def ytdlp_cmd(src, out, platform, fmt):
     page_tpl = (SETTINGS.get('page_name') or '{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}').strip()
     if src.get('type') == 'bangumi':
         page_tpl = (SETTINGS.get('bangumi_name') or 'S{{season_pad}}E{{pid_pad}}').strip()
+        if SETTINGS.get('bangumi_use_season_structure'):
+            _bf = (SETTINGS.get('bangumi_folder_name') or SETTINGS.get('folder_structure') or 'Season {{season_pad}}').strip()
+            video_tpl = '{{show_title}}/' + _bf
     elif src.get('type') == 'collection' and (SETTINGS.get('collection_unified_name') or '').strip():
         page_tpl = SETTINGS['collection_unified_name'].strip()
     elif is_list and src.get('type') != 'watch_later':
@@ -662,13 +666,25 @@ def ytdlp_cmd(src, out, platform, fmt):
     _rl = str(SETTINGS.get('rate_limit') or '').strip()
     if _rl:
         cmd += ['--limit-rate', _rl]
+    _frag_added = False
     if SETTINGS.get('parallel_download_enabled'):
         try:
             _thr = int(SETTINGS.get('parallel_download_threads') or 1)
             if _thr > 1:
                 cmd += ['--concurrent-fragments', str(_thr)]
+                _frag_added = True
         except Exception:
             pass
+    if not _frag_added:
+        _cp = 0
+        try:
+            _cp = int(SETTINGS.get('concurrent_page') or 0)
+            if large_active:
+                _cp = max(_cp, int(SETTINGS.get('large_source_concurrent_page') or 0))
+        except Exception:
+            pass
+        if _cp > 1:
+            cmd += ['--concurrent-fragments', str(_cp)]
     try:
         _brd = float(SETTINGS.get('base_request_delay') or 0) / 1000.0
         if _brd > 0:
@@ -688,7 +704,7 @@ def ytdlp_cmd(src, out, platform, fmt):
                 cmd += ['--concurrent-fragments', str(_gmc)]
         except Exception:
             pass
-    if SETTINGS.get('enable_large_source_download_limit') and is_list:
+    if large_active and SETTINGS.get('enable_large_source_download_limit') and is_list:
         try:
             _lcap = int(SETTINGS.get('large_source_max_videos_per_round') or 0)
             if _lcap > 0:
@@ -1318,7 +1334,24 @@ def main():
         try:
             fmt = quality_to_format()
             log(f'质量格式: {fmt[:80]}')
-            cmd = ytdlp_cmd(src, out, platform, fmt)
+            _large_active = False
+            if SETTINGS.get('enable_large_source_download_limit'):
+                try:
+                    _cnt_rows = (d1_exec('SELECT COUNT(*) AS c FROM synced_items WHERE source_id=?', (src.get('id'),)).get('result') or [{}])[0].get('results') or []
+                    _cnt_synced = int((_cnt_rows[0] or {}).get('c') or 0) if _cnt_rows else 0
+                    _large_active = _cnt_synced >= int(SETTINGS.get('large_source_download_threshold') or 200)
+                except Exception:
+                    _large_active = True
+            if SETTINGS.get('parallel_download_use_aria2') and SETTINGS.get('enable_aria2_health_check'):
+                if not shutil.which('aria2c'):
+                    log('Aria2 健康检查失败：未找到 aria2c')
+                    if SETTINGS.get('enable_aria2_auto_restart'):
+                        try:
+                            subprocess.run(['sudo', 'apt-get', 'install', '-y', '-qq', 'aria2'], timeout=120, capture_output=True)
+                            log('Aria2 自动恢复完成' if shutil.which('aria2c') else 'Aria2 自动恢复失败')
+                        except Exception as _e:
+                            log(f'Aria2 自动恢复失败: {_e}')
+            cmd = ytdlp_cmd(src, out, platform, fmt, large_active=_large_active)
             log(f"yt-dlp: {' '.join(cmd[:6])}... ({len(cmd)} args)")
             _attempts = 3 if (SETTINGS.get('enable_auto_backoff') or SETTINGS.get('risk_control_enabled')) else 1
             try:

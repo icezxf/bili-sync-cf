@@ -121,34 +121,67 @@ def season_nfo(show_name, season, intro, uploaded, cfg=None):
 
 def write_series_nfos(series_root, src, infos, cfg=None):
     """为合集/番剧源写 tvshow.nfo + season.nfo + 每集 episode.nfo。
-    series_root: 该源在云盘/本地的根目录
-    src: 源配置（name 作为剧名）
-    infos: [(info.json路径, info字典), ...]
+    季/集优先取 yt-dlp 的 season_number/episode_number，并按 *_use_season_structure 判断结构。
     """
-    show_name = src.get('name') or '合集'
-    season_num = 1  # 简化：单季；多季可按 folder_structure 模板扩展
-    uploader = ''
-    intro = ''
-    uploaded = ''
-    poster = fanart = ''
-    if infos:
-        first = infos[0][1]
-        uploader = first.get('uploader') or first.get('channel') or ''
-        intro = first.get('description') or ''
-        uploaded = first.get('upload_date') or ''
-        poster = first.get('thumbnail') or ''
-    # tvshow.nfo
-    (series_root / 'tvshow.nfo').write_text(
+    cfg = cfg or {}
+    src_type = src.get('type')
+    use_season = bool(
+        (src_type == 'bangumi' and cfg.get('bangumi_use_season_structure'))
+        or (src_type == 'collection' and cfg.get('collection_use_season_structure'))
+        or (src_type in ('favorite', 'submission', 'multi_page') and cfg.get('multi_page_use_season_structure') and len(infos) > 1)
+    )
+    entries = []
+    for jf, info in infos:
+        try:
+            season = int(info.get('season_number') or 1)
+        except Exception:
+            season = 1
+        ep = info.get('episode_number')
+        if ep in (None, ''):
+            ep = info.get('playlist_index')
+        try:
+            ep = int(ep)
+        except Exception:
+            ep = 0
+        entries.append([jf, info, season, ep])
+    entries.sort(key=lambda t: (t[2], t[3] or 0))
+    # 缺失集号按季内顺序补齐
+    _seen = {}
+    for t in entries:
+        if not t[3]:
+            _seen[t[2]] = _seen.get(t[2], 0) + 1
+            t[3] = _seen[t[2]]
+        else:
+            _seen[t[2]] = max(_seen.get(t[2], 0), t[3])
+
+    first = infos[0][1] if infos else {}
+    show_name = first.get('series') or src.get('name') or '合集'
+    uploader = first.get('uploader') or first.get('channel') or ''
+    intro = first.get('description') or ''
+    uploaded = first.get('upload_date') or ''
+    poster = first.get('thumbnail') or ''
+    fanart = ''
+
+    if use_season and entries:
+        try:
+            import os as _os
+            show_root = Path(_os.path.commonpath([str(e[0].parent.parent) for e in entries]))
+        except Exception:
+            show_root = series_root
+    else:
+        show_root = series_root
+    show_root.mkdir(parents=True, exist_ok=True)
+    (show_root / 'tvshow.nfo').write_text(
         tvshow_nfo(show_name, uploader, intro, uploaded, poster, fanart, cfg), encoding='utf-8')
-    # season.nfo
-    (series_root / f'season.nfo').write_text(
-        season_nfo(show_name, season_num, intro, uploaded, cfg), encoding='utf-8')
-    # 每集 episode.nfo
-    def _nfo_sort_key(pair):
-        v = pair[1].get('playlist_index')
-        return int(v) if v not in (None, '', 'NA') else 0
-    for ep_idx, (jf, info) in enumerate(sorted(infos, key=_nfo_sort_key), 1):
-        ep_val = info.get('playlist_index')
-        ep = int(ep_val) if ep_val not in (None, '', 'NA') else ep_idx
-        ep_path = str(jf).replace('.info.json', '.nfo')
-        Path(ep_path).write_text(episode_nfo(info, season_num, ep, cfg), encoding='utf-8')
+
+    seasons = {}
+    for jf, info, season, ep in entries:
+        seasons.setdefault(season, []).append((jf, info, ep))
+    for season, eps in sorted(seasons.items()):
+        sdir = eps[0][0].parent if use_season else series_root
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / 'season.nfo').write_text(
+            season_nfo(show_name, season, intro, uploaded, cfg), encoding='utf-8')
+        for jf, info, ep in sorted(eps, key=lambda x: x[2]):
+            ep_path = Path(str(jf).replace('.info.json', '.nfo'))
+            ep_path.write_text(episode_nfo(info, season, ep, cfg), encoding='utf-8')

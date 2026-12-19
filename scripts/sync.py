@@ -714,6 +714,54 @@ def skip_bangumi_preview_files(out, src):
     return removed
 
 
+def filter_charge_videos(out, src):
+    """download_charge_videos=false 时，下载后兜底移除充电专享视频（非前置可枚举场景）。"""
+    if src.get('type') not in ('submission', 'favorite', 'watch_later', 'collection', 'bangumi'):
+        return 0
+    if src.get('download_charge_videos'):
+        return 0
+    removed_ids = set()
+    removed = 0
+    for jf in list(out.rglob('*.info.json')):
+        try:
+            info = json.loads(jf.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        try:
+            _enrich_bili_info(info)
+        except Exception:
+            pass
+        if not info.get('is_charge_video'):
+            continue
+        base = jf.name[:-len('.info.json')]
+        vid = str(info.get('id') or '')
+        for f in list(jf.parent.iterdir()):
+            if f.is_file() and (f.name == base or f.name.startswith(base + '.') or f.name.startswith(base + '-')):
+                try:
+                    f.unlink()
+                except Exception:
+                    pass
+        if vid:
+            removed_ids.add(vid)
+        removed += 1
+    if removed_ids:
+        arc = WORKDIR / f'archive_{src["id"]}.txt'
+        if arc.exists():
+            try:
+                lines = []
+                for ln in arc.read_text(encoding='utf-8').splitlines():
+                    toks = ln.strip().split()
+                    if toks and toks[-1] in removed_ids:
+                        continue
+                    lines.append(ln)
+                arc.write_text('\n'.join(lines) + ('\n' if lines else ''), encoding='utf-8')
+            except Exception:
+                pass
+    if removed:
+        log(f'跳过充电专享视频 {removed} 个（download_charge_videos=false）')
+    return removed
+
+
 def generate_nfo_and_covers(local_dir, src=None):
     """下载后处理：把 yt-dlp 产物对齐 bili-sync-up 的附属文件结构。
     - info.json -> NFO（普通视频 movie.nfo；合集/番剧 tvshow.nfo+season.nfo+episode.nfo）
@@ -1150,6 +1198,8 @@ def _enrich_bili_info(info):
             info['staff'] = d.get('staff')
         if d.get('desc') and not info.get('description'):
             info['description'] = d.get('desc')
+        if d.get('is_upower_exclusive') or d.get('is_upower_play'):
+            info['is_charge_video'] = True
         stat = d.get('stat') or {}
         for key, src in (('view_count', 'view'), ('like_count', 'like'), ('coin_count', 'coin'),
                          ('favorite_count', 'favorite'), ('repost_count', 'share'),
@@ -3112,10 +3162,11 @@ def main():
             # 跳过番剧预告（skip_bangumi_preview）
             try:
                 _rm_prev = skip_bangumi_preview_files(out, src)
-                if _rm_prev:
-                    new_videos = max(0, new_videos - _rm_prev)
+                _rm_charge = filter_charge_videos(out, src)
+                if _rm_prev or _rm_charge:
+                    new_videos = max(0, new_videos - _rm_prev - _rm_charge)
             except Exception as _e:
-                log(f'跳过番剧预告失败: {_e}')
+                log(f'跳过番剧预告/充电视频失败: {_e}')
             # 文件名严格清理（filename_strict_cleaning）
             strict_clean_filenames(out)
             # 单P命名对齐 page_name 模板（yt-dlp 单P会得到 PNA.xxx）

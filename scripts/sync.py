@@ -3630,7 +3630,7 @@ def main():
         except Exception:
             pass
         return
-    cloud = Cloud139(auth, proxy=(SETTINGS.get('network_proxy') or None))
+    cloud = Cloud139(auth, proxy=(SETTINGS.get('mobile139_proxy') or None))
     _set_job_progress('准备同步')
     ensure_danmaku_refresh_table()
     stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
@@ -4175,7 +4175,7 @@ def main():
                 except Exception:
                     pass
                 _ls = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
-                _cl = Cloud139(auth, proxy=(SETTINGS.get('network_proxy') or None))
+                _cl = Cloud139(auth, proxy=(SETTINGS.get('mobile139_proxy') or None))
                 _futs.append((_ex.submit(_process_src, _src, _cl, _ls), _ls))
             for _fu, _ls in _futs:
                 try:

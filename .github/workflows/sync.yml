@@ -43,15 +43,17 @@ jobs:
           echo "sources=$(python3 -c 'import json;print(len(json.load(open("sources.json"))))')"
 
       - name: Mark sync running
+        id: job
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: python3 scripts/job_start.py
 
       - name: Sync videos to cloud
+        if: steps.job.outputs.skip != '1'
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: python3 scripts/sync.py
 
       - name: Report status
-        if: always()
+        if: always() && steps.job.outputs.skip != '1'
         run: python3 scripts/report.py

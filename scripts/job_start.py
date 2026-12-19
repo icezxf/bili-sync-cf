@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""开始一次同步任务：优先接管面板排队的 pending 任务，否则新建一条 running 记录。"""
+"""开始一次同步任务：schedule 触发先判断 interval；否则接管 pending 任务或新建 running 记录。"""
 import json, os, urllib.request, time
 
 NOW = time.strftime('%Y-%m-%d %H:%M:%S')
@@ -33,17 +33,53 @@ def rows(resp):
     return (resp[0].get('results') if resp else []) or []
 
 
-# 1) 接管面板排队的任务
+def parse(v):
+    try:
+        return json.loads(v)
+    except Exception:
+        return v
+
+
+def write_out(skip):
+    try:
+        path = os.environ.get('GITHUB_OUTPUT')
+        if path:
+            with open(path, 'a', encoding='utf-8') as f:
+                f.write(f'skip={1 if skip else 0}\n')
+    except Exception:
+        pass
+
+
+# 1) 面板排队任务
 pending = rows(d1("SELECT id FROM sync_jobs WHERE status='pending' ORDER BY id DESC LIMIT 1"))
+
+# 2) schedule 触发且无排队任务：按 interval 判断是否到期
+if not pending and EVENT == 'schedule':
+    kv = {r['key']: parse(r['value']) for r in rows(d1("SELECT key,value FROM settings WHERE key IN ('interval','last_sync_at')"))}
+    try:
+        interval = int(float(kv.get('interval') or 21600))
+        last = float(kv.get('last_sync_at') or 0)
+    except Exception:
+        interval, last = 21600, 0.0
+    if last and time.time() - last < interval:
+        print(f'未到同步间隔（interval={interval}s，距上次 {int(time.time() - last)}s），跳过本轮')
+        write_out(True)
+        raise SystemExit(0)
+
+# 3) 开始任务
 if pending:
     jid = pending[0]['id']
     d1("UPDATE sync_jobs SET status='running', started_at=? WHERE id=?", (NOW, jid))
     print(f'started pending job {jid}')
 else:
-    # 2) 把超时未回写的旧 running 标为 failed（避免面板一直显示 running）
     old = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time() - 3 * 3600))
     d1("UPDATE sync_jobs SET status='failed', finished_at=?, error=COALESCE(error,'任务超时/未回写') "
        "WHERE status='running' AND started_at < ?", (NOW, old))
-    # 3) 新建本轮任务
     d1("INSERT INTO sync_jobs(status,trigger,started_at) VALUES('running',?,?)", (TRIGGER, NOW))
     print(f'created job trigger={TRIGGER}')
+
+# 4) 记录本轮开始时间（供下次 interval 判断）
+d1("INSERT INTO settings(key,value,updated_at) VALUES('last_sync_at',?,?) "
+   "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+   (json.dumps(str(int(time.time()))), NOW))
+write_out(False)

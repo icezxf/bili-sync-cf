@@ -1521,30 +1521,6 @@ def process_pending_deletions(cloud):
 
 
 def main():
-    # interval：schedule 触发时按 设置 interval 秒判断是否到期（手动触发不受限）
-    try:
-        _jr = (d1_exec("SELECT trigger FROM sync_jobs WHERE status='running' ORDER BY id DESC LIMIT 1").get('result') or [{}])[0].get('results') or []
-        _job_trigger = (_jr[0].get('trigger') if _jr else '') or ''
-    except Exception:
-        _job_trigger = ''
-    if os.environ.get('EVENT_NAME') == 'schedule' and _job_trigger != 'manual':
-        try:
-            _iv = int(float(SETTINGS.get('interval') or 21600))
-            _last = SETTINGS.get('last_sync_at')
-            _last_ts = float(_last) if _last not in (None, '') else 0.0
-        except Exception:
-            _iv, _last_ts = 21600, 0.0
-        if _last_ts and time.time() - _last_ts < _iv:
-            log(f'未到同步间隔（interval={_iv}s，距上次 {int(time.time() - _last_ts)}s），跳过本轮')
-            _skip_stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': [], 'logs': LOG_LINES}
-            json.dump(_skip_stats, open('sync_result.json', 'w'), ensure_ascii=False)
-            return
-    try:
-        d1_exec("INSERT INTO settings(key,value,updated_at) VALUES('last_sync_at',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-                (json.dumps(str(int(time.time()))), time.strftime('%Y-%m-%d %H:%M:%S')))
-        SETTINGS['last_sync_at'] = str(int(time.time()))
-    except Exception as _e:
-        log(f'更新 last_sync_at 失败: {_e}')
     auth = SETTINGS.get('mobile139_auth')
     enabled = SETTINGS.get('mobile139_enabled')
     remote_root = SETTINGS.get('mobile139_remote_root') or ''

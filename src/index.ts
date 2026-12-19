@@ -315,7 +315,7 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
   if (path === "/api/db/stats" && method === "GET") {
     const [sources, videos, files, jobs, logs] = await Promise.all([
       db.prepare("SELECT count(*) c FROM sources").first<{ c: number }>(),
-      db.prepare("SELECT count(*) c FROM synced_items").first<{ c: number }>(),
+      db.prepare("SELECT count(*) c FROM synced_items WHERE status!='deleted'").first<{ c: number }>(),
       db.prepare("SELECT count(*) c FROM cloud_files").first<{ c: number }>(),
       db.prepare("SELECT count(*) c FROM sync_jobs").first<{ c: number }>(),
       db.prepare("SELECT count(*) c FROM sync_logs").first<{ c: number }>(),

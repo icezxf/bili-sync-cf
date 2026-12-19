@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS cloud_files (
   file_name TEXT NOT NULL,
   size INTEGER,
   video_key TEXT,                  -- 视频标识（bvid / 外源 id），供面板删除时定位云盘文件
+  source_id INTEGER,               -- 上传所属视频源
   created_at TEXT NOT NULL
 );
 
@@ -169,4 +170,11 @@ CREATE TABLE IF NOT EXISTS download_tasks (
 CREATE TABLE IF NOT EXISTS pending_source_moves (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   source_id INTEGER, name TEXT, old_rel_dir TEXT, new_rel_dir TEXT, created_at TEXT, updated_at TEXT
+);
+
+-- 附属文件上传失败待下次重传（base64 内容）
+CREATE TABLE IF NOT EXISTS pending_file_uploads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER, remote_path TEXT, file_name TEXT, video_key TEXT,
+  content_b64 TEXT, size INTEGER, created_at TEXT
 );

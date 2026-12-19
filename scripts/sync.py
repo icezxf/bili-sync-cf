@@ -367,6 +367,100 @@ def record_download_tasks(src, archive_titles, archive_path, failed_vids):
             break
 
 
+_PENDING_FILES_TABLE_READY = False
+
+
+def _queue_failed_file(fpath, target_dir, fname, video_key, src):
+    """把最终失败的附属文件内容写入 pending_file_uploads（base64），供下次直接重传。"""
+    global _PENDING_FILES_TABLE_READY
+    try:
+        data = Path(fpath).read_bytes()
+    except Exception:
+        return False
+    b64 = base64.b64encode(data).decode()
+    if len(b64) > 700000:
+        return False
+    if not _PENDING_FILES_TABLE_READY:
+        try:
+            d1_exec("CREATE TABLE IF NOT EXISTS pending_file_uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, remote_path TEXT, file_name TEXT, video_key TEXT, content_b64 TEXT, size INTEGER, created_at TEXT)")
+            _PENDING_FILES_TABLE_READY = True
+        except Exception:
+            return False
+    try:
+        d1_exec('INSERT INTO pending_file_uploads(source_id,remote_path,file_name,video_key,content_b64,size,created_at) VALUES(?,?,?,?,?,?,?)',
+                (src.get('id'), target_dir, fname, video_key, b64, len(data), time.strftime('%Y-%m-%d %H:%M:%S')))
+        return True
+    except Exception as e:
+        log(f'写入待上传文件队列失败 {fname}: {e}')
+        return False
+
+
+def process_pending_file_uploads(cloud):
+    """重传上次失败的附属文件（不重下视频）。"""
+    try:
+        d1_exec("CREATE TABLE IF NOT EXISTS pending_file_uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, remote_path TEXT, file_name TEXT, video_key TEXT, content_b64 TEXT, size INTEGER, created_at TEXT)")
+        rows = (d1_exec('SELECT * FROM pending_file_uploads ORDER BY id').get('result') or [{}])[0].get('results') or []
+    except Exception as e:
+        log(f'读取待上传文件队列失败: {e}')
+        return 0
+    if not rows:
+        return 0
+    tmpdir = WORKDIR / 'pending_files_reupload'
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    total = 0
+    for r in rows:
+        try:
+            sid = r.get('source_id')
+            if sid is not None:
+                chk = (d1_exec('SELECT id FROM sources WHERE id=?', (sid,)).get('result') or [{}])[0].get('results') or []
+                if not chk:
+                    d1_exec('DELETE FROM pending_file_uploads WHERE id=?', (r.get('id'),))
+                    continue
+            target = str(r.get('remote_path') or '').strip()
+            fname = str(r.get('file_name') or '').strip()
+            if not target or not fname:
+                d1_exec('DELETE FROM pending_file_uploads WHERE id=?', (r.get('id'),))
+                continue
+            data = base64.b64decode(r.get('content_b64') or '')
+            tmp = tmpdir / fname
+            tmp.write_bytes(data)
+            try:
+                oldmaps = (d1_exec('SELECT id,remote_file_id FROM cloud_files WHERE remote_path=? AND file_name=? AND (video_key IS NULL OR video_key=?)',
+                                    (target, fname, r.get('video_key'))).get('result') or [{}])[0].get('results') or []
+                for om in oldmaps:
+                    if om.get('remote_file_id'):
+                        try:
+                            cloud.remove([str(om.get('remote_file_id'))])
+                        except Exception:
+                            pass
+                    try:
+                        d1_exec('DELETE FROM cloud_files WHERE id=?', (om.get('id'),))
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            did = cloud.ensure_dir(target)
+            fid = cloud.upload(did, str(tmp))
+            d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key,source_id) VALUES(?,?,?,?,?,?,?,?)',
+                    (str(tmp), target, fid, fname, len(data), time.strftime('%Y-%m-%d %H:%M:%S'), r.get('video_key'), sid))
+            try:
+                d1_exec('UPDATE danmaku_refresh SET remote_file_id=? WHERE item_key=?', (fid, target + '/' + fname))
+            except Exception:
+                pass
+            d1_exec('DELETE FROM pending_file_uploads WHERE id=?', (r.get('id'),))
+            total += 1
+            log(f'待上传文件重传成功: {target}/{fname}')
+        except Exception as e:
+            log(f'待上传文件重传失败 {r.get("remote_path")}/{r.get("file_name")}: {e}')
+        finally:
+            try:
+                if (tmpdir / str(r.get('file_name') or '')).exists():
+                    (tmpdir / str(r.get('file_name') or '')).unlink()
+            except Exception:
+                pass
+    return total
+
+
 def create_pending_download_tasks(src, archive_titles, archive_path):
     """为即将上传的新视频创建 pending 下载任务，返回 bvid 集合。"""
     global _DOWNLOAD_TASKS_TABLE_READY
@@ -929,8 +1023,8 @@ def upload_upper_assets(cloud, uploaders):
                 except Exception:
                     pass
                 fid = cloud.upload(did, str(fp))
-                d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key) VALUES(?,?,?,?,?,?,?)',
-                        (str(fp), target, fid, fname, fp.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), None))
+                d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key,source_id) VALUES(?,?,?,?,?,?,?,?)',
+                        (str(fp), target, fid, fname, fp.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), None, None))
                 n += 1
         except Exception as e:
             log(f'上传UP主缓存失败 {name}: {e}')
@@ -3284,17 +3378,31 @@ def process_pending_source_deletions(cloud):
                 _exact = [o for o in _ov if o['rel'] == rel]
                 _shared_active = bool(_exact and any(o.get('vids', 0) > 0 for o in _ov))
                 if _shared_active:
-                    # 共享目录且其他源仍有视频：按 local_path 中的 src_{source_id} 识别本源上传的文件
                     sid = str(r.get('source_id') or '')
+                    # 回填历史无归属记录：优先 local_path 中的 /src_{id}/，否则归属给仍在该目录有视频的源
+                    try:
+                        _owner = max(_ov, key=lambda o: (int(o.get('vids') or 0), int(o.get('id') or 0))).get('id')
+                    except Exception:
+                        _owner = None
+                    try:
+                        _null_rows = (d1_exec('SELECT id,local_path FROM cloud_files WHERE (remote_path=? OR remote_path LIKE ?) AND source_id IS NULL',
+                                              (rel, rel + '/%')).get('result') or [{}])[0].get('results') or []
+                        for _nr in _null_rows:
+                            _m = __import__('re').search(r'/src_(\d+)/', str(_nr.get('local_path') or ''))
+                            _val = int(_m.group(1)) if _m else (_owner if _owner is not None else None)
+                            if _val is not None:
+                                d1_exec('UPDATE cloud_files SET source_id=? WHERE id=?', (_val, _nr.get('id')))
+                    except Exception:
+                        pass
                     owned = []
                     if sid:
                         try:
-                            owned = (d1_exec('SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE (remote_path=? OR remote_path LIKE ?) AND instr(local_path, ?) > 0',
-                                             (rel, rel + '/%', f'/src_{sid}/')).get('result') or [{}])[0].get('results') or []
+                            owned = (d1_exec('SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE (remote_path=? OR remote_path LIKE ?) AND source_id=?',
+                                             (rel, rel + '/%', int(sid) if str(sid).isdigit() else sid)).get('result') or [{}])[0].get('results') or []
                         except Exception:
                             owned = []
                     if not owned:
-                        log(f'源删除清理保留共享目录源级文件(共享的其他源仍有视频且无法按来源归属): {r.get("name") or rel} {rel}；单视频删除队列仍会处理')
+                        log(f'源删除清理保留共享目录源级文件(共享的其他源仍有视频，本源无可归属文件): {r.get("name") or rel} {rel}；单视频删除队列仍会处理')
                         d1_exec('DELETE FROM pending_source_deletions WHERE id=?', (r.get('id'),))
                         continue
                     maps = owned
@@ -3400,6 +3508,10 @@ def main():
         process_orphan_cloud_files(cloud)
     except Exception as _e:
         log(f'清理孤立云盘文件失败: {_e}')
+    try:
+        process_pending_file_uploads(cloud)
+    except Exception as _e:
+        log(f'重传待上传文件失败: {_e}')
     try:
         process_pending_danmaku(cloud)
     except Exception as _e:
@@ -3693,8 +3805,8 @@ def main():
                 log(f'创建下载任务失败: {_e}')
 
             def _after_upload(f, relp, fid, target_dir, _vk):
-                d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key) VALUES(?,?,?,?,?,?,?)',
-                        (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), _vk))
+                d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key,source_id) VALUES(?,?,?,?,?,?,?,?)',
+                        (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), _vk, src.get('id')))
                 if relp.as_posix() in ass_meta:
                     _ass_rows.append((ass_meta[relp.as_posix()], target_dir, f.name, fid))
                 lstats['uploaded'] += 1
@@ -3807,10 +3919,35 @@ def main():
                         _failed_vids.discard(_vk)
                 _retry_uploads = _still
             for (_f, _relp, _td, _vk, _im, _last) in _retry_uploads:
-                log(f'上传最终失败: {_relp} - {_last}')
-                lstats['failed'] += 1
-                if _vk:
-                    _failed_vids.add(_vk)
+                if _im or (_vk and _vk in _failed_vids):
+                    log(f'上传最终失败: {_relp} - {_last}')
+                    lstats['failed'] += 1
+                    if _vk:
+                        _failed_vids.add(_vk)
+                    continue
+                _target_dir = _td
+                if not _target_dir:
+                    try:
+                        _rparent = '' if _relp.parent.as_posix() in ('', '.') else _relp.parent.as_posix()
+                        _target_dir = rel_dir if not _rparent else f'{rel_dir}/{_rparent}'
+                    except Exception:
+                        _target_dir = rel_dir
+                _queued = False
+                try:
+                    _queued = _queue_failed_file(_f, _target_dir, _f.name, _vk, src)
+                except Exception as _e:
+                    log(f'待上传文件入队失败: {_e}')
+                if _queued:
+                    log(f'附属文件入队待下次重传: {_relp}')
+                    try:
+                        _f.unlink()
+                    except Exception:
+                        pass
+                else:
+                    log(f'上传最终失败(无法入队): {_relp} - {_last}')
+                    lstats['failed'] += 1
+                    if _vk:
+                        _failed_vids.add(_vk)
             if _retry_uploads:
                 try:
                     _retry_uploads = []

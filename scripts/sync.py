@@ -3282,15 +3282,29 @@ def process_pending_source_deletions(cloud):
                     d1_exec('DELETE FROM pending_source_deletions WHERE id=?', (r.get('id'),))
                     continue
                 _exact = [o for o in _ov if o['rel'] == rel]
-                if _exact and any(o.get('vids', 0) > 0 for o in _ov):
-                    log(f'源删除清理保留共享目录源级文件(共享的其他源仍有视频): {r.get("name") or rel} {rel}；单视频删除队列仍会处理')
-                    d1_exec('DELETE FROM pending_source_deletions WHERE id=?', (r.get('id'),))
-                    continue
-                _nested_others = [] if _exact else [o['rel'] for o in _ov if o['rel'].startswith(rel + '/')]
-                maps = (d1_exec('SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?', (rel, rel + '/%')).get('result') or [{}])[0].get('results') or []
-                if _nested_others:
-                    maps = [m for m in maps if not any((str(m.get('remote_path') or '') == p or str(m.get('remote_path') or '').startswith(p + '/')) for p in _nested_others)]
-                    log(f'源删除清理：保留嵌套的其他源目录 {_nested_others[:3]}，删除本源其它文件 {len(maps)} 个')
+                _shared_active = bool(_exact and any(o.get('vids', 0) > 0 for o in _ov))
+                if _shared_active:
+                    # 共享目录且其他源仍有视频：按 local_path 中的 src_{source_id} 识别本源上传的文件
+                    sid = str(r.get('source_id') or '')
+                    owned = []
+                    if sid:
+                        try:
+                            owned = (d1_exec('SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE (remote_path=? OR remote_path LIKE ?) AND instr(local_path, ?) > 0',
+                                             (rel, rel + '/%', f'/src_{sid}/')).get('result') or [{}])[0].get('results') or []
+                        except Exception:
+                            owned = []
+                    if not owned:
+                        log(f'源删除清理保留共享目录源级文件(共享的其他源仍有视频且无法按来源归属): {r.get("name") or rel} {rel}；单视频删除队列仍会处理')
+                        d1_exec('DELETE FROM pending_source_deletions WHERE id=?', (r.get('id'),))
+                        continue
+                    maps = owned
+                    log(f'源删除清理共享目录：按上传来源仅删除本源文件 {len(maps)} 个，保留其他源文件')
+                else:
+                    _nested_others = [] if _exact else [o['rel'] for o in _ov if o['rel'].startswith(rel + '/')]
+                    maps = (d1_exec('SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?', (rel, rel + '/%')).get('result') or [{}])[0].get('results') or []
+                    if _nested_others:
+                        maps = [m for m in maps if not any((str(m.get('remote_path') or '') == p or str(m.get('remote_path') or '').startswith(p + '/')) for p in _nested_others)]
+                        log(f'源删除清理：保留嵌套的其他源目录 {_nested_others[:3]}，删除本源其它文件 {len(maps)} 个')
             fids = [m.get('remote_file_id') for m in maps if m.get('remote_file_id')]
             if fids:
                 cloud.remove(fids)

@@ -60,8 +60,9 @@ class Cloud139:
     def __init__(self, auth, proxy=None):
         self.auth = auth.replace('Basic ', '').strip()
         self.phone = base64.b64decode(self.auth).decode().split(':')[1]
-        self.proxies = {'http': proxy, 'https': proxy} if proxy else None
-        self.sess = requests.Session() if (requests and self.proxies) else None
+        # 不使用任何代理（139 全部走 CF Worker 中转）
+        self.proxies = None
+        self.sess = None
 
     def call(self, path, body, sign_catalog='/'):
         raw = json.dumps(body, separators=(',', ':'), ensure_ascii=False)
@@ -1343,11 +1344,7 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
         cf = write_cookie_file(_ck, 'bili') if _ck else None
         if cf:
             cmd += ['--cookies', str(cf)]
-    proxy = SETTINGS.get('network_proxy') or SETTINGS.get('proxy')
-    if platform == 'YouTube':
-        proxy = SETTINGS.get('youtube_proxy') or proxy
-    if proxy:
-        cmd += ['--proxy', str(proxy)]
+    # 不使用代理（直连）
     cmd.append(url)
     try:
         r = subprocess.run(cmd, check=True, timeout=600, capture_output=True, text=True)
@@ -1452,8 +1449,7 @@ def _bili_http_get(url, timeout=20):
     ck = bili_cookie_str()
     if ck:
         hd['Cookie'] = ck
-    px = SETTINGS.get('network_proxy') or None
-    return requests.get(url, headers=hd, proxies={'http': px, 'https': px} if px else None, timeout=timeout)
+    return requests.get(url, headers=hd, timeout=timeout)
 
 
 def _wbi_signed_url(path, params):
@@ -2329,11 +2325,7 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
             if cookie_file:
                 cmd += ['--cookies', str(cookie_file)]
     # 代理（YouTube 可用独立代理）
-    proxy = SETTINGS.get('network_proxy') or SETTINGS.get('proxy')
-    if platform == 'YouTube':
-        proxy = SETTINGS.get('youtube_proxy') or proxy
-    if proxy:
-        cmd += ['--proxy', str(proxy)]
+    # 不使用代理（直连）
     # 额外参数
     extra = (prop.get('ytdlp_args') or SETTINGS.get('ytdlp_args') or '').strip()
     if extra:
@@ -2384,9 +2376,7 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
                     _hd = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.bilibili.com/'}
                     if _ck:
                         _hd['Cookie'] = _ck
-                    _px = SETTINGS.get('network_proxy') or None
-                    _r = requests.get(f'https://api.bilibili.com/pgc/view/web/season?season_id={_m.group(1)}', headers=_hd,
-                                      proxies={'http': _px, 'https': _px} if _px else None, timeout=20)
+                    _r = requests.get(f'https://api.bilibili.com/pgc/view/web/season?season_id={_m.group(1)}', headers=_hd, timeout=20)
                     _j = _r.json()
                     _d = _j.get('result') or _j.get('data') or {}
                     _ss = _d.get('seasons') or []
@@ -3664,7 +3654,7 @@ def main():
         except Exception:
             pass
         return
-    cloud = Cloud139(auth, proxy=(SETTINGS.get('mobile139_proxy') or SETTINGS.get('network_proxy') or None))
+    cloud = Cloud139(auth)
     _set_job_progress('准备同步')
     ensure_danmaku_refresh_table()
     stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
@@ -4209,7 +4199,7 @@ def main():
                 except Exception:
                     pass
                 _ls = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
-                _cl = Cloud139(auth, proxy=(SETTINGS.get('mobile139_proxy') or SETTINGS.get('network_proxy') or None))
+                _cl = Cloud139(auth)
                 _futs.append((_ex.submit(_process_src, _src, _cl, _ls), _ls))
             for _fu, _ls in _futs:
                 try:

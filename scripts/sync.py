@@ -1503,6 +1503,61 @@ def _parallel_download(cmd, archive_path, platform, conc, timeout):
     return (True, len(todo) - ok)
 
 
+def process_pending_danmaku(cloud):
+    """处理面板「刷新弹幕」请求：按 danmaku_refresh 记录重新抓弹幕并替换云盘 ASS。"""
+    try:
+        d1_exec("CREATE TABLE IF NOT EXISTS pending_danmaku_refresh (id INTEGER PRIMARY KEY AUTOINCREMENT, bvid TEXT, title TEXT, created_at TEXT)")
+        reqs = (d1_exec('SELECT * FROM pending_danmaku_refresh ORDER BY id').get('result') or [{}])[0].get('results') or []
+    except Exception as e:
+        log(f'读取弹幕刷新请求失败: {e}')
+        return
+    if not reqs:
+        return
+    import danmaku as _dm
+    tmpdir = WORKDIR / 'dm_refresh'
+    tmpdir.mkdir(exist_ok=True)
+    for r in reqs:
+        bvid = (r.get('bvid') or '').strip()
+        title = r.get('title') or bvid
+        try:
+            drows = (d1_exec('SELECT * FROM danmaku_refresh WHERE bvid=?', (bvid,)).get('result') or [{}])[0].get('results') or []
+            if not drows:
+                log(f'刷新弹幕跳过: {title[:24]} 无历史弹幕记录（需新版同步过的视频）')
+                d1_exec('DELETE FROM pending_danmaku_refresh WHERE id=?', (r.get('id'),))
+                continue
+            res = _dm.download_danmaku_for_video(bvid, title, cfg=SETTINGS)
+            for dr in drows:
+                page = int(dr.get('page') or 1)
+                data = res.get(page)
+                if not data:
+                    continue
+                fn = dr.get('file_name') or 'danmaku.ass'
+                tmp = tmpdir / fn
+                tmp.write_text(data['ass'], encoding='utf-8')
+                old = dr.get('remote_file_id') or ''
+                if old:
+                    try:
+                        cloud.remove([old])
+                    except Exception:
+                        pass
+                did = cloud.ensure_dir(dr.get('remote_path') or '')
+                fid = cloud.upload(did, str(tmp))
+                try:
+                    tmp.unlink()
+                except Exception:
+                    pass
+                now = time.strftime('%Y-%m-%d %H:%M:%S')
+                d1_exec('UPDATE danmaku_refresh SET remote_file_id=?, last_update=?, updated_at=? WHERE id=?',
+                        (fid, int(time.time()), now, dr.get('id')))
+                if old:
+                    d1_exec('UPDATE cloud_files SET remote_file_id=?, size=?, created_at=? WHERE remote_file_id=?',
+                            (fid, len(data['ass'].encode('utf-8')), now, old))
+            d1_exec('DELETE FROM pending_danmaku_refresh WHERE id=?', (r.get('id'),))
+            log(f'弹幕刷新完成: {title[:24]}')
+        except Exception as e:
+            log(f'弹幕刷新失败 {bvid}: {e}')
+
+
 def process_pending_deletions(cloud):
     """处理面板「删除视频」请求：按 video_key（回退 title）删除云盘文件与映射。"""
     try:
@@ -1554,6 +1609,10 @@ def main():
         stats['deleted'] += process_pending_deletions(cloud)
     except Exception as _e:
         log(f'处理面板删除请求失败: {_e}')
+    try:
+        process_pending_danmaku(cloud)
+    except Exception as _e:
+        log(f'处理弹幕刷新请求失败: {_e}')
 
     _start_t = time.time()
     _new_videos = 0

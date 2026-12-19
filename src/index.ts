@@ -5,7 +5,7 @@
  */
 import { qrStart, qrPoll } from "./qr139";
 import { biliQrGenerate, biliQrPoll } from "./qr_bili";
-import { resolveSourceName } from "./bili_meta";
+import { resolveSourceName, getBiliVideoPages } from "./bili_meta";
 import { makeToken, verifyToken, bearer } from "./auth";
 
 export interface Env {
@@ -103,6 +103,16 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     }
   }
 
+  // B站视频分P信息（视频详情页）
+  if (path === "/api/bili/pages" && method === "GET") {
+    const bvid = url.searchParams.get("bvid") || "";
+    try {
+      const d = await getBiliVideoPages(bvid);
+      return json({ success: true, data: d });
+    } catch (e) {
+      return json({ success: false, error: e instanceof Error ? e.message : String(e) }, 500);
+    }
+  }
   // 视频源列表
   if (path === "/api/sources" && method === "GET") {
     const { results } = await db.prepare("SELECT * FROM sources ORDER BY id").all();
@@ -345,6 +355,19 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       "SELECT i.*, s.name AS source_name, s.type AS source_type FROM synced_items i LEFT JOIN sources s ON i.source_id=s.id" + where + " ORDER BY i.id DESC LIMIT ? OFFSET ?"
     ).bind(...binds, pageSize, offset).all();
     return json({ success: true, data: results, total, page, page_size: pageSize, total_pages: totalPages });
+  }
+  // 请求刷新某视频弹幕（加入队列，Actions 下次运行时重新抓取并替换云盘 ASS）
+  if (path.match(/^\/api\/videos\/[^/]+\/danmaku$/) && method === "POST") {
+    const id = path.split("/")[3];
+    try {
+      await db.prepare("CREATE TABLE IF NOT EXISTS pending_danmaku_refresh (id INTEGER PRIMARY KEY AUTOINCREMENT, bvid TEXT, title TEXT, created_at TEXT)").run();
+    } catch {}
+    const row = await db.prepare("SELECT item_key,title FROM synced_items WHERE id=?").bind(id).first<any>();
+    if (!row) return json({ success: false, error: "视频不存在" }, 404);
+    const bvid = String(row.item_key || "").split(" ").pop() || "";
+    if (!/^BV/.test(bvid)) return json({ success: false, error: "仅支持B站视频刷新弹幕" }, 400);
+    await db.prepare("INSERT INTO pending_danmaku_refresh(bvid,title,created_at) VALUES(?,?,?)").bind(bvid, row.title || "", now()).run();
+    return json({ success: true, message: "已加入弹幕刷新队列，下次同步时执行" });
   }
   // 删除单个已同步视频：记录待删除请求（Actions 下次运行删云盘文件+映射）
   if (path.startsWith("/api/videos/") && method === "DELETE") {
@@ -617,7 +640,7 @@ const SETGROUPS=[
  {id:'quick_paths',ico:'📁',name:'快捷路径',fields:[['favorite_quick_path','收藏夹默认路径模板','text','/Downloads/收藏夹/{{name}}'],['collection_quick_path','合集默认路径模板','text','/Downloads/合集/{{name}}'],['submission_quick_path','投稿默认路径模板','text','/Downloads/{{upper_name}}/{{name}}'],['bangumi_quick_path','番剧默认路径模板','text','/Downloads/番剧/{{name}}'],['youtube_quick_path','YouTube默认路径模板','text','/Downloads/YouTube/{{name}}'],['douyin_quick_path','抖音默认路径模板','text','/Downloads/抖音/{{name}}']]},
  {id:'system',ico:'⚙️',name:'系统设置',fields:[['interval','扫描间隔(秒)','number','1200'],['admin_password','登录密码(改后立即生效)','password'],['bind_address','服务端口','text','0.0.0.0:12345'],['upper_path','UP主头像路径','text'],['ffmpeg_path','ffmpeg路径','text'],['cdn_sorting','启用CDN排序','bool'],['scan_deleted_videos','默认扫描已删除','bool'],['ai_subtitle_language','AI字幕语言','text','zh-CN']]},
 ];
-let loggedIn=false,current='dashboard',setGroup='naming',platformFilter='all',videoQ='',ST={},JOBS=[],FILES=[],SOURCES=[],VIDEOS=[],VIDEOTOTAL=0,VIDEOPAGE=1,VPAGES=1,VIDEOFILTER={q:'',platform:'all',source:'all',status:'all'},CURRENTVIDEO=null,LOGS=[],DBSTATS={},qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
+let loggedIn=false,current='dashboard',setGroup='naming',platformFilter='all',videoQ='',ST={},JOBS=[],FILES=[],SOURCES=[],VIDEOS=[],VIDEOTOTAL=0,VIDEOPAGE=1,VPAGES=1,VIDEOFILTER={q:'',platform:'all',source:'all',status:'all'},CURRENTVIDEO=null,DETAILPAGES=[],DETAILPAGE=1,LOGS=[],DBSTATS={},qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function toggleTheme(){const d=document.documentElement.dataset.theme==='dark'?'':'dark';document.documentElement.dataset.theme=d;localStorage.setItem('theme',d)}
 function applyTheme(){let t=ST.theme||'auto';if(t==='auto')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t==='dark'?'dark':''}
@@ -629,7 +652,9 @@ async function api(p,o){o=o||{};o.headers=o.headers||{};if(typeof Headers==='fun
 async function apiFull(p,o){o=o||{};o.headers=o.headers||{};o.headers['Authorization']='Bearer '+TOKEN;const r=await fetch(p,o);const d=await r.json();if(d.unauthorized||r.status===401){loggedIn=false;showLogin(d.error);throw new Error('unauthorized')}return d}
 async function loadVideos(page){VIDEOPAGE=Math.max(1,page||1);const f=VIDEOFILTER;const p=new URLSearchParams();p.set('page',String(VIDEOPAGE));p.set('page_size','12');if(f.q)p.set('q',f.q);if(f.platform&&f.platform!=='all')p.set('platform',f.platform);if(f.source&&f.source!=='all')p.set('source_id',f.source);if(f.status&&f.status!=='all')p.set('status',f.status);try{const d=await apiFull('/api/videos?'+p.toString());VIDEOS=d.data||[];VIDEOTOTAL=d.total||0;VPAGES=d.total_pages||1;VIDEOPAGE=d.page||1}catch(e){VIDEOS=[];VIDEOTOTAL=0;VPAGES=1}}
 async function videoSearch(page){VIDEOFILTER.q=(document.getElementById('vq')?.value||'').trim();VIDEOFILTER.platform=document.getElementById('vplat')?.value||'all';VIDEOFILTER.source=document.getElementById('vsrc')?.value||'all';VIDEOFILTER.status=document.getElementById('vstatus')?.value||'all';await loadVideos(page||1);renderPage()}
-async function openVideo(id){CURRENTVIDEO=null;try{const d=await apiFull('/api/videos?id='+id+'&page_size=1');CURRENTVIDEO=(d.data||[])[0]||null}catch(e){}if(!CURRENTVIDEO){alert('未找到视频');return}current='video';renderNav();renderPage()}
+async function openVideo(id){CURRENTVIDEO=null;DETAILPAGES=[];DETAILPAGE=1;try{const d=await apiFull('/api/videos?id='+id+'&page_size=1');CURRENTVIDEO=(d.data||[])[0]||null}catch(e){}if(!CURRENTVIDEO){alert('未找到视频');return}const vid=String(CURRENTVIDEO.item_key||'').split(' ').pop()||'';const isBili=['submission','favorite','watch_later','collection','bangumi'].includes(CURRENTVIDEO.source_type);if(isBili&&/^BV/.test(vid)){try{const p=await apiFull('/api/bili/pages?bvid='+encodeURIComponent(vid));if(p&&p.success&&p.data)DETAILPAGES=p.data.pages||[]}catch(e){}}current='video';renderNav();renderPage()}
+function selectPage(n){DETAILPAGE=n;renderPage()}
+async function refreshDanmaku(id){try{const d=await api('/api/videos/'+id+'/danmaku',{method:'POST'});alert(d.message||'已加入弹幕刷新队列')}catch(e){alert('刷新失败：'+e)}}
 const NAV_GROUPS=[
  {title:'总览', ids:['dashboard','logs']},
  {title:'内容管理', ids:['videos','sources']},
@@ -689,16 +714,21 @@ function renderVideoDetail(){const v=CURRENTVIDEO;if(!v)return '<div class="card
 const raw=String(v.item_key||'');const vid=raw.split(' ').pop()||'';
 const isBili=['submission','favorite','watch_later','collection','bangumi'].includes(v.source_type);
 let player='';
-if(isBili&&/^BV/.test(vid))player='<iframe class="player" src="https://player.bilibili.com/player.html?bvid='+encodeURIComponent(vid)+'&page=1&autoplay=0" allowfullscreen></iframe>';
+if(isBili&&/^BV/.test(vid))player='<iframe class="player" src="https://player.bilibili.com/player.html?bvid='+encodeURIComponent(vid)+'&page='+DETAILPAGE+'&autoplay=0" allowfullscreen></iframe>';
 else if(v.source_type==='youtube')player='<iframe class="player" src="https://www.youtube.com/embed/'+encodeURIComponent(vid)+'?autoplay=0" allowfullscreen></iframe>';
 let orig='';
 if(v.source_type==='youtube')orig='https://www.youtube.com/watch?v='+encodeURIComponent(vid);
 else if(isBili)orig='https://www.bilibili.com/video/'+encodeURIComponent(vid);
+let pagesHtml='';
+if(DETAILPAGES.length){
+ pagesHtml='<div class="card" style="padding:16px 20px"><h2 style="margin-bottom:10px">📑 分P（'+DETAILPAGES.length+'）</h2><div style="max-height:240px;overflow:auto"><table><tr><th>P</th><th>标题</th><th>时长</th></tr>'+DETAILPAGES.map(p=>'<tr style="cursor:pointer'+(p.page===DETAILPAGE?';background:var(--accent)':'')+'" onclick="selectPage('+p.page+')"><td>'+p.page+'</td><td>'+esc(p.part||'-')+'</td><td>'+(p.duration?Math.round(p.duration/60)+'分钟':'-')+'</td></tr>').join('')+'</table></div></div>';
+}
 return '<div class="card"><h2><button class="ghost" onclick="go(\'videos\')">← 返回</button> '+esc(v.title||'')+'</h2>'+
 (player?'<div class="player-wrap">'+player+'</div>':'')+
+pagesHtml+
 '<div class="row" style="align-items:stretch">'+(v.cover?'<div style="flex:0 0 220px"><img src="/api/cover?url='+encodeURIComponent(v.cover)+'" style="width:220px;border-radius:8px"></div>':'')+
 '<div style="flex:1;min-width:220px"><table><tr><th>来源</th><td>'+esc(v.source_name||'-')+'</td></tr><tr><th>视频ID</th><td>'+esc(vid)+'</td></tr><tr><th>状态</th><td>'+esc(v.status)+'</td></tr><tr><th>发布日期</th><td>'+esc(v.upload_date||'-')+'</td></tr><tr><th>时长</th><td>'+(v.duration?Math.round(v.duration/60)+' 分钟':'-')+'</td></tr><tr><th>同步时间</th><td>'+esc(v.created_at||'-')+'</td></tr></table>'+
-'<div style="margin-top:12px">'+(orig?'<a class="btn-outline" target="_blank" rel="noreferrer" href="'+orig+'">打开原视频</a> ':'')+'<button class="danger" onclick="delVideo('+v.id+')">删除视频</button></div></div></div></div>'}
+'<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">'+(orig?'<a class="btn-outline" target="_blank" rel="noreferrer" href="'+orig+'">打开原视频</a> ':'')+(isBili?'<button class="ghost" onclick="refreshDanmaku('+v.id+')">刷新弹幕</button> ':'')+'<button class="danger" onclick="delVideo('+v.id+')">删除视频</button></div></div></div></div>'}
 function renderLogs(){return '<div class="card"><h2>📄 同步日志（'+LOGS.length+'）</h2><button class="ghost" onclick="loadAll()">刷新</button><div style="margin-top:12px;max-height:600px;overflow:auto;font-family:monospace;font-size:12px;line-height:1.7">'+LOGS.map(l=>'<div><span class="muted">'+esc(l.created_at||'')+'</span> '+esc(l.message)+'</div>').join('')+'</div>'+(LOGS.length?'':'<p class="muted">暂无日志，跑一次同步后会有</p>')+'</div>'}
 function renderDatabase(){const d=DBSTATS||{};return '<div class="card"><h2>🗄️ 数据统计</h2><div class="stat"><div class="box"><b>'+(d.sources||0)+'</b><span>视频源</span></div><div class="box"><b>'+(d.videos||0)+'</b><span>视频记录</span></div><div class="box"><b>'+(d.files||0)+'</b><span>云盘映射</span></div><div class="box"><b>'+(d.jobs||0)+'</b><span>任务记录</span></div><div class="box"><b>'+(d.logs||0)+'</b><span>日志</span></div></div></div>'+
 '<div class="card"><h2>🧹 清理</h2><p class="muted">清理只删本项目的记录，不动云盘文件。</p><button class="ghost" onclick="cleanDB(LOG)">清理日志</button> <button class="ghost" onclick="cleanDB(JOB)">清理任务记录</button> <button class="ghost" onclick="cleanDB(ORPHAN)">清理孤立视频记录</button> <button class="danger" onclick="cleanDB(ALL)">全部清理</button></div>'}

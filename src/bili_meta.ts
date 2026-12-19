@@ -74,3 +74,18 @@ export async function resolveSourceName(type: string, rawId: string): Promise<st
 
   throw new Error('该类型不支持自动获取名称，请手动填写');
 }
+
+/** 获取 B站视频分P列表（详情页用） */
+export async function getBiliVideoPages(bvid: string): Promise<any> {
+  const m = /BV[0-9A-Za-z]{10}/.exec(bvid || '');
+  if (!m) throw new Error('无效的 BV 号');
+  const j = await biliApi(`/x/web-interface/view?bvid=${m[0]}`);
+  const d = j?.data || {};
+  return {
+    bvid: d.bvid || m[0],
+    title: d.title || '',
+    duration: d.duration || 0,
+    desc: String(d.desc || '').slice(0, 300),
+    pages: (d.pages || []).map((p: any) => ({ cid: p.cid, page: p.page, part: p.part || '', duration: p.duration || 0 })),
+  };
+}

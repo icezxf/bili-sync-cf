@@ -84,6 +84,12 @@ CREATE TABLE IF NOT EXISTS pending_deletions (
   created_at TEXT
 );
 
+-- 面板发起的弹幕刷新请求
+CREATE TABLE IF NOT EXISTS pending_danmaku_refresh (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  bvid TEXT, title TEXT, created_at TEXT
+);
+
 -- 弹幕定期更新记录（danmaku_update_*）
 CREATE TABLE IF NOT EXISTS danmaku_refresh (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

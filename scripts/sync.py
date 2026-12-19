@@ -1357,6 +1357,127 @@ def refresh_danmaku_due(cloud):
                 log(f'弹幕更新上传失败 {bvid} P{page}: {e}')
 
 
+def _parallel_download(cmd, archive_path, platform, conc, timeout):
+    """按 concurrent_video 并发下载播放列表里的多个视频（B站/YouTube）。
+    返回 True 表示已在本函数内完成/枚举成功；False 回退普通单进程 yt-dlp。"""
+    import re as _re
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+    url = cmd[-1]
+    base = cmd[:-1]
+    pair_opts = {'-f', '--download-archive', '-o', '--max-downloads', '--playlist-end', '--concurrent-fragments',
+                 '--sub-langs', '--limit-rate', '--sleep-requests', '--downloader', '--downloader-args',
+                 '--ffmpeg-location'}
+    flag_drop = {'--write-thumbnail', '--write-info-json', '--write-description', '--write-comments',
+                 '--write-subs', '--write-auto-subs', '--extract-audio', '--break-on-existing'}
+    enum = []
+    i = 0
+    while i < len(base):
+        t = base[i]
+        if t in pair_opts:
+            i += 2
+            continue
+        if t in flag_drop:
+            i += 1
+            continue
+        if t == '--yes-playlist':
+            enum.append('--flat-playlist')
+            i += 1
+            continue
+        enum.append(t)
+        i += 1
+    enum += ['--print', '%(extractor_key)s\t%(id)s', url]
+    log('并发下载: 枚举播放列表...')
+    try:
+        r = subprocess.run(enum, capture_output=True, text=True, timeout=min(timeout, 900))
+    except Exception as e:
+        log(f'枚举失败，回退普通下载: {e}')
+        return (False, 0)
+    if r.returncode != 0:
+        log(f'枚举失败(exit {r.returncode})，回退普通下载: {(r.stderr or "")[-200:]}')
+        return (False, 0)
+    entries = []
+    seen = set()
+    for line in (r.stdout or '').splitlines():
+        parts = line.strip().split('\t')
+        if len(parts) != 2 or not parts[1] or parts[0] in ('', 'NA'):
+            continue
+        if parts[1] in seen:
+            continue
+        seen.add(parts[1])
+        entries.append((parts[0], parts[1]))
+    if not entries:
+        log('并发下载: 枚举无条目，回退普通下载')
+        return (False, 0)
+    if platform == 'B站' and not all(_re.match(r'^BV[0-9A-Za-z]{10}$', vid) for _, vid in entries):
+        log('并发下载: 检测到合集/分P条目，回退普通下载')
+        return (False, 0)
+    archived = set()
+    try:
+        for line in Path(archive_path).read_text(encoding='utf-8').splitlines():
+            toks = line.split()
+            if len(toks) >= 2:
+                archived.add(toks[-1])
+    except Exception:
+        pass
+    todo = [(k, vid) for k, vid in entries if vid not in archived]
+    log(f'并发下载: 枚举 {len(entries)}，待下载 {len(todo)}，并发 {conc}')
+    if not todo:
+        return (True, 0)
+    worker_base = []
+    i = 0
+    while i < len(base):
+        t = base[i]
+        if t in ('--download-archive', '--max-downloads', '--playlist-end'):
+            i += 2
+            continue
+        if t == '--break-on-existing':
+            i += 1
+            continue
+        worker_base.append(t)
+        i += 1
+
+    def _one(idx_item):
+        idx, (key, vid) = idx_item
+        if platform == 'B站':
+            u = f'https://www.bilibili.com/video/{vid}'
+        else:
+            u = f'https://www.youtube.com/watch?v={vid}'
+        part_arch = archive_path + f'.part{idx}'
+        try:
+            if Path(part_arch).exists():
+                Path(part_arch).unlink()
+        except Exception:
+            pass
+        wcmd = worker_base + ['--download-archive', part_arch, u]
+        try:
+            rr = subprocess.run(wcmd, capture_output=True, text=True, timeout=timeout)
+            return (idx, key, vid, rr.returncode, part_arch, (rr.stderr or '')[-300:])
+        except Exception as e:
+            return (idx, key, vid, 1, part_arch, str(e))
+
+    ok = 0
+    with _TPE(max_workers=max(1, conc)) as ex:
+        for idx, key, vid, rc, part_arch, err in ex.map(_one, enumerate(todo)):
+            if rc == 0:
+                ok += 1
+                try:
+                    extra = Path(part_arch).read_text(encoding='utf-8') if Path(part_arch).exists() else ''
+                    if extra:
+                        with open(archive_path, 'a', encoding='utf-8') as f:
+                            f.write(extra if extra.endswith('\n') else extra + '\n')
+                except Exception as e:
+                    log(f'合并 archive 失败 {vid}: {e}')
+            else:
+                log(f'并发下载失败 {vid}: exit {rc} {err[-150:]}')
+            try:
+                if Path(part_arch).exists():
+                    Path(part_arch).unlink()
+            except Exception:
+                pass
+    log(f'并发下载完成: 成功 {ok}/{len(todo)}')
+    return (True, len(todo) - ok)
+
+
 def main():
     # interval：schedule 触发时按 设置 interval 秒判断是否到期（手动触发不受限）
     if os.environ.get('EVENT_NAME') == 'schedule':
@@ -1462,6 +1583,24 @@ def main():
                 _base, _mult, _abmax = 1.0, 5.0, 5.0
             _r = None
             _inc_stop = False
+            _used_parallel = False
+            try:
+                _cv = int(SETTINGS.get('concurrent_video') or 0)
+                if _large_active:
+                    _cv = max(_cv, int(SETTINGS.get('large_source_concurrent_video') or 0))
+            except Exception:
+                _cv = 0
+            if (_cv > 1 and platform in ('B站', 'YouTube')
+                    and src.get('type') in ('submission', 'favorite', 'watch_later', 'youtube', 'douyin')):
+                _used_parallel, _pv_fail = _parallel_download(
+                    cmd, str(WORKDIR / f'archive_{src["id"]}.txt'), platform, _cv,
+                    int(SETTINGS.get('timeout') or 1800))
+                if _pv_fail:
+                    lstats['failed'] += _pv_fail
+            if _used_parallel:
+                import types as _types
+                _r = _types.SimpleNamespace(returncode=0, stderr='', stdout='')
+                _attempts = 0
             for _att in range(1, _attempts + 1):
                 _r = subprocess.run(cmd, timeout=int(SETTINGS.get('timeout') or 1800), capture_output=True, text=True)
                 if _r.returncode == 0:

@@ -347,6 +347,41 @@ def fix_single_page_names(out):
                     pass
 
 
+def strict_clean_filenames(out):
+    """filename_strict_cleaning：去掉 emoji/颜文字变体选择符/零宽字符等特殊字符。"""
+    if not SETTINGS.get('filename_strict_cleaning'):
+        return
+    import re as _re
+
+    def clean(name):
+        res = []
+        for ch in name:
+            o = ord(ch)
+            if (0x1F000 <= o <= 0x1FAFF or 0x2600 <= o <= 0x27BF or 0x2B00 <= o <= 0x2BFF
+                    or 0xFE00 <= o <= 0xFE0F or o in (0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF)
+                    or 0xE0020 <= o <= 0xE007F):
+                continue
+            res.append(ch)
+        t = _re.sub(r' {2,}', ' ', ''.join(res)).strip(' .')
+        return t or 'unnamed'
+
+    for p in sorted([x for x in out.rglob('*') if x.is_file()], key=lambda x: len(x.name), reverse=True):
+        nn = clean(p.name)
+        if nn == p.name:
+            continue
+        dst = p.with_name(nn)
+        i = 1
+        while dst.exists() and dst != p:
+            stem = nn.rsplit('.', 1)[0] if '.' in nn else nn
+            ext = ('.' + nn.rsplit('.', 1)[1]) if '.' in nn else ''
+            dst = p.with_name(f'{stem}_{i}{ext}')
+            i += 1
+        try:
+            p.rename(dst)
+        except Exception:
+            pass
+
+
 def generate_nfo_and_covers(local_dir, src=None):
     """下载后处理：把 yt-dlp 产物对齐 bili-sync-up 的附属文件结构。
     - info.json -> NFO（普通视频 movie.nfo；合集/番剧 tvshow.nfo+season.nfo+episode.nfo）
@@ -635,9 +670,29 @@ def ytdlp_cmd(src, out, platform, fmt):
     try:
         _brd = float(SETTINGS.get('base_request_delay') or 0) / 1000.0
         if _brd > 0:
+            _sleep_mult = 1.0
+            if SETTINGS.get('enable_dynamic_api_delay'):
+                _sleep_mult *= max(1.0, float(SETTINGS.get('dynamic_api_delay_multiplier') or 1))
+            if SETTINGS.get('enable_progressive_delay'):
+                _sleep_mult *= max(1.0, float(SETTINGS.get('max_delay_multiplier') or 1))
+            _brd *= _sleep_mult
             cmd += ['--sleep-requests', str(_brd)]
     except Exception:
         pass
+    if src.get('type') == 'youtube':
+        try:
+            _gmc = int(SETTINGS.get('parallel_download_googlevideo_max_connections') or 0)
+            if _gmc > 1 and not SETTINGS.get('parallel_download_enabled'):
+                cmd += ['--concurrent-fragments', str(_gmc)]
+        except Exception:
+            pass
+    if SETTINGS.get('enable_large_source_download_limit') and is_list:
+        try:
+            _lcap = int(SETTINGS.get('large_source_max_videos_per_round') or 0)
+            if _lcap > 0:
+                cmd += ['--max-downloads', str(_lcap)]
+        except Exception:
+            pass
     if SETTINGS.get('enable_batch_processing'):
         try:
             _bs = int(SETTINGS.get('batch_size') or 0)
@@ -895,7 +950,10 @@ def ai_rename_videos(src, out):
         timeout = float(SETTINGS.get('ai_timeout') or 60)
     except Exception:
         timeout = 60
-    prompt_cfg = (src.get('ai_rename_prompt') or '').strip() or (SETTINGS.get('ai_video_prompt') or '').strip()
+    if src.get('audio_only'):
+        prompt_cfg = (src.get('ai_rename_prompt') or '').strip() or (SETTINGS.get('ai_audio_prompt') or '').strip() or (SETTINGS.get('ai_video_prompt') or '').strip()
+    else:
+        prompt_cfg = (src.get('ai_rename_prompt') or '').strip() or (SETTINGS.get('ai_video_prompt') or '').strip()
     import re
     for jf in list(out.rglob('*.info.json')):
         try:
@@ -964,6 +1022,13 @@ def ai_rename_videos(src, out):
                 if f.name == old_base or f.name.startswith(old_base + '.'):
                     f.rename(f.with_name(new_base + f.name[len(old_base):]))
             (jf.parent / (new_base + '.info.json')).write_text(json.dumps(info, ensure_ascii=False), encoding='utf-8')
+            if SETTINGS.get('ai_rename_parent_dir') and jf.parent != out:
+                try:
+                    _np = jf.parent.with_name(new_base)
+                    if not _np.exists():
+                        jf.parent.rename(_np)
+                except Exception:
+                    pass
             log(f'AI重命名: {old_base[:30]} -> {new_base[:40]}')
         except Exception as e:
             log(f'AI重命名文件失败: {e}')
@@ -1242,26 +1307,44 @@ def main():
             scan_source_deleted(src, cloud_obj, remote_root, platform, stats)
             if src.get('scan_deleted_once'):
                 d1_exec('UPDATE sources SET scan_deleted_once=0 WHERE id=?', (src['id'],))
-        out = WORKDIR / f"src_{src['id']}"
-        out.mkdir(exist_ok=True)
+        _stg = str(SETTINGS.get('download_staging_dir') or '').strip()
+        if _stg:
+            out = Path(_stg) / f"src_{src['id']}"
+        else:
+            out = WORKDIR / f"src_{src['id']}"
+        out.mkdir(parents=True, exist_ok=True)
         try:
             fmt = quality_to_format()
             log(f'质量格式: {fmt[:80]}')
             cmd = ytdlp_cmd(src, out, platform, fmt)
             log(f"yt-dlp: {' '.join(cmd[:6])}... ({len(cmd)} args)")
-            _attempts = 3 if SETTINGS.get('enable_auto_backoff') else 1
+            _attempts = 3 if (SETTINGS.get('enable_auto_backoff') or SETTINGS.get('risk_control_enabled')) else 1
             try:
                 _base = float(SETTINGS.get('auto_backoff_base_seconds') or 1)
                 _mult = float(SETTINGS.get('max_delay_multiplier') or 5)
+                _abmax = float(SETTINGS.get('auto_backoff_max_multiplier') or _mult)
             except Exception:
-                _base, _mult = 1.0, 5.0
+                _base, _mult, _abmax = 1.0, 5.0, 5.0
             _r = None
             for _att in range(1, _attempts + 1):
                 _r = subprocess.run(cmd, timeout=int(SETTINGS.get('timeout') or 1800), capture_output=True, text=True)
                 if _r.returncode == 0:
                     break
+                _stderr_low = (_r.stderr or '').lower()
+                _risk_hit = any(k in _stderr_low for k in ('风控', 'risk', '412', '429', 'captcha', 'precondition failed'))
+                if _risk_hit and SETTINGS.get('risk_control_enabled'):
+                    try:
+                        _wt = min(float(SETTINGS.get('risk_control_timeout') or 30), 600.0)
+                    except Exception:
+                        _wt = 30.0
+                    log(f'检测到风控/限流，等待 {_wt:.0f}s 后重试')
+                    try:
+                        send_notification('Bili Sync 风控提醒', f'源 {src["name"]} 触发风控/限流，已等待 {_wt:.0f}s 后重试', 'risk_control')
+                    except Exception:
+                        pass
+                    time.sleep(_wt)
                 if _att < _attempts:
-                    _wait = min(_base * (2 ** (_att - 1)), _base * max(1.0, _mult))
+                    _wait = min(_base * (2 ** (_att - 1)), _base * max(1.0, min(_mult, _abmax)))
                     log(f'yt-dlp 失败(第{_att}次)，{_wait:.0f}s 后重试')
                     time.sleep(_wait)
             if _r.returncode != 0:
@@ -1285,6 +1368,8 @@ def main():
                 except Exception:
                     pass
             new_videos += len(archive_titles)
+            # 文件名严格清理（filename_strict_cleaning）
+            strict_clean_filenames(out)
             # 单P命名对齐 page_name 模板（yt-dlp 单P会得到 PNA.xxx）
             fix_single_page_names(out)
             # AI重命名（源级 ai_rename + 全局 ai_rename_enabled）

@@ -116,6 +116,14 @@ export default {
           return new Response("error", { status: 400 });
         }
       }
+      // Cloudflare Actions 中转上传/API：自带 admin_password 鉴权（?token=），跳过全局 Bearer 校验
+      if (path === "/api/cloud/relay-put" || path === "/api/cloud/relay-api") {
+        try {
+          return await handleApi(request, env, path, method, url);
+        } catch (e) {
+          return json({ success: false, error: String(e) }, 500);
+        }
+      }
       // 校验 token
       const pwd = await getPassword(env);
       if (!(await verifyToken(bearer(request), pwd))) {
@@ -454,7 +462,7 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     if (!/^\/[a-zA-Z0-9_\/-]+$/.test(apiPath)) return json({ success: false, error: "bad path" }, 400);
     try {
       const headers: Record<string, string> = {};
-      request.headers.forEach((v, k) => { if (k !== "authorization") headers[k] = v; });
+      request.headers.forEach((v, k) => { headers[k] = v; });
       const body = await request.text();
       const r = await fetch("https://personal-kd-njs.yun.139.com/hcy" + apiPath, {
         method: "POST", headers, body,

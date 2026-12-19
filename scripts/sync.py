@@ -3506,6 +3506,25 @@ def main():
                 target_dir = rel_dir if not rparent else f'{rel_dir}/{rparent}'
                 fid = None
                 last_err = None
+                # 覆盖旧同名文件，避免 auto_rename 产生重复（支持失败后重试覆盖）
+                try:
+                    if _vk:
+                        _oldmaps = (d1_exec('SELECT id,remote_file_id FROM cloud_files WHERE remote_path=? AND file_name=? AND (video_key IS NULL OR video_key=?)', (target_dir, f.name, _vk)).get('result') or [{}])[0].get('results') or []
+                    else:
+                        _oldmaps = (d1_exec('SELECT id,remote_file_id FROM cloud_files WHERE remote_path=? AND file_name=? AND video_key IS NULL', (target_dir, f.name)).get('result') or [{}])[0].get('results') or []
+                    for _om in _oldmaps:
+                        _of = _om.get('remote_file_id')
+                        if _of:
+                            try:
+                                cloud_obj.remove([str(_of)])
+                            except Exception:
+                                pass
+                        try:
+                            d1_exec('DELETE FROM cloud_files WHERE id=?', (_om.get('id'),))
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
                 for _try in range(1, 3):
                     try:
                         if target_dir not in dir_cache:
@@ -3555,7 +3574,7 @@ def main():
             for (_f, _relp, _td, _vk, _im, _last) in _retry_uploads:
                 log(f'上传最终失败: {_relp} - {_last}')
                 lstats['failed'] += 1
-                if _im and _vk:
+                if _vk:
                     _failed_vids.add(_vk)
             if _retry_uploads:
                 try:

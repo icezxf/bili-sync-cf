@@ -5,7 +5,7 @@
  */
 import { qrStart, qrPoll } from "./qr139";
 import { biliQrGenerate, biliQrPoll } from "./qr_bili";
-import { resolveSourceName, getBiliVideoPages, searchBili } from "./bili_meta";
+import { resolveSourceName, getBiliVideoPages, searchBili, getBuvid } from "./bili_meta";
 import { makeToken, verifyToken, bearer } from "./auth";
 
 export interface Env {
@@ -34,6 +34,13 @@ async function getBiliCookie(db: any): Promise<string> {
     if (kv.buvid4) parts.push("buvid4=" + kv.buvid4);
     if (kv.dedeuserid) parts.push("DedeUserID=" + kv.dedeuserid);
     if (kv.dedeuserid_ck_md5) parts.push("DedeUserID__ckMd5=" + kv.dedeuserid_ck_md5);
+    if (!kv.buvid3) {
+      try {
+        const b = await getBuvid();
+        if (b.buvid3) parts.push("buvid3=" + b.buvid3);
+        if (b.buvid4) parts.push("buvid4=" + b.buvid4);
+      } catch {}
+    }
     return parts.join("; ");
   } catch { return ""; }
 }
@@ -271,6 +278,13 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const body = await request.json() as any;
     const r = await biliQrPoll(body.token || "");
     if (r.status === "success" && r.credential) {
+      if (!r.credential.buvid3 || !r.credential.buvid4) {
+        try {
+          const b = await getBuvid();
+          if (!r.credential.buvid3 && b.buvid3) r.credential.buvid3 = b.buvid3;
+          if (!r.credential.buvid4 && b.buvid4) r.credential.buvid4 = b.buvid4;
+        } catch {}
+      }
       const entries = Object.entries(r.credential).filter(([k, v]) => k && v);
       for (const [k, v] of entries) {
         await db.prepare(

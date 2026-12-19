@@ -154,3 +154,9 @@ export async function searchBili(type: string, keyword: string, cookie = ''): Pr
   }
   return arr.map((x: any) => ({ mid: x.mid, name: x.uname || '', face: x.upic || '', fans: x.fans || 0, videos: x.videos || 0, sign: String(x.usign || '').slice(0, 80) }));
 }
+
+/** 获取 buvid3/buvid4（B站风控 Cookie） */
+export async function getBuvid(): Promise<{ buvid3: string; buvid4: string }> {
+  const j = await biliApi('/x/frontend/finger/spi');
+  return { buvid3: j?.data?.b_3 || '', buvid4: j?.data?.b_4 || '' };
+}

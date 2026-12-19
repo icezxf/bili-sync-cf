@@ -718,6 +718,9 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
             _lcap = int(SETTINGS.get('large_source_max_videos_per_round') or 0)
             if _lcap > 0:
                 cmd += ['--max-downloads', str(_lcap)]
+            _lpages = int(SETTINGS.get('large_source_max_pages_per_round') or 0)
+            if _lpages > 0:
+                cmd += ['--playlist-end', str(_lpages * 20)]
         except Exception:
             pass
     if SETTINGS.get('enable_batch_processing'):
@@ -1387,6 +1390,10 @@ def main():
                     _cnt_rows = (d1_exec('SELECT COUNT(*) AS c FROM synced_items WHERE source_id=?', (src.get('id'),)).get('result') or [{}])[0].get('results') or []
                     _cnt_synced = int((_cnt_rows[0] or {}).get('c') or 0) if _cnt_rows else 0
                     _large_active = _cnt_synced >= int(SETTINGS.get('large_source_download_threshold') or 200)
+                    if not _large_active:
+                        _pth = int(SETTINGS.get('large_source_download_page_threshold') or 0)
+                        if _pth > 0 and (_cnt_synced + 19) // 20 >= _pth:
+                            _large_active = True
                 except Exception:
                     _large_active = True
             if SETTINGS.get('parallel_download_use_aria2') and SETTINGS.get('enable_aria2_health_check'):

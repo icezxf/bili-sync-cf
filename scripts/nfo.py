@@ -116,6 +116,9 @@ def movie_nfo(info, cfg=None):
     _country = _clean(cfg.get('nfo_default_country') or '')
     if _country:
         lines.append(f'  <country>{_x(_country)}</country>')
+    _mpaa = _clean(cfg.get('nfo_default_mpaa') or '')
+    if _mpaa:
+        lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
     _uid = str(info.get('uploader_id') or '')
     if _uid.isdigit():
         lines.append(f'  <uniqueid type="bilibili_uid">{_x(_uid)}</uniqueid>')
@@ -187,6 +190,9 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
             lines.append(f'  <userrating>{_x(_rs)}</userrating>')
     except Exception:
         pass
+    _mpaa = _clean(cfg.get('nfo_default_mpaa') or '')
+    if _mpaa:
+        lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
     if cfg.get('nfo_include_bilibili_info', True):
         for _label, _key in (('播放量', 'view_count'), ('点赞数', 'like_count'), ('投币数', 'coin_count')):
             try:
@@ -231,6 +237,9 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
     _country = _clean(cfg.get('nfo_default_country') or '')
     if _country:
         lines.append(f'  <country>{_x(_country)}</country>')
+    _mpaa = _clean(cfg.get('nfo_default_mpaa') or '')
+    if _mpaa:
+        lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
     if str(uploader_id or '').isdigit():
         lines.append(f'  <uniqueid type="bilibili_uid">{_x(str(uploader_id))}</uniqueid>')
     if rating not in (None, '', 0):
@@ -272,6 +281,9 @@ def season_nfo(show_name, season, intro, uploaded, cfg=None, rating=''):
     ]
     if rating not in (None, '', 0):
         lines.append(f'  <userrating>{_x(rating)}</userrating>')
+    _mpaa = _clean((cfg or {}).get('nfo_default_mpaa') or '')
+    if _mpaa:
+        lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
     lines.append('</season>')
     return '\n'.join(lines) + '\n'
 

@@ -142,3 +142,12 @@ CREATE TABLE IF NOT EXISTS sync_logs (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_logs_job ON sync_logs(job_id);
+
+-- 投稿多P同UP分季的季号持久化映射
+CREATE TABLE IF NOT EXISTS submission_season_mapping (
+  collection_key TEXT PRIMARY KEY,
+  up_mid TEXT,
+  base_path TEXT,
+  season_id INTEGER,
+  updated_at TEXT
+);

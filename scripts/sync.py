@@ -437,11 +437,40 @@ def fix_multi_page_names(out, src):
             _rename_prefix_files(jf.parent, old_base, new_base)
 
 
+_SEASON_MAP_LOCAL = {}
+
+
+def _submission_multipage_season(src, info):
+    """投稿多P在 up_seasonal 下分配季号（持久化到 D1 submission_season_mapping）。"""
+    import re as _re_s
+    up_mid = str(info.get('uploader_id') or src.get('source_id') or '')
+    bvid = _re_s.sub(r'_p\d+$', '', str(info.get('id') or ''))
+    base_path = str(src.get('cloud_dir') or src.get('name') or src.get('id') or '')
+    key = f'submission_multipage_{up_mid}_{bvid}'
+    now_s = time.strftime('%Y-%m-%d %H:%M:%S')
+    try:
+        d1_exec("CREATE TABLE IF NOT EXISTS submission_season_mapping (collection_key TEXT PRIMARY KEY, up_mid TEXT, base_path TEXT, season_id INTEGER, updated_at TEXT)")
+        rows = (d1_exec('SELECT season_id FROM submission_season_mapping WHERE collection_key=?', (key,)).get('result') or [{}])[0].get('results') or []
+        if rows and rows[0].get('season_id'):
+            return int(rows[0]['season_id'])
+        mrow = (d1_exec('SELECT COALESCE(MAX(season_id),0) AS m FROM submission_season_mapping WHERE up_mid=? AND base_path=?', (up_mid, base_path)).get('result') or [{}])[0].get('results') or []
+        nxt = int((mrow[0].get('m') if mrow else 0) or 0) + 1
+        d1_exec('INSERT OR REPLACE INTO submission_season_mapping(collection_key,up_mid,base_path,season_id,updated_at) VALUES(?,?,?,?,?)', (key, up_mid, base_path, nxt, now_s))
+        return max(1, nxt)
+    except Exception:
+        # D1 不可用时内存兜底（本轮运行内稳定）
+        if key not in _SEASON_MAP_LOCAL:
+            _SEASON_MAP_LOCAL[key] = len(_SEASON_MAP_LOCAL) + 1
+        return _SEASON_MAP_LOCAL[key]
+
+
 def fix_multi_page_season_layout(out, src):
     """多P投稿/收藏启用 multi_page_use_season_structure：把该视频的分P文件移入 Season 目录。"""
     if src.get('type') == 'bangumi' or src.get('flat_folder'):
         return
-    if not SETTINGS.get('multi_page_use_season_structure'):
+    _up_seasonal = (str(SETTINGS.get('collection_folder_mode') or '') == 'up_seasonal'
+                    and src.get('type') == 'submission')
+    if not SETTINGS.get('multi_page_use_season_structure') and not _up_seasonal:
         return
     import re
     groups = {}
@@ -460,6 +489,54 @@ def fix_multi_page_season_layout(out, src):
             continue
         for d in {j.parent for j in jfs}:
             bases = [j.name[:-len('.info.json')] for j in jfs if j.parent == d]
+            if _up_seasonal:
+                try:
+                    _j0 = jfs[0]
+                    _info0 = json.loads(_j0.read_text(encoding='utf-8'))
+                except Exception:
+                    continue
+                _season = _submission_multipage_season(src, _info0)
+                _up = str(_info0.get('uploader') or '').strip() or ('UP_' + str(_info0.get('uploader_id') or ''))
+                _safe_up = __import__('re').sub(r'[\\/:*?"<>|]', '_', _up)
+                _coll = _safe_up if _safe_up.endswith('合集') else (_safe_up + '合集')
+                _root = out
+                target = _root / _safe_up / _coll / ('Season %02d' % _season)
+                # 解析多P标题：title 形如 "视频名 p01 分P名"
+                _title = str(_info0.get('title') or '')
+                _m = __import__('re').match(r'^(.*?) p(\d{2})(?: (.*))?$', _title)
+                _vname = _m.group(1).strip() if _m else _title
+                _pname = (_m.group(3) or '').strip() if _m else ''
+                _vname = __import__('re').sub(r'[\\/:*?"<>|]', '_', _vname) or 'video'
+                target.mkdir(parents=True, exist_ok=True)
+                for jf in jfs:
+                    if jf.parent != d:
+                        continue
+                    try:
+                        _info = json.loads(jf.read_text(encoding='utf-8'))
+                    except Exception:
+                        continue
+                    _pm = __import__('re').search(r'_p(\d+)$', str(_info.get('id') or ''))
+                    _ep = int(_pm.group(1)) if _pm else 1
+                    _ti = str(_info.get('title') or '')
+                    _mi = __import__('re').match(r'^(.*?) p\d{2}(?: (.*))?$', _ti)
+                    _page = ((_mi.group(2) or '').strip() if _mi else '')
+                    _ivname = ((_mi.group(1) or '').strip() if _mi else '') or _vname
+                    _page = __import__('re').sub(r'[\\/:*?"<>|]', '_', _page)
+                    _ivname = __import__('re').sub(r'[\\/:*?"<>|]', '_', _ivname) or 'video'
+                    _base_name = 'S%02dE%03d - %s' % (_season, max(1, _ep), _ivname)
+                    if _page and _page != _ivname:
+                        _base_name += ' - ' + _page
+                    _old_base = jf.name[:-len('.info.json')]
+                    for f in list(d.iterdir()):
+                        if f.is_file() and (f.name == _old_base or f.name.startswith(_old_base + '.') or f.name.startswith(_old_base + '-')):
+                            _suffix = f.name[len(_old_base):]
+                            _dst = target / (_base_name + _suffix)
+                            if not _dst.exists():
+                                try:
+                                    f.rename(_dst)
+                                except Exception:
+                                    pass
+                continue
             fs = str(SETTINGS.get('folder_structure') or 'Season {{season_pad}}')
             fs = (fs.replace('{{season_pad}}', '01').replace('{{season}}', '1')
                   .replace('{{year}}', '').strip('/') or 'Season 01')

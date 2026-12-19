@@ -398,6 +398,84 @@ def strict_clean_filenames(out):
             pass
 
 
+def _rename_prefix_files(d, old_base, new_base):
+    for f in list(d.iterdir()):
+        if f.is_file() and (f.name == old_base or f.name.startswith(old_base + '.') or f.name.startswith(old_base + '-')):
+            suffix = f.name[len(old_base):]
+            dst = d / (new_base + suffix)
+            if dst != f and not dst.exists():
+                try:
+                    f.rename(dst)
+                except Exception:
+                    pass
+
+
+def fix_multi_page_names(out, src):
+    """合集统一模板中的 {{#if is_multi_page}}P{{pid_pad}}{{/if}}：yt-dlp 无法求值，
+    下载后按 id 的 _pN 后缀补 Pxx 段。"""
+    if src.get('type') != 'collection':
+        return
+    cu = str(SETTINGS.get('collection_unified_name') or '')
+    if '{{#if is_multi_page}}' not in cu:
+        return
+    import re
+    for jf in list(out.rglob('*.info.json')):
+        try:
+            info = json.loads(jf.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        m = re.search(r'_p(\d+)$', str(info.get('id') or ''))
+        if not m:
+            continue
+        pg = int(m.group(1))
+        old_base = jf.name[:-len('.info.json')]
+        mm = re.match(r'^(S\d+E\d+)(.*)$', old_base)
+        if not mm:
+            continue
+        new_base = mm.group(1) + ('P%02d' % pg) + mm.group(2)
+        if new_base != old_base:
+            _rename_prefix_files(jf.parent, old_base, new_base)
+
+
+def fix_multi_page_season_layout(out, src):
+    """多P投稿/收藏启用 multi_page_use_season_structure：把该视频的分P文件移入 Season 目录。"""
+    if src.get('type') == 'bangumi' or src.get('flat_folder'):
+        return
+    if not SETTINGS.get('multi_page_use_season_structure'):
+        return
+    import re
+    groups = {}
+    for jf in list(out.rglob('*.info.json')):
+        try:
+            info = json.loads(jf.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        vid = str(info.get('id') or '')
+        m = re.match(r'^(BV[0-9A-Za-z]{10})_p(\d+)$', vid)
+        if not m:
+            continue
+        groups.setdefault(m.group(1), []).append(jf)
+    for vid, jfs in groups.items():
+        if len(jfs) < 2:
+            continue
+        for d in {j.parent for j in jfs}:
+            bases = [j.name[:-len('.info.json')] for j in jfs if j.parent == d]
+            fs = str(SETTINGS.get('folder_structure') or 'Season {{season_pad}}')
+            fs = (fs.replace('{{season_pad}}', '01').replace('{{season}}', '1')
+                  .replace('{{year}}', '').strip('/') or 'Season 01')
+            target = d / fs
+            target.mkdir(parents=True, exist_ok=True)
+            for base in bases:
+                for f in list(d.iterdir()):
+                    if f.is_file() and (f.name == base or f.name.startswith(base + '.') or f.name.startswith(base + '-')):
+                        dst = target / f.name
+                        if not dst.exists():
+                            try:
+                                f.rename(dst)
+                            except Exception:
+                                pass
+
+
 def generate_nfo_and_covers(local_dir, src=None):
     """下载后处理：把 yt-dlp 产物对齐 bili-sync-up 的附属文件结构。
     - info.json -> NFO（普通视频 movie.nfo；合集/番剧 tvshow.nfo+season.nfo+episode.nfo）
@@ -2286,6 +2364,12 @@ def main():
             strict_clean_filenames(out)
             # 单P命名对齐 page_name 模板（yt-dlp 单P会得到 PNA.xxx）
             fix_single_page_names(out)
+            # 多P合集统一模板补 Pxx；多P Season 目录结构
+            try:
+                fix_multi_page_names(out, src)
+                fix_multi_page_season_layout(out, src)
+            except Exception as _e:
+                log(f'多P命名/目录后处理失败: {_e}')
             # AI重命名（源级 ai_rename + 全局 ai_rename_enabled）
             ai_rename_videos(src, out)
             # 生成 NFO + 规范封面命名（对齐 bili-sync-up 的附属文件）

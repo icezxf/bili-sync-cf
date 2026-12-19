@@ -144,8 +144,8 @@ export async function searchBili(type: string, keyword: string, cookie = ''): Pr
   if (!imgKey || !subKey) throw new Error('未获取到 WBI 签名 key');
   const st = type === 'bangumi' ? 'media_bangumi' : 'bili_user';
   const params: Record<string, string | number> = type === 'bangumi'
-    ? { search_type: st, keyword, page: 1 }
-    : { search_type: st, keyword, page: 1, page_size: 20 };
+    ? { search_type: st, keyword, page: 1, page_size: 20, platform: 'pc' }
+    : { search_type: st, keyword, page: 1, page_size: 20, platform: 'pc' };
   const qs = encWbi(params, imgKey, subKey);
   const j = await biliApi('/x/web-interface/search/type?' + qs, cookie);
   const arr = j?.data?.result || [];

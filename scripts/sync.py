@@ -461,6 +461,22 @@ def process_pending_file_uploads(cloud):
     return total
 
 
+def _set_job_progress(text=None, current=None, total=None):
+    try:
+        jid = _current_job_id()
+        if not jid:
+            return
+        if text is None:
+            text = ''
+        if current is None and total is None:
+            d1_exec('UPDATE sync_jobs SET progress_text=? WHERE id=?', (str(text), jid))
+        else:
+            d1_exec('UPDATE sync_jobs SET progress_text=?, progress_current=?, progress_total=? WHERE id=?',
+                    (str(text), int(current or 0), int(total or 0), jid))
+    except Exception:
+        pass
+
+
 def create_pending_download_tasks(src, archive_titles, archive_path):
     """为即将上传的新视频创建 pending 下载任务，返回 bvid 集合。"""
     global _DOWNLOAD_TASKS_TABLE_READY
@@ -3490,6 +3506,7 @@ def main():
     if not enabled or not auth:
         log('云盘未启用或未配置凭据，跳过'); return
     cloud = Cloud139(auth, proxy=(SETTINGS.get('network_proxy') or None))
+    _set_job_progress('准备同步')
     ensure_danmaku_refresh_table()
     stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
     try:
@@ -3789,6 +3806,10 @@ def main():
                     _uploaders.setdefault(_mid2, {'name': _inf2.get('uploader') or _inf2.get('channel') or '',
                                                   'face': _inf2.get('uploader_face') or '',
                                                   'pubtime': _pub2})
+            try:
+                _set_job_progress(f'上传: {src.get("name") or ""}')
+            except Exception:
+                pass
             # 上传该源所有文件（视频 + 元数据 sidecar），保留相对目录层级（对齐 bili-sync-up），传完即删
             # 视频优先上传；单文件失败进入重试列表（收尾再试 2 轮）；最终失败的视频不写 archive
             _MEDIA_EXT = {'.mp4', '.mkv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.aac', '.ogg'}
@@ -3982,6 +4003,10 @@ def main():
             # 把本轮下载的 ID 持久化到 D1（增量去重跨 runner 有效）
             save_archive_to_d1(src['id'], WORKDIR / f'archive_{src["id"]}.txt', archive_titles, video_metas, exclude_ids=(set(_failed_vids) | set(_cancelled_vids)))
             lstats['videos'].append(f'{platform}/{src["name"]}')
+            try:
+                _set_job_progress(f'完成: {src.get("name") or ""}')
+            except Exception:
+                pass
         except Exception as e:
             log(f'源 {src["name"]} 处理失败: {e}')
             lstats['failed'] += 1
@@ -3995,12 +4020,14 @@ def main():
         return new_videos
 
     _paused = _paused_platforms()
+    _set_job_progress('清理队列完成，开始同步源')
     _src_list = [s for s in SOURCES if (s.get('source_id') or s.get('type') == 'watch_later')]
     if _paused:
         _before_n = len(_src_list)
         _src_list = [s for s in _src_list if platform_of(s) not in _paused]
         if len(_src_list) < _before_n:
             log(f'暂停扫描平台: {sorted(_paused)}，跳过 {_before_n - len(_src_list)} 个源')
+    _set_job_progress('同步源', 0, len(_src_list))
     _conc = 1
     try:
         _conc = max(1, int(SETTINGS.get('concurrent_sources') or 1))
@@ -4010,7 +4037,11 @@ def main():
         log(f'并发处理源: {len(_src_list)} 个, 并发数 {_conc}')
         with _TPE(max_workers=min(_conc, len(_src_list))) as _ex:
             _futs = []
-            for _src in _src_list:
+            for _idx, _src in enumerate(_src_list, 1):
+                try:
+                    _set_job_progress(f'同步源: {_src.get("name") or ""}', _idx, len(_src_list))
+                except Exception:
+                    pass
                 _ls = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
                 _cl = Cloud139(auth, proxy=(SETTINGS.get('network_proxy') or None))
                 _futs.append((_ex.submit(_process_src, _src, _cl, _ls), _ls))
@@ -4026,7 +4057,11 @@ def main():
                 stats['video_titles'].extend(_ls.get('video_titles', []))
     else:
         _first_source = True
-        for _src in _src_list:
+        for _idx, _src in enumerate(_src_list, 1):
+            try:
+                _set_job_progress(f'同步源: {_src.get("name") or ""}', _idx, len(_src_list))
+            except Exception:
+                pass
             if not _first_source:
                 try:
                     _dk = 'submission_source_delay' if _src.get('type') == 'submission' else 'source_delay'

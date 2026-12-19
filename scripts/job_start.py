@@ -124,6 +124,17 @@ else:
     d1("INSERT INTO sync_jobs(status,trigger,started_at) VALUES('running',?,?)", (TRIGGER, NOW))
     print(f'created job trigger={TRIGGER}')
 
+# 3.5) 初始化任务进度
+try:
+    jrows = rows(d1("SELECT id FROM sync_jobs WHERE status='running' ORDER BY id DESC LIMIT 1"))
+    jid2 = jrows[0]['id'] if jrows else None
+    if jid2 is not None:
+        sc = rows(d1("SELECT COUNT(*) AS c FROM sources WHERE enabled=1"))
+        cnt = int((sc[0].get('c') if sc else 0) or 0)
+        d1("UPDATE sync_jobs SET progress_text=?,progress_current=0,progress_total=? WHERE id=?", ('准备执行', cnt, jid2))
+except Exception as e:
+    print(f'初始化任务进度失败: {e}')
+
 # 4) 记录本轮开始时间（供下次 interval 判断）
 d1("INSERT INTO settings(key,value,updated_at) VALUES('last_sync_at',?,?) "
    "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",

@@ -68,7 +68,10 @@ CREATE TABLE IF NOT EXISTS sync_jobs (
   started_at TEXT,
   finished_at TEXT,
   summary TEXT,                    -- JSON 汇总
-  error TEXT
+  error TEXT,
+  progress_text TEXT NOT NULL DEFAULT '',
+  progress_current INTEGER NOT NULL DEFAULT 0,
+  progress_total INTEGER NOT NULL DEFAULT 0
 );
 
 -- 已同步到云盘的文件映射（本地路径唯一）

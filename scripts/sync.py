@@ -153,6 +153,8 @@ class Cloud139:
         name = Path(file_path).name
         size = len(data)
         digest = hashlib.sha256(data).hexdigest()
+        # 5MB 分片：之前实测适配 Actions 慢网络（commit be4f948）
+        # 大文件超过 100 片时自动增大分片，避免单片过多
         part_size = 5 * 1024 * 1024
         if size > part_size * 100:
             part_size = (size + 99) // 100
@@ -197,10 +199,11 @@ class Cloud139:
                 print(f'[sync] 上传中: {name} ({size/1048576:.1f}MB, {len(part_infos)}片, 第{attempt}次)', flush=True)
                 t0 = time.time()
                 # 分片并发上传（默认4，可通过 upload_concurrent_parts 调整）
+                # 默认串行（上次成功运行即串行）；并发为可选优化，遇到问题可保持默认
                 try:
-                    _upc = max(1, min(16, int(SETTINGS.get('upload_concurrent_parts') or 4)))
+                    _upc = max(1, min(16, int(SETTINGS.get('upload_concurrent_parts') or 1)))
                 except Exception:
-                    _upc = 4
+                    _upc = 1
                 from concurrent.futures import ThreadPoolExecutor as _UPE
                 def _do_part(i_pi):
                     i, pi = i_pi

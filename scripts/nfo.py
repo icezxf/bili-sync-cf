@@ -7,9 +7,14 @@ import json, html, re
 from pathlib import Path
 
 
+def _sanitize(s):
+    s = str(s or '')
+    return ''.join(ch for ch in s if ch in '\t\r\n' or (0x20 <= ord(ch) <= 0xD7FF) or (0xE000 <= ord(ch) <= 0xFFFD) or (0x10000 <= ord(ch) <= 0x10FFFF))
+
+
 def _x(s):
-    """XML 转义"""
-    return html.escape(str(s or ''), quote=False)
+    """XML 转义（过滤非法XML字符）"""
+    return html.escape(_sanitize(s), quote=False)
 
 
 def _clean(s):
@@ -18,7 +23,7 @@ def _clean(s):
 
 
 def _cdata(s):
-    return '<![CDATA[' + str(s or '').replace(']]>', ']]]]><![CDATA[>') + ']]>'
+    return '<![CDATA[' + _sanitize(s).replace(']]>', ']]]]><![CDATA[>') + ']]>'
 
 
 def _actor_name(uploader, cfg):
@@ -253,7 +258,7 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
     return '\n'.join(lines) + '\n'
 
 
-def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='', cfg=None, uploader_face='', uploader_id='', rating='', view_count='', like_count=''):
+def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='', cfg=None, uploader_face='', uploader_id='', rating='', view_count='', like_count='', total_seasons=None, total_episodes=None):
     """剧集总信息 tvshow.nfo"""
     cfg = cfg or {}
     lines = [
@@ -276,6 +281,10 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
     _mpaa = _clean(cfg.get('nfo_default_mpaa') or '')
     if _mpaa:
         lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
+    if total_seasons not in (None, '', 0):
+        lines.append(f'  <totalseasons>{_x(total_seasons)}</totalseasons>')
+    if total_episodes not in (None, '', 0):
+        lines.append(f'  <totalepisodes>{_x(total_episodes)}</totalepisodes>')
     if str(uploader_id or '').isdigit():
         lines.append(f'  <uniqueid type="bilibili_uid">{_x(str(uploader_id))}</uniqueid>')
     if rating not in (None, '', 0):
@@ -296,7 +305,7 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
     return '\n'.join(lines) + '\n'
 
 
-def season_nfo(show_name, season, intro, uploaded, cfg=None, rating=''):
+def season_nfo(show_name, season, intro, uploaded, cfg=None, rating='', total_episodes=None):
     """季信息 season.nfo"""
     lines = [
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
@@ -312,6 +321,8 @@ def season_nfo(show_name, season, intro, uploaded, cfg=None, rating=''):
     ]
     if rating not in (None, '', 0):
         lines.append(f'  <userrating>{_x(rating)}</userrating>')
+    if total_episodes not in (None, '', 0):
+        lines.append(f'  <totalepisodes>{_x(total_episodes)}</totalepisodes>')
     _mpaa = _clean((cfg or {}).get('nfo_default_mpaa') or '')
     if _mpaa:
         lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
@@ -387,13 +398,12 @@ def write_series_nfos(series_root, src, infos, cfg=None):
             show_root = series_root
     else:
         show_root = series_root
-    show_root.mkdir(parents=True, exist_ok=True)
-    (show_root / 'tvshow.nfo').write_text(
-        tvshow_nfo(show_name, uploader, intro, uploaded, poster, fanart, cfg, first.get('uploader_face') or '', str(first.get('uploader_id') or ''), first.get('rating_score') or '', first.get('view_count') or '', first.get('like_count') or ''), encoding='utf-8')
-
     seasons = {}
     for jf, info, season, ep in entries:
         seasons.setdefault(season, []).append((jf, info, ep))
+    show_root.mkdir(parents=True, exist_ok=True)
+    (show_root / 'tvshow.nfo').write_text(
+        tvshow_nfo(show_name, uploader, intro, uploaded, poster, fanart, cfg, first.get('uploader_face') or '', str(first.get('uploader_id') or ''), first.get('rating_score') or '', first.get('view_count') or '', first.get('like_count') or '', total_seasons=len(seasons), total_episodes=len(entries)), encoding='utf-8')
     for season, eps in sorted(seasons.items()):
         sdir = eps[0][0].parent if use_season else series_root
         sdir.mkdir(parents=True, exist_ok=True)
@@ -403,7 +413,7 @@ def write_series_nfos(series_root, src, infos, cfg=None):
                 _srate = _infs.get('rating_score')
                 break
         (sdir / 'season.nfo').write_text(
-            season_nfo(show_name, season, intro, uploaded, cfg, _srate), encoding='utf-8')
+            season_nfo(show_name, season, intro, uploaded, cfg, _srate, total_episodes=len(eps)), encoding='utf-8')
         for jf, info, ep in sorted(eps, key=lambda x: x[2]):
             ep_path = Path(str(jf).replace('.info.json', '.nfo'))
             ep_path.write_text(episode_nfo(info, season, ep, cfg), encoding='utf-8')

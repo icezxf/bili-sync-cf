@@ -2486,6 +2486,20 @@ def process_pending_danmaku(cloud):
             log(f'弹幕刷新失败 {bvid}: {e}')
 
 
+def _all_source_rel_dirs():
+    """当前所有源的云盘相对目录集合（用于删除源时避免误删共享目录）。"""
+    try:
+        rows = (d1_exec("SELECT id,name,type,cloud_dir FROM sources").get('result') or [{}])[0].get('results') or []
+    except Exception:
+        rows = []
+    rr = str(SETTINGS.get('mobile139_remote_root') or '').strip()
+    out = []
+    for s in rows:
+        sub = (s.get('cloud_dir') or '').strip() or f"{platform_of(s)}/{s.get('name') or ''}"
+        out.append('/'.join([p for p in [rr, sub] if p]))
+    return out
+
+
 def process_pending_source_deletions(cloud):
     """处理面板「删除视频源」：删除源目录下全部云盘文件（含 NFO/封面），清理空目录。"""
     try:
@@ -2500,6 +2514,11 @@ def process_pending_source_deletions(cloud):
         try:
             maps = []
             if rel:
+                _others = [x for x in _all_source_rel_dirs() if x and (x == rel or x.startswith(rel + '/') or rel.startswith(x + '/'))]
+                if _others:
+                    log(f'源删除清理跳过整目录(与其他源共享/嵌套): {r.get("name") or rel} {rel} <-> {_others[:3]}；单视频删除队列仍会处理')
+                    d1_exec('DELETE FROM pending_source_deletions WHERE id=?', (r.get('id'),))
+                    continue
                 maps = (d1_exec('SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?', (rel, rel + '/%')).get('result') or [{}])[0].get('results') or []
             fids = [m.get('remote_file_id') for m in maps if m.get('remote_file_id')]
             if fids:

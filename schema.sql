@@ -45,6 +45,10 @@ CREATE TABLE IF NOT EXISTS sources (
   filter_option TEXT NOT NULL DEFAULT '',
   selected_seasons TEXT NOT NULL DEFAULT '',
   selected_videos TEXT NOT NULL DEFAULT '',
+  ai_rename_enable_multi_page INTEGER NOT NULL DEFAULT 0,
+  ai_rename_enable_collection INTEGER NOT NULL DEFAULT 0,
+  ai_rename_enable_bangumi INTEGER NOT NULL DEFAULT 0,
+  ai_rename_rename_parent_dir INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

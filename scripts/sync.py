@@ -761,6 +761,15 @@ def normalize_source_url(src):
     if not url:
         return url
     if url.startswith('http://') or url.startswith('https://'):
+        import re as _re2
+        if t == 'collection' and 'space.bilibili.com' in url and '/lists/' in url:
+            _ct2 = str(src.get('collection_type') or 'season').strip().lower()
+            if _ct2 not in ('season', 'series'):
+                _ct2 = 'season'
+            if _re2.search(r'([?&])type=[^&]*', url):
+                url = _re2.sub(r'([?&])type=[^&]*', r'\1type=' + _ct2, url)
+            elif _ct2 != 'season':
+                url = url + ('&' if '?' in url else '?') + 'type=' + _ct2
         return url
     import re as _re
     if t == 'submission':
@@ -785,9 +794,18 @@ def normalize_source_url(src):
         if m:
             return f'https://www.bilibili.com/bangumi/play/ss{m.group(1)}'
     if t == 'collection':
+        _ct = str(src.get('collection_type') or 'season').strip().lower()
+        if _ct not in ('season', 'series'):
+            _ct = 'season'
         m = _re.match(r'^(\d+)[:,](\d+)$', url)
         if m:
-            return f'https://space.bilibili.com/{m.group(1)}/lists/{m.group(2)}?type=season'
+            return f'https://space.bilibili.com/{m.group(1)}/lists/{m.group(2)}?type={_ct}'
+        if 'space.bilibili.com' in url and '/lists/' in url:
+            if _re.search(r'([?&])type=[^&]*', url):
+                url = _re.sub(r'([?&])type=[^&]*', lambda mm: mm.group(1) + 'type=' + _ct, url)
+            elif _ct != 'season':
+                url = url + ('&' if '?' in url else '?') + 'type=' + _ct
+        return url
     return url
 
 
@@ -1235,6 +1253,11 @@ def ai_rename_videos(src, out):
         return
     if requests is None:
         return
+    _st = src.get('type')
+    if _st == 'collection' and not src.get('ai_rename_enable_collection'):
+        return
+    if _st == 'bangumi' and not src.get('ai_rename_enable_bangumi'):
+        return
     _ai_history_table()
     _sid = src.get('id')
     _hist = _ai_history_get(_sid)
@@ -1259,7 +1282,13 @@ def ai_rename_videos(src, out):
     else:
         prompt_cfg = (src.get('ai_rename_video_prompt') or '').strip() or (src.get('ai_rename_prompt') or '').strip() or (SETTINGS.get('ai_video_prompt') or '').strip()
     import re
-    for jf in list(out.rglob('*.info.json')):
+    from collections import Counter as _Counter
+    _jfs = list(out.rglob('*.info.json'))
+    _allow_multi = bool(src.get('ai_rename_enable_multi_page'))
+    _dir_n = _Counter(str(p.parent) for p in _jfs)
+    for jf in _jfs:
+        if not _allow_multi and _dir_n.get(str(jf.parent), 0) > 1:
+            continue
         try:
             info = json.loads(jf.read_text(encoding='utf-8'))
         except Exception:

@@ -196,7 +196,14 @@ class Cloud139:
                     raise RuntimeError(f'无 partInfos/uploadUrl: {name}')
                 print(f'[sync] 上传中: {name} ({size/1048576:.1f}MB, {len(part_infos)}片, 第{attempt}次)', flush=True)
                 t0 = time.time()
-                for i, pi in enumerate(part_infos):
+                # 分片并发上传（默认4，可通过 upload_concurrent_parts 调整）
+                try:
+                    _upc = max(1, min(16, int(SETTINGS.get('upload_concurrent_parts') or 4)))
+                except Exception:
+                    _upc = 4
+                from concurrent.futures import ThreadPoolExecutor as _UPE
+                def _do_part(i_pi):
+                    i, pi = i_pi
                     url = pi.get('uploadUrl') or ''
                     if not url:
                         raise RuntimeError(f'分片 {i+1} 无 uploadUrl: {name}')
@@ -207,8 +214,15 @@ class Cloud139:
                     put_part(url, chunk, i)
                     pdt = max(0.001, time.time() - pt0)
                     print(f'[sync] 片{i+1}/{len(part_infos)} ok {len(chunk)/1048576:.1f}MB {pdt:.1f}s ({len(chunk)/1024/pdt:.0f}KB/s)', flush=True)
+                    return i
+                with _UPE(max_workers=_upc) as _ex:
+                    list(_ex.map(_do_part, enumerate(part_infos)))
                 dt = time.time() - t0
                 print(f'[sync] {name} {len(part_infos)}片全部上传完成 {dt:.1f}s ({size/1024/max(dt,0.001):.0f}KB/s)', flush=True)
+                try:
+                    log(f'云盘上传完成: {name} {size/1048576:.1f}MB 耗时{dt:.1f}s ({size/1024/max(dt,0.001):.0f}KB/s) 分片并发{_upc}')
+                except Exception:
+                    pass
                 self.call('/file/complete', {'fileId': created['fileId'], 'uploadId': upload_id,
                                              'contentHash': digest, 'contentHashAlgorithm': 'SHA256', 'size': size}, dir_id)
                 return created['fileId']
@@ -2967,6 +2981,7 @@ def _parallel_download(cmd, archive_path, platform, conc, timeout, src=None, ent
     from concurrent.futures import ThreadPoolExecutor as _TPE
     url = cmd[-1]
     base = cmd[:-1]
+    _dl_t0 = time.time()
     pair_opts = {'-f', '--download-archive', '-o', '--max-downloads', '--playlist-end', '--concurrent-fragments',
                  '--sub-langs', '--limit-rate', '--sleep-requests', '--downloader', '--downloader-args',
                  '--ffmpeg-location'}
@@ -3106,7 +3121,7 @@ def _parallel_download(cmd, archive_path, platform, conc, timeout, src=None, ent
                     Path(part_arch).unlink()
             except Exception:
                 pass
-    log(f'并发下载完成: 成功 {ok}/{len(todo)}')
+    log(f'并发下载完成: 成功 {ok}/{len(todo)} 耗时{time.time()-_dl_t0:.1f}s')
     return (True, len(todo) - ok)
 
 

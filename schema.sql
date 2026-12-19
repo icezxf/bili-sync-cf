@@ -157,3 +157,10 @@ CREATE TABLE IF NOT EXISTS pending_source_deletions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   source_id INTEGER, name TEXT, type TEXT, rel_dir TEXT, created_at TEXT
 );
+
+-- 每个视频的下载/上传任务记录（队列页展示）
+CREATE TABLE IF NOT EXISTS download_tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER, source_id INTEGER, source_name TEXT, bvid TEXT, title TEXT,
+  status TEXT, error TEXT, created_at TEXT, updated_at TEXT
+);

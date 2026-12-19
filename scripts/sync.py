@@ -282,6 +282,58 @@ def load_archive_from_d1(src_id):
     return p
 
 
+_JOB_ID_CACHE = {'done': False, 'id': None}
+_DOWNLOAD_TASKS_TABLE_READY = False
+
+
+def _current_job_id():
+    if _JOB_ID_CACHE.get('done'):
+        return _JOB_ID_CACHE.get('id')
+    _JOB_ID_CACHE['done'] = True
+    try:
+        rows = (d1_exec("SELECT id FROM sync_jobs WHERE status='running' ORDER BY id DESC LIMIT 1").get('result') or [{}])[0].get('results') or []
+        _JOB_ID_CACHE['id'] = rows[0].get('id') if rows else None
+    except Exception:
+        _JOB_ID_CACHE['id'] = None
+    return _JOB_ID_CACHE.get('id')
+
+
+def record_download_tasks(src, archive_titles, archive_path, failed_vids):
+    """把本轮下载的视频逐条写入 download_tasks（供队列页查看成功/失败）。"""
+    global _DOWNLOAD_TASKS_TABLE_READY
+    if not archive_titles:
+        return
+    if not _DOWNLOAD_TASKS_TABLE_READY:
+        try:
+            d1_exec("CREATE TABLE IF NOT EXISTS download_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, source_id INTEGER, source_name TEXT, bvid TEXT, title TEXT, status TEXT, error TEXT, created_at TEXT, updated_at TEXT)")
+            _DOWNLOAD_TASKS_TABLE_READY = True
+        except Exception:
+            pass
+    saved_ids = set()
+    try:
+        if Path(archive_path).exists():
+            for ln in Path(archive_path).read_text(encoding='utf-8').splitlines():
+                toks = ln.strip().split()
+                if toks:
+                    saved_ids.add(toks[-1])
+    except Exception:
+        pass
+    job_id = _current_job_id()
+    now_s = time.strftime('%Y-%m-%d %H:%M:%S')
+    for vid, title in archive_titles.items():
+        failed = vid in failed_vids
+        if not failed and vid not in saved_ids:
+            continue
+        try:
+            d1_exec(
+                'INSERT INTO download_tasks(job_id,source_id,source_name,bvid,title,status,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
+                (job_id, src.get('id'), src.get('name') or '', str(vid), str(title or ''),
+                 'failed' if failed else 'success', '上传失败' if failed else '', now_s, now_s))
+        except Exception as e:
+            log(f'记录下载任务失败 {vid}: {e}')
+            break
+
+
 def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_ids=None):
     """把 yt-dlp archive 文件里的增删记录写回 D1（item_key = 'extractor id' 行）。
     同时写入视频元数据（title/cover/upload_date/duration），供面板视频列表/详情页显示。"""
@@ -3117,6 +3169,10 @@ def main():
             cloud_obj.cleanup_empty_dirs(rel_dir)
             # 把本轮下载的 ID 持久化到 D1（增量去重跨 runner 有效）
             save_archive_to_d1(src['id'], WORKDIR / f'archive_{src["id"]}.txt', archive_titles, video_metas, exclude_ids=_failed_vids)
+            try:
+                record_download_tasks(src, archive_titles, WORKDIR / f'archive_{src["id"]}.txt', _failed_vids)
+            except Exception as _e:
+                log(f'记录下载任务失败: {_e}')
             lstats['videos'].append(f'{platform}/{src["name"]}')
         except Exception as e:
             log(f'源 {src["name"]} 处理失败: {e}')

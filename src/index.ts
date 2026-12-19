@@ -474,13 +474,15 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     try { await db.prepare("CREATE TABLE IF NOT EXISTS pending_danmaku_refresh (id INTEGER PRIMARY KEY AUTOINCREMENT, bvid TEXT, title TEXT, created_at TEXT)").run(); } catch {}
     try { await db.prepare("CREATE TABLE IF NOT EXISTS danmaku_refresh (id INTEGER PRIMARY KEY AUTOINCREMENT, item_key TEXT NOT NULL UNIQUE, bvid TEXT, page INTEGER, title TEXT, upload_date TEXT, source_id INTEGER, remote_path TEXT, file_name TEXT, remote_file_id TEXT, last_update INTEGER, updated_at TEXT)").run(); } catch {}
     try { await db.prepare("CREATE TABLE IF NOT EXISTS pending_source_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, name TEXT, type TEXT, rel_dir TEXT, created_at TEXT)").run(); } catch {}
-    const [del, dm, rf, sd] = await Promise.all([
+    try { await db.prepare("CREATE TABLE IF NOT EXISTS download_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, source_id INTEGER, source_name TEXT, bvid TEXT, title TEXT, status TEXT, error TEXT, created_at TEXT, updated_at TEXT)").run(); } catch {}
+    const [del, dm, rf, sd, dt] = await Promise.all([
       db.prepare("SELECT * FROM pending_deletions ORDER BY id DESC LIMIT 50").all(),
       db.prepare("SELECT * FROM pending_danmaku_refresh ORDER BY id DESC LIMIT 50").all(),
       db.prepare("SELECT * FROM danmaku_refresh ORDER BY updated_at DESC LIMIT 50").all(),
       db.prepare("SELECT * FROM pending_source_deletions ORDER BY id DESC LIMIT 50").all(),
+      db.prepare("SELECT * FROM download_tasks ORDER BY id DESC LIMIT 100").all(),
     ]);
-    return json({ success: true, data: { deletions: del.results || [], danmaku: dm.results || [], refresh: rf.results || [], source_deletions: sd.results || [] } });
+    return json({ success: true, data: { deletions: del.results || [], danmaku: dm.results || [], refresh: rf.results || [], source_deletions: sd.results || [], download_tasks: dt.results || [] } });
   }
   // 触发同步：往 D1 插一条 pending 任务，Actions 定时轮询并执行（无需 GitHub token）
   if (path === "/api/sync/trigger" && method === "POST") {
@@ -648,6 +650,7 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       // 删除已结束的任务记录（保留 pending/running）
       const r = await db.prepare("DELETE FROM sync_jobs WHERE status NOT IN ('pending','running')").run();
       n = r.success ? (r.meta?.changes || 0) : 0;
+      try { await db.prepare("DELETE FROM download_tasks WHERE status NOT IN ('pending','running')").run(); } catch {}
     } else if (what === "vacuum") {
       try { await db.prepare("PRAGMA optimize").run(); } catch {}
     } else if (what === "all") {
@@ -1055,7 +1058,7 @@ function renderStatus(){return '<div class="card"><h2>📋 任务记录</h2>'+(J
 '<div id="jobLogBox"></div>'+
 '<div class="card"><h2>🗑️ 待删除视频队列（'+((QUEUES.deletions||[]).length)+'）</h2>'+((QUEUES.deletions||[]).length?'<table><tr><th>标题</th><th>视频ID</th><th>加入时间</th></tr>'+QUEUES.deletions.map(q=>'<tr><td>'+esc(q.title||'-')+'</td><td class="muted">'+esc(q.video_key||'')+'</td><td class="muted">'+esc(q.created_at||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
 '<div class="card"><h2>💬 待刷新弹幕队列（'+((QUEUES.danmaku||[]).length)+'）</h2>'+((QUEUES.danmaku||[]).length?'<table><tr><th>标题</th><th>BVID</th><th>加入时间</th></tr>'+QUEUES.danmaku.map(q=>'<tr><td>'+esc(q.title||'-')+'</td><td class="muted">'+esc(q.bvid||'')+'</td><td class="muted">'+esc(q.created_at||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
-'<div class="card"><h2>🗂️ 待删除视频源队列（'+((QUEUES.source_deletions||[]).length)+'）</h2>'+((QUEUES.source_deletions||[]).length?'<table><tr><th>源名称</th><th>云盘目录</th><th>加入时间</th></tr>'+QUEUES.source_deletions.map(q=>'<tr><td>'+esc(q.name||'-')+'</td><td class="muted">'+esc(q.rel_dir||'')+'</td><td class="muted">'+esc(q.created_at||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+'<div class="card"><h2>🕒 弹幕定期刷新计划（'+((QUEUES.refresh||[]).length)+'）</h2>'+((QUEUES.refresh||[]).length?'<table><tr><th>标题</th><th>视频ID</th><th>最近更新</th></tr>'+QUEUES.refresh.map(q=>'<tr><td>'+esc(q.title||'-')+'</td><td class="muted">'+esc(q.bvid||q.item_key||'')+'</td><td class="muted">'+esc(q.updated_at||q.last_update||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+'<div class="card"><h2>☁️ 云盘文件（最近100）</h2>'+(FILES.length?'<table><tr><th>文件名</th><th>云盘目录</th><th>大小</th></tr>'+FILES.map(f=>'<tr><td>'+esc(f.file_name)+'</td><td>'+esc(f.remote_path)+'</td><td>'+(f.size?Math.round(f.size/1024/1024)+'MB':'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
+'<div class="card"><h2>📥 下载任务（最近 '+(Math.min(100,(QUEUES.download_tasks||[]).length))+'）</h2>'+((QUEUES.download_tasks||[]).length?'<table><tr><th>源</th><th>标题</th><th>视频ID</th><th>状态</th><th>时间</th></tr>'+QUEUES.download_tasks.slice(0,50).map(t=>'<tr><td>'+esc(t.source_name||'-')+'</td><td>'+esc(t.title||'-')+'</td><td class="muted">'+esc(t.bvid||'')+'</td><td>'+(t.status==='failed'?'<span class="badge bad">失败</span>':'<span class="badge ok">成功</span>')+'</td><td class="muted">'+esc(t.created_at||t.updated_at||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+'<div class="card"><h2>🗂️ 待删除视频源队列（'+((QUEUES.source_deletions||[]).length)+'）</h2>'+((QUEUES.source_deletions||[]).length?'<table><tr><th>源名称</th><th>云盘目录</th><th>加入时间</th></tr>'+QUEUES.source_deletions.map(q=>'<tr><td>'+esc(q.name||'-')+'</td><td class="muted">'+esc(q.rel_dir||'')+'</td><td class="muted">'+esc(q.created_at||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+'<div class="card"><h2>🕒 弹幕定期刷新计划（'+((QUEUES.refresh||[]).length)+'）</h2>'+((QUEUES.refresh||[]).length?'<table><tr><th>标题</th><th>视频ID</th><th>最近更新</th></tr>'+QUEUES.refresh.map(q=>'<tr><td>'+esc(q.title||'-')+'</td><td class="muted">'+esc(q.bvid||q.item_key||'')+'</td><td class="muted">'+esc(q.updated_at||q.last_update||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+'<div class="card"><h2>☁️ 云盘文件（最近100）</h2>'+(FILES.length?'<table><tr><th>文件名</th><th>云盘目录</th><th>大小</th></tr>'+FILES.map(f=>'<tr><td>'+esc(f.file_name)+'</td><td>'+esc(f.remote_path)+'</td><td>'+(f.size?Math.round(f.size/1024/1024)+'MB':'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
 function renderVideos(){return '<div class="card"><div class="vhead"><h2 style="margin:0">🎞️ 已同步视频（'+VIDEOTOTAL+'）</h2><span class="grow"></span><span class="muted" id="vselInfo">已选 0</span><button class="ghost" onclick="batchResetVideos()">重置</button><button class="ghost" onclick="batchRefreshDanmaku()">刷新弹幕</button><button class="ghost" onclick="batchDeleteVideos()">批量删除</button></div>'+
 '<div class="row">'+
 '<input id="vq" placeholder="搜索标题" value="'+esc(VIDEOFILTER.q)+'" onkeydown="if(event.key===\\'Enter\\')videoSearch(1)">'+

@@ -653,6 +653,8 @@ def ytdlp_cmd(src, out, platform, fmt):
            '-f', fmt,
            '--download-archive', str(archive),
            '-o', str(out / out_tpl)]
+    if SETTINGS.get('enable_incremental_fetch') and is_list:
+        cmd += ['--break-on-existing']
     # 风控/限速/并发/批量设置（对齐 bili-sync-up 配置）
     _ffp = str(SETTINGS.get('ffmpeg_path') or '').strip()
     if _ffp:
@@ -1326,11 +1328,18 @@ def main():
             except Exception:
                 _base, _mult, _abmax = 1.0, 5.0, 5.0
             _r = None
+            _inc_stop = False
             for _att in range(1, _attempts + 1):
                 _r = subprocess.run(cmd, timeout=int(SETTINGS.get('timeout') or 1800), capture_output=True, text=True)
                 if _r.returncode == 0:
                     break
                 _stderr_low = (_r.stderr or '').lower()
+                _all_low = ((_r.stderr or '') + (_r.stdout or '')).lower()
+                if SETTINGS.get('enable_incremental_fetch') and ('stopping due to --break-on-existing' in _all_low
+                        or ('already' in _all_low and 'archive' in _all_low and '--break-on-existing' in _all_low)):
+                    log('增量抓取遇到已归档视频，停止扫描')
+                    _inc_stop = True
+                    break
                 _risk_hit = any(k in _stderr_low for k in ('风控', 'risk', '412', '429', 'captcha', 'precondition failed'))
                 if _risk_hit and SETTINGS.get('risk_control_enabled'):
                     try:
@@ -1347,11 +1356,18 @@ def main():
                     _wait = min(_base * (2 ** (_att - 1)), _base * max(1.0, min(_mult, _abmax)))
                     log(f'yt-dlp 失败(第{_att}次)，{_wait:.0f}s 后重试')
                     time.sleep(_wait)
-            if _r.returncode != 0:
-                _err = (_r.stderr or '')[-3000:]
-                _out = (_r.stdout or '')[-500:]
-                log('yt-dlp 失败: ' + (_err or _out))
-                raise RuntimeError('yt-dlp exit %d' % _r.returncode)
+            if _r.returncode != 0 and not _inc_stop:
+                if SETTINGS.get('incremental_fallback_to_full') and '--break-on-existing' in cmd:
+                    log('增量抓取失败，回退全量扫描')
+                    _cmd_full = [x for x in cmd if x != '--break-on-existing']
+                    _r = subprocess.run(_cmd_full, timeout=int(SETTINGS.get('timeout') or 1800), capture_output=True, text=True)
+                    if _r.returncode == 0:
+                        _inc_stop = False
+                if _r.returncode != 0 and not _inc_stop:
+                    _err = (_r.stderr or '')[-3000:]
+                    _out = (_r.stdout or '')[-500:]
+                    log('yt-dlp 失败: ' + (_err or _out))
+                    raise RuntimeError('yt-dlp exit %d' % _r.returncode)
             # 下载的文件列表（--download-archive 已跳过已下的）
             downloaded = [f for f in out.rglob('*') if f.is_file()]
             if not downloaded:
@@ -1492,6 +1508,16 @@ def main():
                 try:
                     _dk = 'submission_source_delay' if _src.get('type') == 'submission' else 'source_delay'
                     _delay = min(float(SETTINGS.get(_dk) or 0), 600.0)
+                    if _src.get('type') == 'submission':
+                        try:
+                            _cnt = (d1_exec('SELECT COUNT(*) AS c FROM synced_items WHERE source_id=?', (_src.get('id'),)).get('result') or [{}])[0].get('results') or []
+                            _cnt = int((_cnt[0] or {}).get('c') or 0) if _cnt else 0
+                            _thr = int(SETTINGS.get('large_submission_threshold') or 100)
+                            if _cnt >= _thr:
+                                _delay *= max(1.0, float(SETTINGS.get('large_submission_delay_multiplier') or 1))
+                        except Exception:
+                            pass
+                    _delay = min(_delay, 600.0)
                 except Exception:
                     _delay = 0.0
                 if _delay > 0:

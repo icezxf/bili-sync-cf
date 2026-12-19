@@ -2972,6 +2972,90 @@ def _paused_platforms():
     return out
 
 
+def _protected_source_rel_dirs():
+    """所有存在源的云盘目录（含已禁用） + 待迁移的旧/新目录，返回降序列表；查询失败返回 None。"""
+    try:
+        resp = d1_exec("SELECT id,name,type,cloud_dir FROM sources")
+        if not isinstance(resp, dict) or 'result' not in resp:
+            return None
+        rows = (resp.get('result') or [{}])[0].get('results') or []
+    except Exception:
+        return None
+    rr = str(SETTINGS.get('mobile139_remote_root') or '').strip()
+    dirs = set()
+    for s in rows:
+        sub = (s.get('cloud_dir') or '').strip() or f"{platform_of(s)}/{s.get('name') or ''}"
+        rel = '/'.join([p for p in [rr, sub] if p])
+        if rel:
+            dirs.add(rel)
+    try:
+        mresp = d1_exec('SELECT old_rel_dir,new_rel_dir FROM pending_source_moves')
+        if isinstance(mresp, dict) and 'result' in mresp:
+            for m in ((mresp.get('result') or [{}])[0].get('results') or []):
+                for k in ('old_rel_dir', 'new_rel_dir'):
+                    v = (m.get(k) or '').strip()
+                    if v:
+                        dirs.add(v)
+    except Exception:
+        pass
+    return sorted(dirs, key=len, reverse=True)
+
+
+def process_orphan_cloud_files(cloud):
+    """清理历史已删源的孤立云盘文件（不在任何现有源目录下、也不在待迁移目录下）。"""
+    protected = _protected_source_rel_dirs()
+    if protected is None:
+        log('孤立云盘清理跳过：无法读取源列表')
+        return 0
+    try:
+        rows = (d1_exec('SELECT id,remote_file_id,remote_path,file_name,video_key FROM cloud_files').get('result') or [{}])[0].get('results') or []
+    except Exception as e:
+        log(f'读取云盘映射失败，跳过孤立清理: {e}')
+        return 0
+    orphans = []
+    for r in rows:
+        rp = str(r.get('remote_path') or '')
+        if not rp:
+            continue
+        if any(rp == p or rp.startswith(p + '/') for p in protected):
+            continue
+        orphans.append(r)
+    if not orphans:
+        return 0
+    total = 0
+    dirs = set()
+    for i in range(0, len(orphans), 100):
+        batch = orphans[i:i + 100]
+        fids = [str(m.get('remote_file_id')) for m in batch if m.get('remote_file_id')]
+        try:
+            if fids:
+                cloud.remove(fids)
+                time.sleep(1.5)
+        except Exception as e:
+            log(f'孤立云盘文件删除失败(部分): {e}')
+        for m in batch:
+            try:
+                d1_exec('DELETE FROM cloud_files WHERE id=?', (m.get('id'),))
+                d1_exec('DELETE FROM danmaku_refresh WHERE item_key=?', (str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or ''),))
+            except Exception:
+                pass
+            if m.get('remote_path'):
+                dirs.add(str(m.get('remote_path')))
+            total += 1
+    for d in sorted(dirs, key=lambda x: len(str(x)), reverse=True):
+        try:
+            cloud.cleanup_empty_dirs(d)
+        except Exception:
+            pass
+    if total:
+        log(f'清理历史孤立云盘文件 {total} 个（已不存在源的残留）')
+        try:
+            send_notification('Bili Sync 清理孤立云盘文件', f'清理历史已删源残留云盘文件 {total} 个', 'cloud_changes')
+        except Exception:
+            pass
+    return total
+
+
 def process_pending_source_moves(cloud):
     """处理源 cloud_dir/源名变化：分批迁移旧云盘文件到新目录。返回迁移文件数。"""
     try:
@@ -3183,6 +3267,10 @@ def main():
         process_pending_source_moves(cloud)
     except Exception as _e:
         log(f'处理源目录迁移失败: {_e}')
+    try:
+        process_orphan_cloud_files(cloud)
+    except Exception as _e:
+        log(f'清理孤立云盘文件失败: {_e}')
     try:
         process_pending_danmaku(cloud)
     except Exception as _e:

@@ -282,20 +282,36 @@ def load_archive_from_d1(src_id):
     return p
 
 
-def save_archive_to_d1(src_id, archive_path, titles=None):
-    """把 yt-dlp archive 文件里的增删记录写回 D1（item_key = 'extractor id' 行）。"""
+def save_archive_to_d1(src_id, archive_path, titles=None, metas=None):
+    """把 yt-dlp archive 文件里的增删记录写回 D1（item_key = 'extractor id' 行）。
+    同时写入视频元数据（title/cover/upload_date/duration），供面板视频列表/详情页显示。"""
     if not Path(archive_path).exists():
         return 0
     titles = titles or {}
+    metas = metas or {}
     n = 0
+    now_str = time.strftime('%Y-%m-%d %H:%M:%S')
     for line in Path(archive_path).read_text(encoding='utf-8').splitlines():
         key = line.strip()
         if not key:
             continue
         vid = key.split()[-1]
-        title = titles.get(vid, '')
-        d1_exec('INSERT OR IGNORE INTO synced_items(source_id,item_key,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?)',
-                (src_id, key, title, 'synced', time.strftime('%Y-%m-%d %H:%M:%S'), time.strftime('%Y-%m-%d %H:%M:%S')))
+        meta = metas.get(vid) or {}
+        title = meta.get('title') or titles.get(vid, '')
+        cover = meta.get('cover') or ''
+        upload_date = meta.get('upload_date') or ''
+        try:
+            duration = int(meta.get('duration') or 0)
+        except Exception:
+            duration = 0
+        d1_exec('INSERT OR IGNORE INTO synced_items(source_id,item_key,title,status,cover,upload_date,duration,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
+                (src_id, key, title, 'synced', cover, upload_date, duration, now_str, now_str))
+        # 更新已有非删除记录的元数据（标题/封面/日期/时长）
+        try:
+            d1_exec("UPDATE synced_items SET title=?, cover=?, upload_date=?, duration=?, updated_at=? WHERE source_id=? AND item_key=? AND status!='deleted'",
+                    (title, cover, upload_date, duration, now_str, src_id, key))
+        except Exception:
+            pass
         n += 1
     return n
 
@@ -1688,12 +1704,21 @@ def main():
                 return new_videos
             # 记录本轮下载视频的 id->标题（供 archive 写回 D1 用，上传后本地文件会删除）
             archive_titles = {}
+            video_metas = {}
             for _jf in out.rglob('*.info.json'):
                 try:
                     _info = json.loads(_jf.read_text(encoding='utf-8'))
                     if _info.get('id'):
-                        archive_titles[str(_info['id'])] = _info.get('title') or ''
-                        lstats['video_titles'].append(_info.get('title') or str(_info['id']))
+                        _vid = str(_info['id'])
+                        archive_titles[_vid] = _info.get('title') or ''
+                        if _vid not in video_metas:
+                            video_metas[_vid] = {
+                                'title': _info.get('title') or '',
+                                'cover': _info.get('thumbnail') or '',
+                                'upload_date': str(_info.get('upload_date') or ''),
+                                'duration': int(_info.get('duration') or 0),
+                            }
+                        lstats['video_titles'].append(_info.get('title') or _vid)
                 except Exception:
                     pass
             new_videos += len(archive_titles)
@@ -1795,7 +1820,7 @@ def main():
             # 清理云盘上该源目录下的空目录（继承 bili-sync-up 逻辑）
             cloud_obj.cleanup_empty_dirs(rel_dir)
             # 把本轮下载的 ID 持久化到 D1（增量去重跨 runner 有效）
-            save_archive_to_d1(src['id'], WORKDIR / f'archive_{src["id"]}.txt', archive_titles)
+            save_archive_to_d1(src['id'], WORKDIR / f'archive_{src["id"]}.txt', archive_titles, video_metas)
             lstats['videos'].append(f'{platform}/{src["name"]}')
         except Exception as e:
             log(f'源 {src["name"]} 处理失败: {e}')

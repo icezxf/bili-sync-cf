@@ -50,6 +50,22 @@ export default {
           return json({ success: true, token: await makeToken(pwd) });
         } catch (e) { return json({ success: false, error: String(e) }, 500); }
       }
+      // 封面/图片代理（<img> 无法带 Authorization，限定域名白名单）
+      if (path === "/api/cover" && method === "GET") {
+        let target = url.searchParams.get("url") || "";
+        if (target.startsWith("http://")) target = "https://" + target.slice(7);
+        try {
+          const u = new URL(target);
+          const hostOk = /(^|\.)(hdslb\.com|bilibili\.com|ytimg\.com|douyinpic\.com|byteimg\.com|tiktokcdn\.com|tiktokcdn-us\.com|ibytedtos\.com|bytecdn\.cn)$/i.test(u.hostname);
+          if (u.protocol !== "https:" || !hostOk) return new Response("bad url", { status: 400 });
+          const r = await fetch(target, { headers: { "Referer": "https://www.bilibili.com/", "User-Agent": "Mozilla/5.0" } });
+          if (!r.ok) return new Response("fetch failed", { status: 502 });
+          const buf = await r.arrayBuffer();
+          return new Response(buf, { headers: { "Content-Type": r.headers.get("content-type") || "image/jpeg", "Cache-Control": "public, max-age=86400" } });
+        } catch {
+          return new Response("error", { status: 400 });
+        }
+      }
       // 校验 token
       const pwd = await getPassword(env);
       if (!(await verifyToken(bearer(request), pwd))) {
@@ -298,14 +314,37 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
   if (path === "/api/videos" && method === "GET") {
     const sid = url.searchParams.get("source_id");
     const q = url.searchParams.get("q") || "";
-    let sql = `SELECT i.*, s.name AS source_name, s.type AS source_type
-               FROM synced_items i LEFT JOIN sources s ON i.source_id=s.id WHERE i.status!='deleted'`;
+    const platform = url.searchParams.get("platform") || "";
+    const status = url.searchParams.get("status") || "";
+    const vidParam = url.searchParams.get("id");
+    const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get("page_size")) || 24));
+    const conds: string[] = ["i.status!='deleted'"];
     const binds: any[] = [];
-    if (sid) { sql += " AND i.source_id=?"; binds.push(sid); }
-    if (q) { sql += " AND i.title LIKE ?"; binds.push(`%${q}%`); }
-    sql += " ORDER BY i.id DESC LIMIT 500";
-    const { results } = await db.prepare(sql).bind(...binds).all();
-    return json({ success: true, data: results });
+    if (vidParam) { conds.push("i.id=?"); binds.push(Number(vidParam)); }
+    if (sid) { conds.push("i.source_id=?"); binds.push(Number(sid)); }
+    if (status) { conds.push("i.status=?"); binds.push(status); }
+    if (q) { conds.push("i.title LIKE ?"); binds.push(`%${q}%`); }
+    if (platform) {
+      const pmap: Record<string, string[]> = {
+        "B站": ["submission", "favorite", "watch_later", "collection", "bangumi"],
+        "YouTube": ["youtube"], "抖音": ["douyin"], "TikTok": ["tiktok"],
+      };
+      const types = pmap[platform] || [];
+      if (types.length) {
+        conds.push("s.type IN (" + types.map(() => "?").join(",") + ")");
+        binds.push(...types);
+      }
+    }
+    const where = " WHERE " + conds.join(" AND ");
+    const totalRow = await db.prepare("SELECT count(*) c FROM synced_items i LEFT JOIN sources s ON i.source_id=s.id" + where).bind(...binds).first<any>();
+    const total = totalRow?.c || 0;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const offset = (page - 1) * pageSize;
+    const { results } = await db.prepare(
+      "SELECT i.*, s.name AS source_name, s.type AS source_type FROM synced_items i LEFT JOIN sources s ON i.source_id=s.id" + where + " ORDER BY i.id DESC LIMIT ? OFFSET ?"
+    ).bind(...binds, pageSize, offset).all();
+    return json({ success: true, data: results, total, page, page_size: pageSize, total_pages: totalPages });
   }
   // 删除单个已同步视频：记录待删除请求（Actions 下次运行删云盘文件+映射）
   if (path.startsWith("/api/videos/") && method === "DELETE") {
@@ -515,6 +554,19 @@ textarea{padding:8px 12px;font-size:14px;border-radius:8px}
   .content{padding:16px 14px 90px}
   .card{padding:16px}
 }
+
+.vgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px}
+.vcard{border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--card);display:flex;flex-direction:column}
+.vcover{aspect-ratio:16/9;background:var(--muted);display:flex;align-items:center;justify-content:center;cursor:pointer;overflow:hidden;font-size:28px}
+.vcover img{width:100%;height:100%;object-fit:cover}
+.vmeta{padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.vtitle{font-weight:600;font-size:14px;line-height:1.4;cursor:pointer;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.vrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.vrow button{height:30px;padding:0 10px;font-size:12px}
+.vrow .badge{margin-right:auto}
+.pager{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:16px}
+.player-wrap{position:relative;width:100%;padding-top:56.25%;margin-bottom:16px;background:#000;border-radius:8px;overflow:hidden}
+.player-wrap iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 </style></head><body>
 <div class="app">
 <aside class="sidebar" id="sidebar">
@@ -541,6 +593,7 @@ const PAGES=[
  {id:'sources',ico:'📺',name:'视频源',title:'视频源',desc:'B站 / YouTube / 抖音 / TikTok',render:renderSources},
  {id:'queue',ico:'📋',name:'任务队列',title:'任务队列',desc:'同步任务记录与云盘文件',render:renderStatus},
  {id:'settings',ico:'⚙️',name:'设置',title:'设置',desc:'凭证、下载、推送、AI等全部配置',render:renderSettings},
+ {id:'video',ico:'🎬',name:'视频详情',title:'视频详情',desc:'视频详情与播放',render:renderVideoDetail},
  {id:'qr',ico:'📱',name:'扫码登录',title:'扫码登录',desc:'移动云盘 / B站扫码授权',render:renderQr},
  {id:'database',ico:'🗄️',name:'数据库管理',title:'数据库管理',desc:'统计与清理',render:renderDatabase},
 ];
@@ -564,7 +617,7 @@ const SETGROUPS=[
  {id:'quick_paths',ico:'📁',name:'快捷路径',fields:[['favorite_quick_path','收藏夹默认路径模板','text','/Downloads/收藏夹/{{name}}'],['collection_quick_path','合集默认路径模板','text','/Downloads/合集/{{name}}'],['submission_quick_path','投稿默认路径模板','text','/Downloads/{{upper_name}}/{{name}}'],['bangumi_quick_path','番剧默认路径模板','text','/Downloads/番剧/{{name}}'],['youtube_quick_path','YouTube默认路径模板','text','/Downloads/YouTube/{{name}}'],['douyin_quick_path','抖音默认路径模板','text','/Downloads/抖音/{{name}}']]},
  {id:'system',ico:'⚙️',name:'系统设置',fields:[['interval','扫描间隔(秒)','number','1200'],['admin_password','登录密码(改后立即生效)','password'],['bind_address','服务端口','text','0.0.0.0:12345'],['upper_path','UP主头像路径','text'],['ffmpeg_path','ffmpeg路径','text'],['cdn_sorting','启用CDN排序','bool'],['scan_deleted_videos','默认扫描已删除','bool'],['ai_subtitle_language','AI字幕语言','text','zh-CN']]},
 ];
-let loggedIn=false,current='dashboard',setGroup='naming',platformFilter='all',videoQ='',ST={},JOBS=[],FILES=[],SOURCES=[],VIDEOS=[],LOGS=[],DBSTATS={},qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
+let loggedIn=false,current='dashboard',setGroup='naming',platformFilter='all',videoQ='',ST={},JOBS=[],FILES=[],SOURCES=[],VIDEOS=[],VIDEOTOTAL=0,VIDEOPAGE=1,VPAGES=1,VIDEOFILTER={q:'',platform:'all',source:'all',status:'all'},CURRENTVIDEO=null,LOGS=[],DBSTATS={},qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function toggleTheme(){const d=document.documentElement.dataset.theme==='dark'?'':'dark';document.documentElement.dataset.theme=d;localStorage.setItem('theme',d)}
 function applyTheme(){let t=ST.theme||'auto';if(t==='auto')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t==='dark'?'dark':''}
@@ -573,6 +626,10 @@ let TOKEN=localStorage.getItem('bscf_token')||'';
 function showLogin(msg){document.getElementById('pages').innerHTML='<div class="card" style="max-width:380px;margin:60px auto"><h2>🔒 登录</h2><p class="muted">'+(msg||'请输入访问密码')+'</p><label>访问密码</label><input id="loginPwd" type="password" placeholder="默认 admin123" onkeydown="if(event.keyCode==13)doLogin()"><button style="margin-top:14px;width:100%" onclick="doLogin()">登录</button></div>'}
 async function doLogin(){const pwd=document.getElementById('loginPwd').value;const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pwd})});const d=await r.json();if(d.success){TOKEN=d.token;localStorage.setItem('bscf_token',TOKEN);loggedIn=true;loadAll()}else{showLogin(d.error||'密码错误')}}
 async function api(p,o){o=o||{};o.headers=o.headers||{};if(typeof Headers==='function'&&!(o.headers instanceof Headers)){}o.headers['Authorization']='Bearer '+TOKEN;const r=await fetch(p,o);const d=await r.json();if(d.unauthorized||r.status===401){loggedIn=false;showLogin(d.error);throw new Error('unauthorized')}return d.data??d}
+async function apiFull(p,o){o=o||{};o.headers=o.headers||{};o.headers['Authorization']='Bearer '+TOKEN;const r=await fetch(p,o);const d=await r.json();if(d.unauthorized||r.status===401){loggedIn=false;showLogin(d.error);throw new Error('unauthorized')}return d}
+async function loadVideos(page){VIDEOPAGE=Math.max(1,page||1);const f=VIDEOFILTER;const p=new URLSearchParams();p.set('page',String(VIDEOPAGE));p.set('page_size','12');if(f.q)p.set('q',f.q);if(f.platform&&f.platform!=='all')p.set('platform',f.platform);if(f.source&&f.source!=='all')p.set('source_id',f.source);if(f.status&&f.status!=='all')p.set('status',f.status);try{const d=await apiFull('/api/videos?'+p.toString());VIDEOS=d.data||[];VIDEOTOTAL=d.total||0;VPAGES=d.total_pages||1;VIDEOPAGE=d.page||1}catch(e){VIDEOS=[];VIDEOTOTAL=0;VPAGES=1}}
+async function videoSearch(page){VIDEOFILTER.q=(document.getElementById('vq')?.value||'').trim();VIDEOFILTER.platform=document.getElementById('vplat')?.value||'all';VIDEOFILTER.source=document.getElementById('vsrc')?.value||'all';VIDEOFILTER.status=document.getElementById('vstatus')?.value||'all';await loadVideos(page||1);renderPage()}
+async function openVideo(id){CURRENTVIDEO=null;try{const d=await apiFull('/api/videos?id='+id+'&page_size=1');CURRENTVIDEO=(d.data||[])[0]||null}catch(e){}if(!CURRENTVIDEO){alert('未找到视频');return}current='video';renderNav();renderPage()}
 const NAV_GROUPS=[
  {title:'总览', ids:['dashboard','logs']},
  {title:'内容管理', ids:['videos','sources']},
@@ -599,6 +656,8 @@ function renderSync(){const last=JOBS[0];return '<div class="card"><h2>🚀 立�
 '<div class="card"><h2>📊 概览</h2><div class="stat"><div class="box"><b>'+SOURCES.length+'</b><span>视频源</span></div><div class="box"><b>'+FILES.length+'</b><span>云盘文件</span></div><div class="box"><b>'+(last?esc(last.status):'-')+'</b><span>最近状态</span></div></div></div>'+
 '<div class="card"><h2>📋 最近任务</h2>'+(JOBS.length?'<table><tr><th>时间</th><th>状态</th><th>触发</th></tr>'+JOBS.slice(0,8).map(j=>'<tr><td>'+esc(j.started_at)+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
 function renderSources(){return '<div class="card"><h2>➕ 添加视频源</h2><div class="hint">填写 ID/链接 即可，名称留空会自动从B站获取；云盘目录留空按平台自动分。</div><div class="row"><select id="sType" onchange="updateSrcHint()"><option value="submission">B站-UP主投稿</option><option value="favorite">B站-收藏夹</option><option value="watch_later">B站-稍后再看</option><option value="collection">B站-合集</option><option value="bangumi">B站-番剧</option><option value="youtube">YouTube</option><option value="douyin">抖音</option><option value="tiktok">TikTok</option></select><input id="sId" placeholder="源ID/链接" oninput="updateSrcHint()"><input id="sName" placeholder="源名称（留空自动获取）"></div><div class="hint" id="srcHint"></div><div class="row"><input id="sCloudDir" placeholder="云盘目录（可选）"><div class="act"><button class="ghost" onclick="resolveNameBtn()">获取名称</button></div><div class="act"><button onclick="addSource()">添加</button></div></div></div>'+
+'<div class="card"><h2>📦 批量添加</h2><p class="muted">每行一个：type,源ID/链接,名称(可空)。例如：submission,2, 或 favorite,123456</p><textarea id="bulkSrc" placeholder="submission,2
+favorite,123456,我的收藏夹"></textarea><div style="margin-top:10px"><button onclick="bulkAddSources()">批量添加</button></div></div>'+
 '<div class="card"><h2>📺 视频源列表</h2>'+(SOURCES.length?'<table><tr><th>平台/类型</th><th>名称</th><th>云盘目录</th><th>状态</th><th>操作</th></tr>'+SOURCES.map(s=>'<tr><td>'+esc(s.type)+'</td><td>'+esc(s.name)+'</td><td class="muted">'+esc(s.cloud_dir||(platformName(s.type)+' / '+s.name))+'</td><td>'+(s.enabled?'<span class="badge ok">启用</span>':'<span class="badge">停用</span>')+'</td><td><button class="ghost" onclick="editSource('+s.id+')">编辑</button> <button class="danger" onclick="delSource('+s.id+')">删</button></td></tr>').join('')+'</table>':'<p class="muted">还没有视频源</p>')+'</div><div id="editBox"></div>'}
 function platformName(t){return ['submission','favorite','watch_later','collection','bangumi'].includes(t)?'B站':t==='youtube'?'YouTube':t==='douyin'?'抖音':t==='tiktok'?'TikTok':t}
 function renderSettings(){const g=SETGROUPS.find(x=>x.id===setGroup)||SETGROUPS[0];return '<div class="setlayout" style="display:flex;gap:16px"><div class="setnav" style="width:150px;flex-shrink:0">'+SETGROUPS.map(x=>'<div class="nav-item '+(x.id===setGroup?'active':'')+'" onclick="setGroup=\\''+x.id+'\\';renderPage()"><span class="ico">'+x.ico+'</span>'+x.name+'</div>').join('')+'</div>'+
@@ -616,23 +675,45 @@ async function showJobLogs(id){const box=document.getElementById('jobLogBox');if
 function renderStatus(){return '<div class="card"><h2>📋 任务记录</h2>'+(JOBS.length?'<table><tr><th>ID</th><th>状态</th><th>触发</th><th>开始</th><th>结束</th><th>结果</th><th></th></tr>'+JOBS.map(j=>'<tr><td>'+j.id+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td><td>'+esc(j.started_at||'-')+'</td><td>'+esc(j.finished_at||'-')+'</td><td class="muted">'+esc(jobSummary(j))+'</td><td><button class="ghost" onclick="showJobLogs('+j.id+')">日志</button></td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
 '<div id="jobLogBox"></div>'+
 '<div class="card"><h2>☁️ 云盘文件（最近100）</h2>'+(FILES.length?'<table><tr><th>文件名</th><th>云盘目录</th><th>大小</th></tr>'+FILES.map(f=>'<tr><td>'+esc(f.file_name)+'</td><td>'+esc(f.remote_path)+'</td><td>'+(f.size?Math.round(f.size/1024/1024)+'MB':'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
-function renderVideos(){const list=VIDEOS.filter(v=>platformFilter==='all'||platformName(v.source_type)===platformFilter);
-return '<div class="card"><h2>🎞️ 已同步视频（'+list.length+'）</h2><div class="row"><input id="vq" placeholder="搜索标题" value="'+esc(videoQ)+'" onkeydown="if(event.keyCode==13)searchVideos()"><select id="vplat" onchange="platformFilter=this.value;renderPage()"><option value="all"'+(platformFilter==='all'?' selected':'')+'>全部平台</option>'+['B站','YouTube','抖音','TikTok'].map(p=>'<option value="'+p+'" '+(platformFilter===p?'selected':'')+'>'+p+'</option>').join('')+'</select><div class="act"><button onclick="searchVideos()">搜索</button></div></div>'+
-'<table style="margin-top:12px"><tr><th>标题</th><th>来源</th><th>状态</th><th>时间</th><th></th></tr>'+list.slice(0,200).map(v=>'<tr><td>'+esc(v.title||'-')+'</td><td>'+esc(v.source_name||'-')+'</td><td><span class="badge '+(v.status==='synced'?'ok':'bad')+'">'+esc(v.status)+'</span></td><td>'+esc(v.created_at||'-')+'</td><td><button class="danger" onclick="delVideo('+v.id+')">删视频</button></td></tr>').join('')+'</table>'+(list.length?'':'<p class="muted">暂无视频记录</p>')+'</div>'}
+function renderVideos(){return '<div class="card"><h2>🎞️ 已同步视频（'+VIDEOTOTAL+'）</h2>'+
+'<div class="row">'+
+'<input id="vq" placeholder="搜索标题" value="'+esc(VIDEOFILTER.q)+'" onkeydown="if(event.key===\'Enter\')videoSearch(1)">'+
+'<select id="vplat" onchange="videoSearch(1)">'+['all','B站','YouTube','抖音','TikTok'].map(p=>'<option value="'+p+'"'+(VIDEOFILTER.platform===p?' selected':'')+'>'+(p==='all'?'全部平台':p)+'</option>').join('')+'</select>'+
+'<select id="vsrc" onchange="videoSearch(1)"><option value="all">全部源</option>'+SOURCES.map(s=>'<option value="'+s.id+'"'+(String(VIDEOFILTER.source)===String(s.id)?' selected':'')+'>'+esc(s.name)+'</option>').join('')+'</select>'+
+'<select id="vstatus" onchange="videoSearch(1)">'+['all','synced','pending','failed'].map(st=>'<option value="'+st+'"'+(VIDEOFILTER.status===st?' selected':'')+'>'+(st==='all'?'全部状态':st)+'</option>').join('')+'</select>'+
+'<div class="act"><button onclick="videoSearch(1)">搜索</button></div></div>'+
+(VIDEOS.length?'<div class="vgrid" style="margin-top:16px">'+VIDEOS.map(v=>'<div class="vcard"><div class="vcover" onclick="openVideo('+v.id+')">'+(v.cover?'<img src="/api/cover?url='+encodeURIComponent(v.cover)+'" loading="lazy" alt="">':'<span>🎬</span>')+'</div><div class="vmeta"><div class="vtitle" onclick="openVideo('+v.id+')">'+esc(v.title||'-')+'</div><div class="muted">'+esc(v.source_name||'-')+(v.upload_date?' · '+esc(String(v.upload_date)):'')+(v.duration?' · '+Math.round(v.duration/60)+'分钟':'')+'</div><div class="vrow"><span class="badge '+(v.status==='synced'?'ok':'bad')+'">'+esc(v.status)+'</span><button class="ghost" onclick="openVideo('+v.id+')">详情</button><button class="danger" onclick="delVideo('+v.id+')">删视频</button></div></div></div>').join('')+'</div>':'<p class="muted" style="margin-top:16px">暂无视频记录</p>')+
+'<div class="pager">'+(VIDEOPAGE>1?'<button class="ghost" onclick="loadVideos('+(VIDEOPAGE-1)+').then(renderPage)">上一页</button>':'')+'<span class="muted">第 '+VIDEOPAGE+' / '+VPAGES+' 页 · 共 '+VIDEOTOTAL+' 条</span>'+(VIDEOPAGE<VPAGES?'<button class="ghost" onclick="loadVideos('+(VIDEOPAGE+1)+').then(renderPage)">下一页</button>':'')+'</div>'+
+'</div>'}
+function renderVideoDetail(){const v=CURRENTVIDEO;if(!v)return '<div class="card"><p class="muted">未选择视频</p></div>';
+const raw=String(v.item_key||'');const vid=raw.split(' ').pop()||'';
+const isBili=['submission','favorite','watch_later','collection','bangumi'].includes(v.source_type);
+let player='';
+if(isBili&&/^BV/.test(vid))player='<iframe class="player" src="https://player.bilibili.com/player.html?bvid='+encodeURIComponent(vid)+'&page=1&autoplay=0" allowfullscreen></iframe>';
+else if(v.source_type==='youtube')player='<iframe class="player" src="https://www.youtube.com/embed/'+encodeURIComponent(vid)+'?autoplay=0" allowfullscreen></iframe>';
+let orig='';
+if(v.source_type==='youtube')orig='https://www.youtube.com/watch?v='+encodeURIComponent(vid);
+else if(isBili)orig='https://www.bilibili.com/video/'+encodeURIComponent(vid);
+return '<div class="card"><h2><button class="ghost" onclick="go(\'videos\')">← 返回</button> '+esc(v.title||'')+'</h2>'+
+(player?'<div class="player-wrap">'+player+'</div>':'')+
+'<div class="row" style="align-items:stretch">'+(v.cover?'<div style="flex:0 0 220px"><img src="/api/cover?url='+encodeURIComponent(v.cover)+'" style="width:220px;border-radius:8px"></div>':'')+
+'<div style="flex:1;min-width:220px"><table><tr><th>来源</th><td>'+esc(v.source_name||'-')+'</td></tr><tr><th>视频ID</th><td>'+esc(vid)+'</td></tr><tr><th>状态</th><td>'+esc(v.status)+'</td></tr><tr><th>发布日期</th><td>'+esc(v.upload_date||'-')+'</td></tr><tr><th>时长</th><td>'+(v.duration?Math.round(v.duration/60)+' 分钟':'-')+'</td></tr><tr><th>同步时间</th><td>'+esc(v.created_at||'-')+'</td></tr></table>'+
+'<div style="margin-top:12px">'+(orig?'<a class="btn-outline" target="_blank" rel="noreferrer" href="'+orig+'">打开原视频</a> ':'')+'<button class="danger" onclick="delVideo('+v.id+')">删除视频</button></div></div></div></div>'}
 function renderLogs(){return '<div class="card"><h2>📄 同步日志（'+LOGS.length+'）</h2><button class="ghost" onclick="loadAll()">刷新</button><div style="margin-top:12px;max-height:600px;overflow:auto;font-family:monospace;font-size:12px;line-height:1.7">'+LOGS.map(l=>'<div><span class="muted">'+esc(l.created_at||'')+'</span> '+esc(l.message)+'</div>').join('')+'</div>'+(LOGS.length?'':'<p class="muted">暂无日志，跑一次同步后会有</p>')+'</div>'}
 function renderDatabase(){const d=DBSTATS||{};return '<div class="card"><h2>🗄️ 数据统计</h2><div class="stat"><div class="box"><b>'+(d.sources||0)+'</b><span>视频源</span></div><div class="box"><b>'+(d.videos||0)+'</b><span>视频记录</span></div><div class="box"><b>'+(d.files||0)+'</b><span>云盘映射</span></div><div class="box"><b>'+(d.jobs||0)+'</b><span>任务记录</span></div><div class="box"><b>'+(d.logs||0)+'</b><span>日志</span></div></div></div>'+
 '<div class="card"><h2>🧹 清理</h2><p class="muted">清理只删本项目的记录，不动云盘文件。</p><button class="ghost" onclick="cleanDB(LOG)">清理日志</button> <button class="ghost" onclick="cleanDB(JOB)">清理任务记录</button> <button class="ghost" onclick="cleanDB(ORPHAN)">清理孤立视频记录</button> <button class="danger" onclick="cleanDB(ALL)">全部清理</button></div>'}
 async function searchVideos(){videoQ=document.getElementById('vq').value;platformFilter=document.getElementById('vplat').value;const v=await api('/api/videos?q='+encodeURIComponent(videoQ));VIDEOS=v||[];renderPage()}
-async function delVideo(id){if(!confirm('删除该视频？会删除云盘文件（下次同步时执行）'))return;const d=await api('/api/videos/'+id,{method:'DELETE'});if(d&&d.message)alert(d.message);loadAll()}
+async function delVideo(id){if(!confirm('删除该视频？会删除云盘文件（下次同步时执行）'))return;const d=await api('/api/videos/'+id,{method:'DELETE'});if(d&&d.message)alert(d.message);if(current==='video'){current='videos';CURRENTVIDEO=null}loadAll()}
 async function cleanDB(code){const map={LOG:'logs',JOB:'jobs',ORPHAN:'orphan_files',ALL:'all'};const what=map[code];if(!what||!confirm('确认清理？此操作不可撤销'))return;const d=await api('/api/db/clean',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({what:what})});alert(d.message||'完成');loadAll()}
 
-async function loadAll(){const [s,j,f,src,v,l,ds]=await Promise.all([api('/api/settings'),api('/api/jobs'),api('/api/cloud-files'),api('/api/sources'),api('/api/videos'),api('/api/logs'),api('/api/db/stats')]);ST=s||{};JOBS=j||[];FILES=f||[];SOURCES=src||[];VIDEOS=v||[];LOGS=l||[];DBSTATS=ds||{};applyTheme();renderPage()}
+async function loadAll(){const [s,j,f,src,l,ds]=await Promise.all([api('/api/settings'),api('/api/jobs'),api('/api/cloud-files'),api('/api/sources'),api('/api/logs'),api('/api/db/stats')]);ST=s||{};JOBS=j||[];FILES=f||[];SOURCES=src||[];LOGS=l||[];DBSTATS=ds||{};applyTheme();await loadVideos(VIDEOPAGE);renderPage()}
 async function triggerSync(){document.getElementById('syncMsg').textContent='触发中...';const d=await api('/api/sync/trigger',{method:'POST'});document.getElementById('syncMsg').textContent=d.message||d.error||'';setTimeout(loadAll,800)}
 const SRC_HINTS={submission:'UP主投稿：填 UP主空间链接（space.bilibili.com/12345）或 mid 数字',favorite:'收藏夹：填收藏夹链接（.../favlist?fid=123）或 media_id 数字',watch_later:'稍后再看：无需填 ID，直接添加',collection:'合集：填含 mid 与 sid 的合集链接（space.bilibili.com/xxx/channel/collectiondetail?sid=yyy）',bangumi:'番剧：填 ss 号（如 ss12345）或番剧链接',youtube:'YouTube：填频道/播放列表/视频链接（自动取标题名称）',douyin:'抖音：填主页/视频链接',tiktok:'TikTok：填链接或用户名'};
 function updateSrcHint(){const t=document.getElementById('sType').value;const el=document.getElementById('srcHint');if(el)el.textContent=SRC_HINTS[t]||''}
 async function resolveNameBtn(){const type=document.getElementById('sType').value;const sid=document.getElementById('sId').value.trim();if(!sid&&type!=='watch_later'){alert('请先填写源ID/链接');return}try{const d=await api('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name){document.getElementById('sName').value=d.name;updateSrcHint();document.getElementById('srcHint').textContent='已获取名称：'+d.name}else{alert('获取失败：'+(d&&d.error||'未知错误'))}}catch(e){alert('获取失败：'+e)}}
 function quickPathFor(type,name){const map={submission:'submission_quick_path',favorite:'favorite_quick_path',collection:'collection_quick_path',bangumi:'bangumi_quick_path',youtube:'youtube_quick_path',douyin:'douyin_quick_path'};const k=map[type];const tpl=k?(ST[k]||''):'';if(!tpl)return '';return tpl.replace(/\{\{name\}\}/g,name||'').replace(/\{\{upper_name\}\}/g,'').replace(/\/+/g,'/').replace(/^\/+|\/+$/g,'')}
 async function addSource(){const type=document.getElementById('sType').value;const sid=document.getElementById('sId').value.trim();let name=document.getElementById('sName').value.trim();if(!name&&(sid||type==='watch_later')){try{const d=await api('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name)name=d.name}catch(e){}}if(!name&&type==='watch_later')name='稍后再看';if(!name){alert('无法自动获取名称，请手动填写源名称');return}const cd=document.getElementById('sCloudDir').value.trim()||quickPathFor(type,name);await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,name:name,source_id:sid,cloud_dir:cd,enabled:true})});loadAll()}
+async function bulkAddSources(){const el=document.getElementById('bulkSrc');const lines=(el?el.value:'').split(/\n/).map(x=>x.trim()).filter(Boolean);let ok=0,fail=0;for(const line of lines){const parts=line.split(/[,\t]/).map(x=>x.trim());const type=parts[0];const sid=parts[1]||'';let name=parts[2]||'';if(!type)continue;if(!name&&type!=='watch_later'){try{const d=await apiFull('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name)name=d.name}catch(e){}}if(!name&&type==='watch_later')name='稍后再看';if(!name){fail++;continue}const cd=quickPathFor(type,name);try{await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,name:name,source_id:sid,cloud_dir:cd,enabled:true})});ok++}catch(e){fail++}}alert('批量添加完成：成功 '+ok+'，失败 '+fail);loadAll()}
 async function delSource(id){if(!confirm('删除该视频源？'))return;await fetch('/api/sources/'+id,{method:'DELETE'});loadAll()}
 function editSource(id){const s=SOURCES.find(x=>x.id===id);if(!s)return;let p={};try{p=JSON.parse(s.property||'{}')}catch{}
 const cb=(k,label)=>'<label class="row" style="margin:8px 0"><input type="checkbox" id="e_'+k+'" '+(s[k]?'checked':'')+' style="width:auto"> '+label+'</label>';

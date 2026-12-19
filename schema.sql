@@ -66,8 +66,11 @@ CREATE TABLE IF NOT EXISTS synced_items (
   source_id INTEGER NOT NULL,
   item_key TEXT NOT NULL,          -- BVID / 外源视频ID
   title TEXT,
-  status TEXT NOT NULL DEFAULT 'synced',  -- synced / pending / failed
+  status TEXT NOT NULL DEFAULT 'synced',  -- synced / pending / failed / deleted
   remote_dir TEXT,
+  cover TEXT,                      -- 封面 URL（视频列表/详情页）
+  upload_date TEXT,                -- 发布日期 YYYYMMDD
+  duration INTEGER,                -- 时长（秒）
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(source_id, item_key)

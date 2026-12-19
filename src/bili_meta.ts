@@ -148,7 +148,17 @@ export async function searchBili(type: string, keyword: string, cookie = ''): Pr
     : { search_type: st, keyword, page: 1, page_size: 20, platform: 'pc' };
   const qs = encWbi(params, imgKey, subKey);
   const j = await biliApi('/x/web-interface/search/type?' + qs, cookie);
-  const arr = j?.data?.result || [];
+  let arr = j?.data?.result || [];
+  if (!arr.length) {
+    // 兜底：搜索聚合接口（部分类型在 type 接口返回空）
+    try {
+      const qs2 = encWbi({ keyword, page: 1, page_size: 20 }, imgKey, subKey);
+      const j2 = await biliApi('/x/web-interface/search/all/v2?' + qs2, cookie);
+      const groups = j2?.data?.result || [];
+      const g = groups.find((x: any) => x && x.result_type === 'media_bangumi');
+      if (g && Array.isArray(g.data) && g.data.length) arr = g.data;
+    } catch {}
+  }
   if (type === 'bangumi') {
     return arr.map((x: any) => ({ ssid: x.season_id, name: String(x.title || '').replace(/<[^>]+>/g, ''), cover: x.cover || '', eps: x.ep_size || 0, desc: String(x.desc || '').slice(0, 120) }));
   }

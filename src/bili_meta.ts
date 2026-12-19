@@ -1,11 +1,10 @@
 /** 通过 B站 API 解析视频源名称（对齐 bili-sync-up 的添加源自动填充名称） */
 import { directTlsRequest } from './socks_http';
 
-async function biliApi(path: string): Promise<any> {
-  const res = await directTlsRequest('api.bilibili.com', path, 'GET', {
-    Referer: 'https://www.bilibili.com/',
-    Origin: 'https://www.bilibili.com',
-  }, undefined, 15000);
+async function biliApi(path: string, cookie = ''): Promise<any> {
+  const hdrs: Record<string, string> = { Referer: 'https://www.bilibili.com/', Origin: 'https://www.bilibili.com' };
+  if (cookie) hdrs['Cookie'] = cookie;
+  const res = await directTlsRequest('api.bilibili.com', path, 'GET', hdrs, undefined, 15000);
   if (res.status !== 200) throw new Error(`B站接口 HTTP ${res.status}`);
   let j: any;
   try {
@@ -76,10 +75,10 @@ export async function resolveSourceName(type: string, rawId: string): Promise<st
 }
 
 /** 获取 B站视频分P列表（详情页用） */
-export async function getBiliVideoPages(bvid: string): Promise<any> {
+export async function getBiliVideoPages(bvid: string, cookie = ''): Promise<any> {
   const m = /BV[0-9A-Za-z]{10}/.exec(bvid || '');
   if (!m) throw new Error('无效的 BV 号');
-  const j = await biliApi(`/x/web-interface/view?bvid=${m[0]}`);
+  const j = await biliApi(`/x/web-interface/view?bvid=${m[0]}`, cookie);
   const d = j?.data || {};
   return {
     bvid: d.bvid || m[0],

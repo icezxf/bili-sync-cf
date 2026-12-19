@@ -107,7 +107,22 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
   if (path === "/api/bili/pages" && method === "GET") {
     const bvid = url.searchParams.get("bvid") || "";
     try {
-      const d = await getBiliVideoPages(bvid);
+      // 带 D1 里保存的 B站 Cookie，降低 412 风险
+      let cookie = "";
+      try {
+        const rows = (await db.prepare("SELECT key,value FROM settings WHERE key IN ('sessdata','bili_jct','buvid3','buvid4','dedeuserid','dedeuserid_ck_md5','ac_time_value')").all()).results as any[];
+        const kv: Record<string, string> = {};
+        for (const r of rows) { try { kv[r.key] = String(JSON.parse(r.value)); } catch { kv[r.key] = String(r.value); } }
+        const parts: string[] = [];
+        if (kv.sessdata) parts.push("SESSDATA=" + kv.sessdata);
+        if (kv.bili_jct) parts.push("bili_jct=" + kv.bili_jct);
+        if (kv.buvid3) parts.push("buvid3=" + kv.buvid3);
+        if (kv.buvid4) parts.push("buvid4=" + kv.buvid4);
+        if (kv.dedeuserid) parts.push("DedeUserID=" + kv.dedeuserid);
+        if (kv.dedeuserid_ck_md5) parts.push("DedeUserID__ckMd5=" + kv.dedeuserid_ck_md5);
+        cookie = parts.join("; ");
+      } catch {}
+      const d = await getBiliVideoPages(bvid, cookie);
       return json({ success: true, data: d });
     } catch (e) {
       return json({ success: false, error: e instanceof Error ? e.message : String(e) }, 500);

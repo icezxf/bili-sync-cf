@@ -977,6 +977,9 @@ def filter_charge_videos(out, src):
         return 0
     if src.get('download_charge_videos'):
         return 0
+    if src.get('type') == 'bangumi' or src.get('type') == 'manga':
+        # 番剧/漫画充电逻辑不同：yt-dlp info 已带 is_upower_exclusive；走前置过滤
+        pass
     removed_ids = set()
     removed = 0
     for jf in list(out.rglob('*.info.json')):
@@ -1260,7 +1263,7 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
     """扫描源侧已删除视频：yt-dlp 列出源当前视频ID，与 synced_items 对比，
     删除源里已不存在但云盘还留着的视频（对齐 bili-sync-up 的 scan_deleted_videos）。"""
     # 只支持可全量枚举的源；增量/缓存类源跳过（与 bili-sync-up 一致）
-    if src.get('type') in ('watch_later', 'collection', 'favorite', 'submission', 'youtube', 'bangumi'):
+    if src.get('type') in ('watch_later', 'collection', 'favorite', 'submission', 'youtube', 'bangumi', 'pugv', 'manga'):
         pass  # 这些可枚举
     else:
         return
@@ -2023,7 +2026,7 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
         except Exception:
             prop = {}
     # 是否处理整个播放列表
-    is_list = src.get('type') in ('submission', 'favorite', 'watch_later', 'collection', 'youtube', 'bangumi')
+    is_list = src.get('type') in ('submission', 'favorite', 'watch_later', 'collection', 'youtube', 'bangumi', 'pugv', 'manga')
     # 增量：从 D1 加载已同步 ID 生成 archive 文件
     archive = load_archive_from_d1(src['id'])
     # 命名模板对齐 bili-sync-up：文件夹=video_name，文件名=page_name

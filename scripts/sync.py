@@ -1169,23 +1169,34 @@ def generate_nfo_and_covers(local_dir, src=None):
     # 封面图处理：-thumb.jpg / -fanart.jpg / poster.jpg(2:3) / folder.jpg
     def _write_jpg(src, dst, scale=None):
         try:
+            # 已存在的目标必须是非空文件，否则视为坏文件重新生成
             if dst.exists():
-                return True
+                if dst.stat().st_size > 0:
+                    return True
+                try:
+                    dst.unlink()
+                except Exception:
+                    pass
+            if not src.exists() or src.stat().st_size == 0:
+                return False
             ff = (SETTINGS.get('ffmpeg_path') or '').strip() or shutil.which('ffmpeg')
             if ff:
                 _cmd = [ff, '-y', '-loglevel', 'error', '-i', str(src)]
                 if scale:
                     _cmd += ['-vf', 'scale=' + scale]
-                _cmd += [str(dst)]
+                _cmd += ['-q:v', '3', str(dst)]
                 try:
                     r = subprocess.run(_cmd, capture_output=True, timeout=90)
-                    if r.returncode == 0 and dst.exists():
+                    if r.returncode == 0 and dst.exists() and dst.stat().st_size > 0:
                         return True
+                    if r.returncode != 0:
+                        log(f'封面转换失败 {src.name}: {(r.stderr or b"")[-120:].decode("utf-8", "ignore")}')
                 except Exception:
                     pass
+            # 兜底：源本身就是 jpg 时直接复制
             if src.suffix.lower() in ('.jpg', '.jpeg'):
                 dst.write_bytes(src.read_bytes())
-                return True
+                return dst.stat().st_size > 0
         except Exception:
             pass
         return False
@@ -3283,6 +3294,38 @@ def _protected_source_rel_dirs():
     return sorted(dirs, key=len, reverse=True)
 
 
+def _clean_zero_byte_cloud_files(cloud):
+    """删除云盘上0字节的坏封面文件（历史 bug 产物），让媒体库不再读取到空图。"""
+    try:
+        rows = (d1_exec("SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE size=0 AND (file_name LIKE '%.jpg' OR file_name LIKE '%.png' OR file_name LIKE '%.webp')").get('result') or [{}])[0].get('results') or []
+    except Exception:
+        rows = []
+    if not rows:
+        return 0
+    fids = [str(r.get('remote_file_id')) for r in rows if r.get('remote_file_id')]
+    dirs = set()
+    try:
+        if fids:
+            cloud.remove(fids)
+            time.sleep(1.5)
+    except Exception as e:
+        log(f'删除0字节封面失败: {e}')
+    for r in rows:
+        try:
+            d1_exec('DELETE FROM cloud_files WHERE id=?', (r.get('id'),))
+        except Exception:
+            pass
+        if r.get('remote_path'):
+            dirs.add(str(r.get('remote_path')))
+    for d in sorted(dirs, key=lambda x: len(str(x)), reverse=True):
+        try:
+            cloud.cleanup_empty_dirs(d)
+        except Exception:
+            pass
+    log(f'清理0字节坏封面 {len(rows)} 个')
+    return len(rows)
+
+
 def process_orphan_cloud_files(cloud):
     """清理历史已删源的孤立云盘文件（不在任何现有源目录下、也不在待迁移目录下）。"""
     protected = _protected_source_rel_dirs()
@@ -3592,6 +3635,10 @@ def main():
         process_orphan_cloud_files(cloud)
     except Exception as _e:
         log(f'清理孤立云盘文件失败: {_e}')
+    try:
+        _clean_zero_byte_cloud_files(cloud)
+    except Exception as _e:
+        log(f'清理0字节云盘文件失败: {_e}')
     try:
         process_pending_file_uploads(cloud)
     except Exception as _e:
@@ -3918,9 +3965,12 @@ def main():
                         _vk = _vid
                         _vk_len = len(_b)
                 if _vk is None:
-                    _dv = _dir_vids.get(str(f.parent))
-                    if _dv and len(_dv) == 1:
-                        _vk = next(iter(_dv))
+                    _generic = (f.name in ('tvshow.nfo', 'season.nfo', 'poster.jpg', 'folder.jpg', 'fanart.jpg', 'landscape.jpg')
+                                or bool(__import__('re').match(r'Season\d+[-_]', f.name)))
+                    if not _generic:
+                        _dv = _dir_vids.get(str(f.parent))
+                        if _dv and len(_dv) == 1:
+                            _vk = next(iter(_dv))
                 if _vk and _vk in _task_vids:
                     _st = _task_status_cache.get(_vk)
                     if _st is None:

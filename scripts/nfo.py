@@ -59,6 +59,29 @@ def _date(uploaded):
     return ''
 
 
+def _apply_nfo_format(lines, kind, cfg):
+    """nfo_format_type: simple 精简字段；kodi/detailed 保持完整输出。"""
+    fmt = str((cfg or {}).get('nfo_format_type') or 'kodi').strip().lower()
+    if fmt != 'simple':
+        return lines
+    allowed = {
+        'movie': {'movie', 'title', 'originaltitle', 'year', 'premiered', 'aired', 'runtime', 'plot', 'uniqueid', 'id', 'thumb'},
+        'episodedetails': {'episodedetails', 'title', 'season', 'episode', 'showtitle', 'aired', 'runtime', 'plot', 'uniqueid', 'thumb'},
+        'tvshow': {'tvshow', 'title', 'originaltitle', 'showtitle', 'year', 'premiered', 'plot', 'thumb', 'fanart'},
+        'season': {'season', 'title', 'seasonnumber', 'showtitle', 'year', 'premiered', 'plot'},
+    }.get(kind, set())
+    out = []
+    for ln in lines:
+        st = ln.strip()
+        if st.startswith('<?xml'):
+            out.append(ln)
+            continue
+        m = re.match(r'</?([a-zA-Z][a-zA-Z0-9_]*)\b', st)
+        if m and (m.group(1) in allowed):
+            out.append(ln)
+    return out
+
+
 def movie_nfo(info, cfg=None):
     """电影/普通视频 NFO（增强版）"""
     cfg = cfg or {}
@@ -148,6 +171,7 @@ def movie_nfo(info, cfg=None):
             lines.append(f'    <thumb>{_x(_face)}</thumb>')
         lines.append('  </actor>')
     lines.append('</movie>')
+    lines = _apply_nfo_format(lines, 'movie', cfg)
     return '\n'.join(lines) + '\n'
 
 
@@ -216,6 +240,7 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
             lines.append(f'    <thumb>{_x(_face)}</thumb>')
         lines.append('  </actor>')
     lines.append('</episodedetails>')
+    lines = _apply_nfo_format(lines, 'episodedetails', cfg)
     return '\n'.join(lines) + '\n'
 
 
@@ -264,6 +289,7 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
             lines.append(f'    <thumb>{_x(uploader_face)}</thumb>')
         lines.append('  </actor>')
     lines.append('</tvshow>')
+    lines = _apply_nfo_format(lines, 'tvshow', cfg)
     return '\n'.join(lines) + '\n'
 
 
@@ -285,6 +311,7 @@ def season_nfo(show_name, season, intro, uploaded, cfg=None, rating=''):
     if _mpaa:
         lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
     lines.append('</season>')
+    lines = _apply_nfo_format(lines, 'season', cfg)
     return '\n'.join(lines) + '\n'
 
 

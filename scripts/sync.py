@@ -3080,28 +3080,38 @@ def process_pending_source_deletions(cloud):
         rel = (r.get('rel_dir') or '').strip()
         try:
             maps = []
+            _nested_others = []
             if rel:
                 _others = [x for x in _all_source_rel_dirs() if x and (x == rel or x.startswith(rel + '/') or rel.startswith(x + '/'))]
-                if _others:
-                    log(f'源删除清理跳过整目录(与其他源共享/嵌套): {r.get("name") or rel} {rel} <-> {_others[:3]}；单视频删除队列仍会处理')
+                if any(x == rel for x in _others) or any(rel.startswith(x + '/') for x in _others):
+                    log(f'源删除清理跳过整目录(完全共享/本源在其它源目录内): {r.get("name") or rel} {rel} <-> {_others[:3]}；单视频删除队列仍会处理')
                     d1_exec('DELETE FROM pending_source_deletions WHERE id=?', (r.get('id'),))
                     continue
+                _nested_others = [x for x in _others if x.startswith(rel + '/')]
                 maps = (d1_exec('SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?', (rel, rel + '/%')).get('result') or [{}])[0].get('results') or []
+                if _nested_others:
+                    maps = [m for m in maps if not any((str(m.get('remote_path') or '') == p or str(m.get('remote_path') or '').startswith(p + '/')) for p in _nested_others)]
+                    log(f'源删除清理：保留嵌套的其他源目录 {_nested_others[:3]}，删除本源其它文件 {len(maps)} 个')
             fids = [m.get('remote_file_id') for m in maps if m.get('remote_file_id')]
             if fids:
                 cloud.remove(fids)
                 time.sleep(1.5)
+            _dirs = set()
             for m in maps:
+                if m.get('remote_path'):
+                    _dirs.add(str(m.get('remote_path')))
                 d1_exec('DELETE FROM cloud_files WHERE id=?', (m.get('id'),))
                 try:
                     d1_exec('DELETE FROM danmaku_refresh WHERE item_key=?', (str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or ''),))
                 except Exception:
                     pass
             if rel:
+                _dirs.add(rel)
+            for _d in sorted(_dirs, key=lambda x: len(str(x)), reverse=True):
                 try:
-                    cloud.cleanup_empty_dirs(rel)
+                    cloud.cleanup_empty_dirs(_d)
                 except Exception as e:
-                    log(f'清理源目录空目录失败 {rel}: {e}')
+                    log(f'清理源目录空目录失败 {_d}: {e}')
             d1_exec('DELETE FROM pending_source_deletions WHERE id=?', (r.get('id'),))
             total += len(fids)
             log(f"源删除清理: {r.get('name') or rel} 删除云盘文件 {len(fids)} 个, 目录 {rel}")

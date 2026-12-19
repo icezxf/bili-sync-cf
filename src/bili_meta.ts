@@ -185,6 +185,7 @@ export async function searchBiliRaw(type: string, keyword: string, cookie = ''):
     code: j?.code, message: j?.message, dataKeys: Object.keys(j?.data || {}),
     resultLen: Array.isArray(j?.data?.result) ? j.data.result.length : -1,
     allCode: j2?.code, allTypes: (j2?.data?.result || []).map((x: any) => x?.result_type),
+    groups: (j2?.data?.result || []).map((x: any) => ({ t: x?.result_type, len: Array.isArray(x?.data) ? x.data.length : -1, keys: x && x.data && x.data[0] ? Object.keys(x.data[0]).slice(0, 8) : [] })),
     paged: !!nav?.data?.wbi_img,
   };
 }

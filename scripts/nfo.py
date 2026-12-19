@@ -78,7 +78,12 @@ def movie_nfo(info, cfg=None):
         for c in list(dict.fromkeys([_clean(x) for x in cats if _clean(x)]))[:10]:
             lines.append(f'  <genre>{_x(c)}</genre>')
     if include_actor and uploader:
-        lines.append(f'  <actor><name>{_x(uploader)}</name></actor>')
+        _face = info.get('uploader_face') or info.get('uploader_thumb') or ''
+        lines.append('  <actor>')
+        lines.append(f'    <name>{_x(uploader)}</name>')
+        if _face:
+            lines.append(f'    <thumb>{_x(_face)}</thumb>')
+        lines.append('  </actor>')
     lines.append('</movie>')
     return '\n'.join(lines) + '\n'
 
@@ -111,14 +116,20 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
     if thumb:
         lines.append(f'  <thumb>{_x(thumb)}</thumb>')
     if cfg.get('nfo_include_actor_info', True) and uploader:
-        lines.append(f'  <actor><name>{_x(uploader)}</name></actor>')
+        _face = info.get('uploader_face') or info.get('uploader_thumb') or ''
+        lines.append('  <actor>')
+        lines.append(f'    <name>{_x(uploader)}</name>')
+        if _face:
+            lines.append(f'    <thumb>{_x(_face)}</thumb>')
+        lines.append('  </actor>')
     lines.append('</episodedetails>')
     return '\n'.join(lines) + '\n'
 
 
-def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='', cfg=None):
+def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='', cfg=None, uploader_face=''):
     """剧集总信息 tvshow.nfo"""
-    return '\n'.join([
+    cfg = cfg or {}
+    lines = [
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
         '<tvshow>',
         f'  <title>{_x(_clean(show_name))}</title>',
@@ -129,10 +140,19 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
         f'  <premiered>{_date(uploaded)}</premiered>',
         f'  <plot>{_cdata(_clean(intro))}</plot>',
         f'  <status>Ended</status>',
-        (f'  <thumb aspect="poster">{_x(poster_url)}</thumb>' if poster_url else ''),
-        (f'  <fanart><thumb>{_x(fanart_url)}</thumb></fanart>' if fanart_url else ''),
-        '</tvshow>',
-    ]) + '\n'
+    ]
+    if poster_url:
+        lines.append(f'  <thumb aspect="poster">{_x(poster_url)}</thumb>')
+    if fanart_url:
+        lines.append(f'  <fanart><thumb>{_x(fanart_url)}</thumb></fanart>')
+    if cfg.get('nfo_include_actor_info', True) and uploader:
+        lines.append('  <actor>')
+        lines.append(f'    <name>{_x(_clean(uploader))}</name>')
+        if uploader_face:
+            lines.append(f'    <thumb>{_x(uploader_face)}</thumb>')
+        lines.append('  </actor>')
+    lines.append('</tvshow>')
+    return '\n'.join(lines) + '\n'
 
 
 def season_nfo(show_name, season, intro, uploaded, cfg=None):
@@ -203,7 +223,7 @@ def write_series_nfos(series_root, src, infos, cfg=None):
         show_root = series_root
     show_root.mkdir(parents=True, exist_ok=True)
     (show_root / 'tvshow.nfo').write_text(
-        tvshow_nfo(show_name, uploader, intro, uploaded, poster, fanart, cfg), encoding='utf-8')
+        tvshow_nfo(show_name, uploader, intro, uploaded, poster, fanart, cfg, first.get('uploader_face') or ''), encoding='utf-8')
 
     seasons = {}
     for jf, info, season, ep in entries:

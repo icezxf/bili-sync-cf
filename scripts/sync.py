@@ -414,6 +414,19 @@ def generate_nfo_and_covers(local_dir, src=None):
         except Exception:
             continue
         infos.append((jf, info))
+    # UP主头像（写入 info.json 与 NFO actor thumb）
+    for _jf, _info in infos:
+        try:
+            if not (_info.get('uploader_face') or _info.get('uploader_thumb')):
+                _face = _get_uploader_face(_info)
+                if _face:
+                    _info['uploader_face'] = _face
+                    try:
+                        _jf.write_text(json.dumps(_info, ensure_ascii=False), encoding='utf-8')
+                    except Exception:
+                        pass
+        except Exception:
+            pass
     series = src.get('type') in ('collection', 'bangumi', 'favorite') or src.get('season_structure')
     if series and infos:
         # 合集/番剧：写剧集级 NFO + 每集 episode.nfo
@@ -666,6 +679,33 @@ def _is_charge_video(bvid):
     return v
 
 
+_UPLOADER_FACE_CACHE = {}
+
+
+def _get_uploader_face(info):
+    """获取 UP主头像地址（B站 card API），带缓存；失败返回空。"""
+    face = info.get('uploader_face') or info.get('uploader_thumb') or ''
+    if face:
+        return face
+    mid = str(info.get('uploader_id') or '')
+    if not mid.isdigit():
+        m = __import__('re').search(r'space\.bilibili\.com/(\d+)', str(info.get('uploader_url') or ''))
+        if m:
+            mid = m.group(1)
+    if not mid.isdigit():
+        return ''
+    if mid in _UPLOADER_FACE_CACHE:
+        return _UPLOADER_FACE_CACHE[mid]
+    face = ''
+    try:
+        j = _bili_http_get('https://api.bilibili.com/x/web-interface/card?mid=' + mid).json()
+        face = ((j.get('data') or {}).get('card') or {}).get('face') or ''
+    except Exception:
+        face = ''
+    _UPLOADER_FACE_CACHE[mid] = face
+    return face
+
+
 def src_credential(src, platform):
     """取该源专用凭证，没有则用全局设置。"""
     prop = src.get('property') or {}
@@ -685,14 +725,28 @@ def template_to_ytdlp(tpl):
         'upper_name': '%(uploader)s',
         'title': '%(title)s',
         'show_title': '%(series,title)s',
+        'series_title': '%(series,title)s',
         'bvid': '%(id)s',
-        'pid_pad': '%(playlist_index)02d',
+        'pid': '%(playlist_index|1)d',
+        'pid_pad': '%(playlist_index|1)02d',
         'ptitle': '%(title)s',
+        'long_title': '%(title)s',
+        'season': '%(season_number|1)d',
         'season_pad': '%(season_number|1)02d',
+        'episode': '%(episode_number,playlist_index|1)d',
         'episode_pad': '%(episode_number,playlist_index|1)02d',
         'upper_mid': '%(channel_id)s',
+        'studio': '%(uploader)s',
+        'actors': '%(uploader)s',
+        'category': '%(categories,0|)s',
+        'resolution': '%(resolution|)s',
+        'ep_id': '%(id)s',
+        'season_id': '%(season_id|)s',
+        'year': '%(upload_date>%Y)s',
     }
     import re
+    # yt-dlp 输出模板不支持条件块：默认按不满足处理（如 is_multi_page）
+    tpl = re.sub(r'\{\{#if [^}]+\}\}.*?\{\{/if\}\}', '', tpl, flags=re.S)
     def repl(m):
         raw = m.group(1).strip()
         parts = raw.split('|', 1)
@@ -857,20 +911,41 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     archive = load_archive_from_d1(src['id'])
     # 命名模板对齐 bili-sync-up：文件夹=video_name，文件名=page_name
     video_tpl = (SETTINGS.get('video_name') or '{{upper_name}}/{{title}}').strip()
+    page_tpl = (SETTINGS.get('page_name') or '{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}').strip()
+    _stype = src.get('type')
+    if _stype == 'bangumi':
+        page_tpl = (SETTINGS.get('bangumi_name') or 'S{{season_pad}}E{{pid_pad}}').strip()
+        _fs = (SETTINGS.get('folder_structure') or 'Season {{season_pad}}').strip()
+        _bf = (SETTINGS.get('bangumi_folder_name') or '{{series_title}}').strip()
+        _sel = src.get('selected_seasons')
+        _has_sel = False
+        if _sel:
+            if isinstance(_sel, list):
+                _has_sel = len(_sel) > 0
+            elif isinstance(_sel, str) and _sel.strip() not in ('', '[]'):
+                _has_sel = True
+        if SETTINGS.get('bangumi_use_season_structure'):
+            video_tpl = '{{show_title}}/' + _fs
+        elif src.get('download_all_seasons') or _has_sel:
+            video_tpl = _bf + '/' + _fs
+        else:
+            video_tpl = _bf
+    elif _stype == 'collection':
+        _mode = str(SETTINGS.get('collection_folder_mode') or 'unified').strip().lower()
+        _cname = __import__('re').sub(r'[\\/:*?"<>|]', '_', str(src.get('name') or '合集')).replace('%', '%%').strip() or '合集'
+        _cu = (SETTINGS.get('collection_unified_name') or 'S{{season_pad}}E{{episode_pad}}{{#if is_multi_page}}P{{pid_pad}}{{/if}} - {{title}}').strip()
+        if src.get('collection_aggregate_enabled') or _mode == 'up_seasonal':
+            video_tpl = '{{upper_name}}/{{upper_name}}合集'
+            page_tpl = _cu
+        elif _mode == 'unified':
+            video_tpl = _cname
+            page_tpl = _cu
+        elif is_list:
+            page_tpl = (SETTINGS.get('multi_page_name') or 'P{{pid_pad}}.{{ptitle}}').strip()
+    elif is_list and _stype != 'watch_later':
+        page_tpl = (SETTINGS.get('multi_page_name') or 'P{{pid_pad}}.{{ptitle}}').strip()
     if src.get('flat_folder'):
         video_tpl = ''
-    page_tpl = (SETTINGS.get('page_name') or '{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}').strip()
-    if src.get('type') == 'bangumi':
-        page_tpl = (SETTINGS.get('bangumi_name') or 'S{{season_pad}}E{{pid_pad}}').strip()
-        if SETTINGS.get('bangumi_use_season_structure'):
-            _bf = (SETTINGS.get('bangumi_folder_name') or SETTINGS.get('folder_structure') or 'Season {{season_pad}}').strip()
-            video_tpl = '{{show_title}}/' + _bf
-    elif src.get('type') == 'collection' and (SETTINGS.get('collection_unified_name') or '').strip():
-        page_tpl = SETTINGS['collection_unified_name'].strip()
-    elif is_list and src.get('type') != 'watch_later':
-        page_tpl = (SETTINGS.get('multi_page_name') or 'P{{pid_pad}}.{{ptitle}}').strip()
-    if src.get('collection_aggregate_enabled') and src.get('type') == 'collection' and not src.get('flat_folder'):
-        video_tpl = '{{upper_name}}/{{upper_name}}合集/{{title}}'
     out_tpl = template_to_ytdlp(f'{video_tpl}/{page_tpl}')
     cmd = ['yt-dlp', '--no-warnings', '--no-playlist' if not is_list else '--yes-playlist',
            '-f', fmt,

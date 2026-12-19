@@ -882,6 +882,20 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
         filters.append(f'upload_date>={pa.replace("-", "")}')
     if pb:
         filters.append(f'upload_date<={pb.replace("-", "")}')
+    # 源级选择投稿视频：仅下载 selected_videos 里的 BVID（match-filter id 正则）
+    sel_v = src.get('selected_videos')
+    sel_list = []
+    if isinstance(sel_v, list):
+        sel_list = [str(x).strip() for x in sel_v if str(x).strip()]
+    elif isinstance(sel_v, str) and sel_v.strip():
+        try:
+            v = json.loads(sel_v)
+            sel_list = [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
+        except Exception:
+            sel_list = [x.strip() for x in sel_v.replace('\n', ',').split(',') if x.strip()]
+    if sel_list:
+        import re as _re
+        filters.append('id~=^(?:' + '|'.join(_re.escape(x) for x in sel_list) + ')$')
     if filters:
         cmd += ['--match-filter', ' & '.join(filters)]
     # 凭证

@@ -244,3 +244,27 @@ export async function getUserCollections(cookie: string, uid = ''): Promise<any[
   } catch {}
   return out.filter((x: any) => x.mid);
 }
+
+/** 获取 UP主 投稿视频列表（空间搜索，WBI 签名 + 旧接口兜底） */
+export async function getUserVideos(mid: string, cookie = '', keyword = ''): Promise<any[]> {
+  if (!mid) throw new Error('缺少 mid');
+  const nav = await biliApi('/x/web-interface/nav', cookie);
+  const imgKey = wbiKeysFromUrl(nav?.data?.wbi_img?.img_url || '');
+  const subKey = wbiKeysFromUrl(nav?.data?.wbi_img?.sub_url || '');
+  let j: any = null;
+  if (imgKey && subKey) {
+    try {
+      const qs = encWbi({ mid, pn: 1, ps: 30, order: 'pubdate', tid: 0, keyword, platform: 'web', web_location: '1550101' }, imgKey, subKey);
+      j = await biliApi('/x/space/wbi/arc/search?' + qs, cookie);
+    } catch { j = null; }
+  }
+  if ((!j || !(j?.data?.list?.vlist || []).length) && !keyword) {
+    try {
+      const j2 = await biliApi(`/x/space/arc/search?mid=${encodeURIComponent(mid)}&pn=1&ps=30&order=pubdate`, cookie);
+      if ((j2?.data?.list?.vlist || []).length) j = j2;
+    } catch {}
+  }
+  if (!j) throw new Error('获取投稿视频失败（B站接口可能要求登录或风控）');
+  const vlist = j?.data?.list?.vlist || [];
+  return vlist.map((v: any) => ({ bvid: v.bvid || '', title: v.title || '', cover: v.pic || '', created: v.created || 0, length: v.length || '', play: v.play || 0 }));
+}

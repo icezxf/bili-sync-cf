@@ -287,7 +287,7 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const sid = url.searchParams.get("source_id");
     const q = url.searchParams.get("q") || "";
     let sql = `SELECT i.*, s.name AS source_name, s.type AS source_type
-               FROM synced_items i LEFT JOIN sources s ON i.source_id=s.id WHERE 1=1`;
+               FROM synced_items i LEFT JOIN sources s ON i.source_id=s.id WHERE i.status!='deleted'`;
     const binds: any[] = [];
     if (sid) { sql += " AND i.source_id=?"; binds.push(sid); }
     if (q) { sql += " AND i.title LIKE ?"; binds.push(`%${q}%`); }
@@ -306,7 +306,8 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       const vk = String(row.item_key || "").split(" ").pop() || "";
       await db.prepare("INSERT INTO pending_deletions(video_key,title,created_at) VALUES(?,?,?)").bind(vk, row.title || "", now()).run();
     }
-    await db.prepare("DELETE FROM synced_items WHERE id=?").bind(id).run();
+    // 保留一行 status='deleted'：既隐藏于面板，又继续作为 yt-dlp archive 防止重新下载
+    await db.prepare("UPDATE synced_items SET status='deleted', updated_at=? WHERE id=?").bind(now(), id).run();
     return json({ success: true, message: "已加入删除队列，下次同步时删除云盘文件" });
   }
 

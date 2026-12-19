@@ -282,7 +282,7 @@ def load_archive_from_d1(src_id):
     return p
 
 
-def save_archive_to_d1(src_id, archive_path, titles=None, metas=None):
+def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_ids=None):
     """把 yt-dlp archive 文件里的增删记录写回 D1（item_key = 'extractor id' 行）。
     同时写入视频元数据（title/cover/upload_date/duration），供面板视频列表/详情页显示。"""
     if not Path(archive_path).exists():
@@ -296,6 +296,8 @@ def save_archive_to_d1(src_id, archive_path, titles=None, metas=None):
         if not key:
             continue
         vid = key.split()[-1]
+        if exclude_ids and vid in exclude_ids:
+            continue
         meta = metas.get(vid) or {}
         title = meta.get('title') or titles.get(vid, '')
         cover = meta.get('cover') or ''
@@ -3045,32 +3047,58 @@ def main():
                     _name_to_vid[_jf2.name[:-len('.info.json')]] = _vid2
                     _dir_vids.setdefault(str(_jf2.parent), set()).add(_vid2)
             # 上传该源所有文件（视频 + 元数据 sidecar），保留相对目录层级（对齐 bili-sync-up），传完即删
+            # 单文件失败重试；视频文件失败则跳过其附属文件，且该视频不写 archive（下一轮重试）
+            _MEDIA_EXT = {'.mp4', '.mkv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.aac', '.ogg'}
             dir_cache = {}
-            for f in sorted(out.rglob('*')):
-                if f.is_file():
-                    relp = f.relative_to(out)
-                    rparent = '' if relp.parent.as_posix() in ('', '.') else relp.parent.as_posix()
-                    target_dir = rel_dir if not rparent else f'{rel_dir}/{rparent}'
-                    if target_dir not in dir_cache:
-                        dir_cache[target_dir] = cloud_obj.ensure_dir(target_dir)
-                    dir_id = dir_cache[target_dir]
-                    fid = cloud_obj.upload(dir_id, str(f))
-                    _vk = None
-                    _vk_len = -1
-                    for _b, _vid in _name_to_vid.items():
-                        if (f.name == _b or f.name.startswith(_b + '.') or f.name.startswith(_b + '-')) and len(_b) > _vk_len:
-                            _vk = _vid
-                            _vk_len = len(_b)
-                    if _vk is None:
-                        _dv = _dir_vids.get(str(f.parent))
-                        if _dv and len(_dv) == 1:
-                            _vk = next(iter(_dv))
-                    d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key) VALUES(?,?,?,?,?,?,?)',
-                            (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), _vk))
-                    if relp.as_posix() in ass_meta:
-                        _ass_rows.append((ass_meta[relp.as_posix()], target_dir, f.name, fid))
-                    lstats['uploaded'] += 1
-                    f.unlink()  # 传完即删，本地不留存
+            _failed_vids = set()
+            _upload_files = sorted(
+                [f for f in out.rglob('*') if f.is_file()],
+                key=lambda _p: (0 if _p.suffix.lower() in _MEDIA_EXT else 1, str(_p)))
+            for f in _upload_files:
+                if not f.is_file():
+                    continue
+                relp = f.relative_to(out)
+                _is_media = f.suffix.lower() in _MEDIA_EXT
+                _vk = None
+                _vk_len = -1
+                for _b, _vid in _name_to_vid.items():
+                    if (f.name == _b or f.name.startswith(_b + '.') or f.name.startswith(_b + '-')) and len(_b) > _vk_len:
+                        _vk = _vid
+                        _vk_len = len(_b)
+                if _vk is None:
+                    _dv = _dir_vids.get(str(f.parent))
+                    if _dv and len(_dv) == 1:
+                        _vk = next(iter(_dv))
+                if (not _is_media) and _vk and _vk in _failed_vids:
+                    log(f'跳过视频上传失败后的附属文件: {relp}')
+                    continue
+                rparent = '' if relp.parent.as_posix() in ('', '.') else relp.parent.as_posix()
+                target_dir = rel_dir if not rparent else f'{rel_dir}/{rparent}'
+                fid = None
+                last_err = None
+                for _try in range(1, 3):
+                    try:
+                        if target_dir not in dir_cache:
+                            dir_cache[target_dir] = cloud_obj.ensure_dir(target_dir)
+                        dir_id = dir_cache[target_dir]
+                        fid = cloud_obj.upload(dir_id, str(f))
+                        break
+                    except Exception as _ue:
+                        last_err = _ue
+                        if _try < 2:
+                            time.sleep(5)
+                if not fid:
+                    log(f'上传失败(跳过): {relp} - {last_err}')
+                    lstats['failed'] += 1
+                    if _is_media and _vk:
+                        _failed_vids.add(_vk)
+                    continue
+                d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key) VALUES(?,?,?,?,?,?,?)',
+                        (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), _vk))
+                if relp.as_posix() in ass_meta:
+                    _ass_rows.append((ass_meta[relp.as_posix()], target_dir, f.name, fid))
+                lstats['uploaded'] += 1
+                f.unlink()  # 传完即删，本地不留存
             for _m, _td, _fn, _fid in _ass_rows:
                 try:
                     _key = _td + '/' + _fn
@@ -3088,7 +3116,7 @@ def main():
             # 清理云盘上该源目录下的空目录（继承 bili-sync-up 逻辑）
             cloud_obj.cleanup_empty_dirs(rel_dir)
             # 把本轮下载的 ID 持久化到 D1（增量去重跨 runner 有效）
-            save_archive_to_d1(src['id'], WORKDIR / f'archive_{src["id"]}.txt', archive_titles, video_metas)
+            save_archive_to_d1(src['id'], WORKDIR / f'archive_{src["id"]}.txt', archive_titles, video_metas, exclude_ids=_failed_vids)
             lstats['videos'].append(f'{platform}/{src["name"]}')
         except Exception as e:
             log(f'源 {src["name"]} 处理失败: {e}')

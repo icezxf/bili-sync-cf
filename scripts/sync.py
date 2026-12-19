@@ -701,6 +701,14 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
             _rate_interval = (int(_rd_raw) / 1000.0) / int(_rl_raw)
         elif _rl_raw:
             cmd += ['--limit-rate', _rl_raw]
+        if large_active:
+            try:
+                _pl = int(SETTINGS.get('large_source_playurl_limit') or 0)
+                _pd = int(SETTINGS.get('large_source_playurl_duration_ms') or 0)
+                if _pl > 0 and _pd > 0:
+                    _rate_interval = max(_rate_interval, (_pd / 1000.0) / _pl)
+            except Exception:
+                pass
         _sleep_total = max(_brd, _rate_interval)
         if _sleep_total > 0:
             cmd += ['--sleep-requests', str(_sleep_total)]
@@ -1381,6 +1389,7 @@ def main():
         else:
             out = WORKDIR / f"src_{src['id']}"
         out.mkdir(parents=True, exist_ok=True)
+        _a_holder = {}
         try:
             fmt = quality_to_format()
             log(f'质量格式: {fmt[:80]}')
@@ -1405,6 +1414,24 @@ def main():
                             log('Aria2 自动恢复完成' if shutil.which('aria2c') else 'Aria2 自动恢复失败')
                         except Exception as _e:
                             log(f'Aria2 自动恢复失败: {_e}')
+                try:
+                    import threading as _th
+                    _aic = max(5.0, float(SETTINGS.get('aria2_health_check_interval') or 60))
+                    _a_stop = _th.Event()
+                    _a_holder['stop'] = _a_stop
+                    def _aria2_loop(_ev=_a_stop, _iv=_aic):
+                        while not _ev.wait(_iv):
+                            if not shutil.which('aria2c'):
+                                log('Aria2 健康检查：运行中未找到 aria2c')
+                                if SETTINGS.get('enable_aria2_auto_restart'):
+                                    try:
+                                        subprocess.run(['sudo', 'apt-get', 'install', '-y', '-qq', 'aria2'], timeout=120, capture_output=True)
+                                        log('Aria2 自动恢复完成' if shutil.which('aria2c') else 'Aria2 自动恢复失败')
+                                    except Exception as _e:
+                                        log(f'Aria2 自动恢复失败: {_e}')
+                    _th.Thread(target=_aria2_loop, daemon=True).start()
+                except Exception:
+                    pass
             cmd = ytdlp_cmd(src, out, platform, fmt, large_active=_large_active)
             log(f"yt-dlp: {' '.join(cmd[:6])}... ({len(cmd)} args)")
             _attempts = 3 if (SETTINGS.get('enable_auto_backoff') or SETTINGS.get('risk_control_enabled')) else 1
@@ -1563,6 +1590,11 @@ def main():
             log(f'源 {src["name"]} 处理失败: {e}')
             lstats['failed'] += 1
         finally:
+            try:
+                if _a_holder.get('stop'):
+                    _a_holder['stop'].set()
+            except Exception:
+                pass
             shutil.rmtree(out, ignore_errors=True)
         return new_videos
 

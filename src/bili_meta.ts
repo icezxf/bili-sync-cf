@@ -163,9 +163,9 @@ export async function searchBili(type: string, keyword: string, cookie = ''): Pr
     } catch {}
   }
   if (type === 'bangumi') {
-    return arr.map((x: any) => ({ ssid: x.season_id || x.media_id, name: String(x.title || '').replace(/<[^>]+>/g, ''), cover: x.cover || '', eps: x.ep_size || 0, desc: String(x.desc || '').slice(0, 120) }));
+    return arr.map((x: any) => ({ kind: 'bangumi', ssid: x.season_id || x.media_id, name: String(x.title || '').replace(/<[^>]+>/g, ''), cover: x.cover || '', eps: x.ep_size || 0, desc: String(x.desc || '').slice(0, 120) }));
   }
-  return arr.map((x: any) => ({ mid: x.mid, name: x.uname || '', face: x.upic || '', fans: x.fans || 0, videos: x.videos || 0, sign: String(x.usign || '').slice(0, 80) }));
+  return arr.map((x: any) => ({ kind: 'user', mid: x.mid, name: x.uname || '', face: x.upic || '', fans: x.fans || 0, videos: x.videos || 0, sign: String(x.usign || '').slice(0, 80) }));
 }
 
 /** 获取 buvid3/buvid4（B站风控 Cookie） */
@@ -191,4 +191,56 @@ export async function searchBiliRaw(type: string, keyword: string, cookie = ''):
     groups: (j2?.data?.result || []).map((x: any) => ({ t: x?.result_type, len: Array.isArray(x?.data) ? x.data.length : -1, keys: x && x.data && x.data[0] ? Object.keys(x.data[0]).slice(0, 8) : [] })),
     paged: !!nav?.data?.wbi_img,
   };
+}
+
+async function resolveUid(cookie: string, uid?: string): Promise<string> {
+  if (uid) return String(uid);
+  try { const nav = await biliApi('/x/web-interface/nav', cookie); return nav?.data?.mid ? String(nav.data.mid) : ''; } catch { return ''; }
+}
+/** 获取用户的收藏夹（创建 + 关注） */
+export async function getUserFavorites(cookie: string, uid = ''): Promise<any[]> {
+  uid = await resolveUid(cookie, uid);
+  const out: any[] = []; const seen = new Set<string>();
+  const push = (id: any, name: string, count: any, cover = '', upName = '') => {
+    const k = String(id || ''); if (!k || seen.has(k)) return; seen.add(k);
+    out.push({ kind: 'favorite', id: k, name: name || '', count: Number(count || 0), cover: cover || '', up_name: upName || '' });
+  };
+  if (!uid) return out;
+  try {
+    const j = await biliApi(`/x/v3/fav/folder/created/list-all?up_mid=${encodeURIComponent(uid)}`, cookie);
+    for (const f of (j?.data?.list || [])) push(f.id || f.fid, f.title || '', f.media_count, f.cover || '', '我的收藏夹');
+  } catch {}
+  try {
+    const j = await biliApi(`/x/v3/fav/folder/collected/list?up_mid=${encodeURIComponent(uid)}&pn=1&ps=50&platform=web`, cookie);
+    for (const f of (j?.data?.list || [])) {
+      if (Number(f.type) === 11) push(f.id || f.fid, f.title || '', f.media_count, f.cover || '', f.upper?.name || '');
+    }
+  } catch {}
+  return out;
+}
+/** 获取用户的合集/系列（创建 + 关注） */
+export async function getUserCollections(cookie: string, uid = ''): Promise<any[]> {
+  uid = await resolveUid(cookie, uid);
+  const out: any[] = []; const seen = new Set<string>();
+  const push = (id: any, name: string, cover: string, count: any, upName: string, collType: string, midVal: string) => {
+    const k = collType + ':' + String(id || ''); if (!k || seen.has(k)) return; seen.add(k);
+    out.push({ kind: 'collection', id: String(id), mid: String(midVal || ''), name: name || '', cover: cover || '', count: Number(count || 0), up_name: upName || '', collType });
+  };
+  if (!uid) return out;
+  try {
+    const j = await biliApi(`/x/polymer/web-space/seasons_series_list?mid=${encodeURIComponent(uid)}&page_num=1&page_size=30`, cookie);
+    const d = j?.data?.items_lists || {};
+    for (const s of (d.seasons_list || [])) { const m = s.meta || s; push(m.season_id || m.id, m.name || m.title || '', m.cover || '', m.total || m.media_count, '', 'season', uid); }
+    for (const s of (d.series_list || [])) { const m = s.meta || s; push(m.series_id || m.id, m.name || m.title || '', m.cover || '', m.total || m.media_count, '', 'series', uid); }
+  } catch {}
+  try {
+    const j = await biliApi(`/x/v3/fav/folder/collected/list?up_mid=${encodeURIComponent(uid)}&pn=1&ps=50&platform=web`, cookie);
+    for (const f of (j?.data?.list || [])) {
+      if (Number(f.type) === 21) {
+        const upMid = String(f.upper?.mid || '');
+        push(f.id, f.title || '', f.cover || '', f.media_count, f.upper?.name || '', 'season', upMid);
+      }
+    }
+  } catch {}
+  return out.filter((x: any) => x.mid);
 }

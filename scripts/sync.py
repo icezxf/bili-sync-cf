@@ -3353,6 +3353,50 @@ def _clean_zero_byte_cloud_files(cloud):
     return len(rows)
 
 
+def _clean_wrong_series_metadata(cloud):
+    """清理历史 series 判定错误产生的元数据：单视频目录里的 season.nfo/tvshow.nfo。
+    真正的季级 NFO 应位于季/合集根目录；单视频目录只应有 movie.nfo(xxx.nfo)。
+    """
+    try:
+        rows = (d1_exec("SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE file_name IN ('season.nfo','tvshow.nfo')").get('result') or [{}])[0].get('results') or []
+    except Exception:
+        return 0
+    if not rows:
+        return 0
+    # 每个 remote_path 下是否有视频文件（mp4/mkv/flv/webm/m4a）
+    media_suffix = ('.mp4', '.mkv', '.flv', '.webm', '.m4a', '.ts')
+    removed = 0
+    for r in rows:
+        rp = str(r.get('remote_path') or '')
+        if not rp:
+            continue
+        try:
+            siblings = (d1_exec("SELECT file_name FROM cloud_files WHERE remote_path=?", (rp,)).get('result') or [{}])[0].get('results') or []
+        except Exception:
+            siblings = []
+        has_media = any(str(x.get('file_name') or '').lower().endswith(media_suffix) for x in siblings)
+        # 真正的季目录名含 Season\d+，跳过
+        import re as _sre
+        if _sre.search(r'Season\s*\d+', rp, _sre.I):
+            continue
+        # 单视频目录（含媒体文件）里的 season.nfo/tvshow.nfo 是错误产物
+        if has_media:
+            fid = r.get('remote_file_id')
+            try:
+                if fid:
+                    cloud.remove([str(fid)])
+                    time.sleep(1)
+            except Exception:
+                pass
+            try:
+                d1_exec('DELETE FROM cloud_files WHERE id=?', (r.get('id'),))
+            except Exception:
+                pass
+            log(f'清理错误的季级NFO: {rp}/{r.get("file_name")}')
+            removed += 1
+    return removed
+
+
 def process_orphan_cloud_files(cloud):
     """清理历史已删源的孤立云盘文件（不在任何现有源目录下、也不在待迁移目录下）。"""
     protected = _protected_source_rel_dirs()
@@ -3666,6 +3710,10 @@ def main():
         _clean_zero_byte_cloud_files(cloud)
     except Exception as _e:
         log(f'清理0字节云盘文件失败: {_e}')
+    try:
+        _clean_wrong_series_metadata(cloud)
+    except Exception as _e:
+        log(f'清理错误季级NFO失败: {_e}')
     try:
         process_pending_file_uploads(cloud)
     except Exception as _e:

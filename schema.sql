@@ -26,6 +26,12 @@ CREATE TABLE IF NOT EXISTS sources (
   ai_rename INTEGER NOT NULL DEFAULT 0,
   ai_rename_prompt TEXT NOT NULL DEFAULT '',
   season_structure INTEGER NOT NULL DEFAULT 1,
+  subtitle_language TEXT NOT NULL DEFAULT '',
+  ai_subtitle_language TEXT NOT NULL DEFAULT 'zh-CN',
+  generate_image_post_video INTEGER NOT NULL DEFAULT 0,
+  published_after TEXT NOT NULL DEFAULT '',
+  published_before TEXT NOT NULL DEFAULT '',
+  audio_only_m4a_only INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -88,6 +94,12 @@ CREATE TABLE IF NOT EXISTS pending_deletions (
 CREATE TABLE IF NOT EXISTS pending_danmaku_refresh (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   bvid TEXT, title TEXT, created_at TEXT
+);
+
+-- AI 重命名历史（风格一致性）
+CREATE TABLE IF NOT EXISTS ai_rename_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER, role TEXT, content TEXT, created_at TEXT
 );
 
 -- 弹幕定期更新记录（danmaku_update_*）

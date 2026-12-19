@@ -17,6 +17,10 @@ def _clean(s):
     return re.sub(r'<[^>]+>', '', str(s or ''))
 
 
+def _cdata(s):
+    return '<![CDATA[' + str(s or '').replace(']]>', ']]]]><![CDATA[>') + ']]>'
+
+
 def _date(uploaded):
     uploaded = str(uploaded or '')
     if len(uploaded) >= 8:
@@ -34,8 +38,14 @@ def movie_nfo(info, cfg=None):
     duration = int(info.get('duration') or 0)
     desc = _clean(info.get('description'))[:2000]
     bvid = info.get('id') or ''
+    if str(cfg.get('nfo_time_type') or 'favtime') == 'favtime':
+        uploaded = info.get('fav_time') or uploaded
     view = info.get('view_count') or info.get('like_count') or 0
-    cats = info.get('categories') or []
+    cats = list(info.get('categories') or []) + list(info.get('tags') or [])
+    include_genre = bool(cfg.get('nfo_include_genre', True))
+    include_bili = bool(cfg.get('nfo_include_bilibili_info', True))
+    include_actor = bool(cfg.get('nfo_include_actor_info', True))
+    thumb = info.get('thumbnail') or ''
     lines = [
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
         '<movie>',
@@ -47,14 +57,27 @@ def movie_nfo(info, cfg=None):
         f'  <premiered>{_date(uploaded)}</premiered>',
         f'  <aired>{_date(uploaded)}</aired>',
         f'  <runtime>{duration // 60}</runtime>',
-        f'  <plot>{_x(desc)}</plot>',
+        f'  <plot>{_cdata(desc)}</plot>',
         f'  <dateadded>{_date(uploaded)}</dateadded>',
-        f'  <uniqueid type="bili">{_x(bvid)}</uniqueid>',
+        f'  <uniqueid type="bilibili" default="true">{_x(bvid)}</uniqueid>',
         f'  <id>{_x(bvid)}</id>',
     ]
-    for c in cats[:10]:
-        lines.append(f'  <genre>{_x(_clean(c))}</genre>')
-    if cfg.get('nfo_include_genre', True) and uploader:
+    if thumb:
+        lines.append(f'  <thumb>{_x(thumb)}</thumb>')
+        lines.append(f'  <fanart>{_x(thumb)}</fanart>')
+    if include_bili:
+        for label, key in (('播放量', 'view_count'), ('点赞数', 'like_count'), ('评论数', 'comment_count'),
+                           ('弹幕数', 'danmaku_count'), ('收藏数', 'favorite_count'), ('分享数', 'repost_count')):
+            try:
+                val = info.get(key)
+                if val:
+                    lines.append(f'  <tag>{label}: {int(val)}</tag>')
+            except Exception:
+                pass
+    if include_genre:
+        for c in list(dict.fromkeys([_clean(x) for x in cats if _clean(x)]))[:10]:
+            lines.append(f'  <genre>{_x(c)}</genre>')
+    if include_actor and uploader:
         lines.append(f'  <actor><name>{_x(uploader)}</name></actor>')
     lines.append('</movie>')
     return '\n'.join(lines) + '\n'
@@ -69,7 +92,10 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
     duration = int(info.get('duration') or 0)
     desc = _clean(info.get('description'))[:2000]
     bvid = info.get('id') or ''
-    return '\n'.join([
+    if str(cfg.get('nfo_time_type') or 'favtime') == 'favtime':
+        uploaded = info.get('fav_time') or uploaded
+    thumb = info.get('thumbnail') or ''
+    lines = [
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
         '<episodedetails>',
         f'  <title>{_x(title)}</title>',
@@ -79,10 +105,15 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
         f'  <studio>{_x(uploader)}</studio>',
         f'  <aired>{_date(uploaded)}</aired>',
         f'  <runtime>{duration // 60}</runtime>',
-        f'  <plot>{_x(desc)}</plot>',
-        f'  <uniqueid type="bili">{_x(bvid)}</uniqueid>',
-        '</episodedetails>',
-    ]) + '\n'
+        f'  <plot>{_cdata(desc)}</plot>',
+        f'  <uniqueid type="bilibili" default="true">{_x(bvid)}</uniqueid>',
+    ]
+    if thumb:
+        lines.append(f'  <thumb>{_x(thumb)}</thumb>')
+    if cfg.get('nfo_include_actor_info', True) and uploader:
+        lines.append(f'  <actor><name>{_x(uploader)}</name></actor>')
+    lines.append('</episodedetails>')
+    return '\n'.join(lines) + '\n'
 
 
 def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='', cfg=None):
@@ -96,7 +127,7 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
         f'  <studio>{_x(_clean(uploader))}</studio>',
         f'  <year>{_x(str(uploaded)[:4])}</year>',
         f'  <premiered>{_date(uploaded)}</premiered>',
-        f'  <plot>{_x(_clean(intro))}</plot>',
+        f'  <plot>{_cdata(_clean(intro))}</plot>',
         f'  <status>Ended</status>',
         (f'  <thumb aspect="poster">{_x(poster_url)}</thumb>' if poster_url else ''),
         (f'  <fanart><thumb>{_x(fanart_url)}</thumb></fanart>' if fanart_url else ''),
@@ -114,7 +145,7 @@ def season_nfo(show_name, season, intro, uploaded, cfg=None):
         f'  <showtitle>{_x(_clean(show_name))}</showtitle>',
         f'  <year>{_x(str(uploaded)[:4])}</year>',
         f'  <premiered>{_date(uploaded)}</premiered>',
-        f'  <plot>{_x(_clean(intro))}</plot>',
+        f'  <plot>{_cdata(_clean(intro))}</plot>',
         '</season>',
     ]) + '\n'
 

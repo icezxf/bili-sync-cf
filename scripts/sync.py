@@ -429,26 +429,59 @@ def generate_nfo_and_covers(local_dir, src=None):
         # 普通视频：movie.nfo
         for jf, info in infos:
             Path(str(jf).replace('.info.json', '.nfo')).write_text(_nfo.movie_nfo(info, cfg), encoding='utf-8')
-    # 封面 -> poster.jpg（yt-dlp 封面与 info.json 同名，或任意 jpg/png/webp）
-    covers = [f for f in local_dir.rglob('*')
-              if f.suffix.lower() in ('.jpg', '.png', '.webp')
-              and f.name.lower() not in ('poster.jpg', 'folder.jpg', 'fanart.jpg')]
-    for c in covers:
-        poster = c.with_name('poster.jpg')
-        if c != poster and not poster.exists():
-            try:
-                poster.write_bytes(c.read_bytes())
-            except Exception:
-                pass
-    # 目录级 folder.jpg（每个含视频的目录取第一个 poster）
-    for vdir in {f.parent for f in local_dir.rglob('*') if f.suffix.lower() in ('.mp4','.mkv','.flv','.webm')}:
-        posters = list(vdir.glob('poster.jpg'))
-        folder = vdir / 'folder.jpg'
-        if posters and not folder.exists():
-            try:
-                folder.write_bytes(posters[0].read_bytes())
-            except Exception:
-                pass
+    # 封面图处理：-thumb.jpg / -fanart.jpg / poster.jpg(2:3) / folder.jpg
+    def _write_jpg(src, dst, scale=None):
+        try:
+            if dst.exists():
+                return True
+            ff = (SETTINGS.get('ffmpeg_path') or '').strip() or shutil.which('ffmpeg')
+            if ff:
+                _cmd = [ff, '-y', '-loglevel', 'error', '-i', str(src)]
+                if scale:
+                    _cmd += ['-vf', 'scale=' + scale]
+                _cmd += [str(dst)]
+                try:
+                    r = subprocess.run(_cmd, capture_output=True, timeout=90)
+                    if r.returncode == 0 and dst.exists():
+                        return True
+                except Exception:
+                    pass
+            if src.suffix.lower() in ('.jpg', '.jpeg'):
+                dst.write_bytes(src.read_bytes())
+                return True
+        except Exception:
+            pass
+        return False
+    for _jf, _info in infos:
+        _base = _jf.name[:-len('.info.json')]
+        _imgs = [f for f in _jf.parent.glob(_base + '.*') if f.suffix.lower() in ('.jpg', '.jpeg', '.png', '.webp')]
+        if not _imgs:
+            continue
+        _src = _imgs[0]
+        _write_jpg(_src, _jf.parent / (_base + '-thumb.jpg'))
+        _write_jpg(_src, _jf.parent / (_base + '-fanart.jpg'))
+        _write_jpg(_src, _jf.parent / 'poster.jpg', '400:600')
+        _write_jpg(_src, _jf.parent / 'folder.jpg')
+    # 兜底：其他封面图 -> poster/folder
+    for c in list(local_dir.rglob('*')):
+        if not c.is_file() or c.suffix.lower() not in ('.jpg', '.png', '.webp'):
+            continue
+        if c.name.lower() in ('poster.jpg', 'folder.jpg', 'fanart.jpg') or c.name.lower().endswith(('-thumb.jpg', '-fanart.jpg')):
+            continue
+        _write_jpg(c, c.with_name('poster.jpg'), '400:600')
+        _write_jpg(c, c.with_name('folder.jpg'))
+    # 含视频目录确保有 folder.jpg
+    for vdir in {f.parent for f in local_dir.rglob('*') if f.suffix.lower() in ('.mp4', '.mkv', '.flv', '.webm')}:
+        if (vdir / 'poster.jpg').exists():
+            _write_jpg(vdir / 'poster.jpg', vdir / 'folder.jpg')
+    # 合集/番剧：tvshow.nfo 所在根目录补 poster/folder
+    if series:
+        for _tn in local_dir.rglob('tvshow.nfo'):
+            _root = _tn.parent
+            _ps = [p for p in _root.rglob('poster.jpg') if p.parent != _root]
+            if _ps:
+                _write_jpg(_ps[0], _root / 'poster.jpg')
+                _write_jpg(_ps[0], _root / 'folder.jpg')
 
 def scan_source_deleted(src, cloud, remote_root, platform, stats):
     """扫描源侧已删除视频：yt-dlp 列出源当前视频ID，与 synced_items 对比，
@@ -2177,7 +2210,7 @@ def main():
                     _vk = None
                     _vk_len = -1
                     for _b, _vid in _name_to_vid.items():
-                        if (f.name == _b or f.name.startswith(_b + '.')) and len(_b) > _vk_len:
+                        if (f.name == _b or f.name.startswith(_b + '.') or f.name.startswith(_b + '-')) and len(_b) > _vk_len:
                             _vk = _vid
                             _vk_len = len(_b)
                     d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key) VALUES(?,?,?,?,?,?,?)',

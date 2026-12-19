@@ -428,20 +428,21 @@ def generate_nfo_and_covers(local_dir, src=None):
         except Exception:
             pass
     series = src.get('type') in ('collection', 'bangumi', 'favorite') or src.get('season_structure')
-    if series and infos:
-        # 合集/番剧：写剧集级 NFO + 每集 episode.nfo
-        try:
-            _nfo.write_series_nfos(local_dir, src, infos, cfg)
-        except Exception as e:
-            warn_msg = f'分季NFO生成失败: {e}'
-            log(warn_msg)
-            # 回退到普通 movie.nfo
+    if SETTINGS.get('nfo_enabled', True):
+        if series and infos:
+            # 合集/番剧：写剧集级 NFO + 每集 episode.nfo
+            try:
+                _nfo.write_series_nfos(local_dir, src, infos, cfg)
+            except Exception as e:
+                warn_msg = f'分季NFO生成失败: {e}'
+                log(warn_msg)
+                # 回退到普通 movie.nfo
+                for jf, info in infos:
+                    Path(str(jf).replace('.info.json', '.nfo')).write_text(_nfo.movie_nfo(info, cfg), encoding='utf-8')
+        else:
+            # 普通视频：movie.nfo
             for jf, info in infos:
                 Path(str(jf).replace('.info.json', '.nfo')).write_text(_nfo.movie_nfo(info, cfg), encoding='utf-8')
-    else:
-        # 普通视频：movie.nfo
-        for jf, info in infos:
-            Path(str(jf).replace('.info.json', '.nfo')).write_text(_nfo.movie_nfo(info, cfg), encoding='utf-8')
     # 封面图处理：-thumb.jpg / -fanart.jpg / poster.jpg(2:3) / folder.jpg
     def _write_jpg(src, dst, scale=None):
         try:

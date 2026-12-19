@@ -34,6 +34,7 @@ def movie_nfo(info, cfg=None):
     title = _clean(info.get('title'))
     orig = _clean(info.get('original_title') or title)
     uploader = _clean(info.get('uploader') or info.get('channel') or '')
+    _studio = uploader or _clean(cfg.get('nfo_default_studio') or '')
     uploaded = info.get('upload_date') or ''
     duration = int(info.get('duration') or 0)
     desc = _clean(info.get('description'))[:2000]
@@ -52,7 +53,7 @@ def movie_nfo(info, cfg=None):
         f'  <title>{_x(title)}</title>',
         f'  <originaltitle>{_x(orig)}</originaltitle>',
         f'  <sorttitle>{_x(title)}</sorttitle>',
-        f'  <studio>{_x(uploader)}</studio>',
+        f'  <studio>{_x(_studio)}</studio>',
         f'  <year>{_x(str(uploaded)[:4])}</year>',
         f'  <premiered>{_date(uploaded)}</premiered>',
         f'  <aired>{_date(uploaded)}</aired>',
@@ -62,6 +63,12 @@ def movie_nfo(info, cfg=None):
         f'  <uniqueid type="bilibili" default="true">{_x(bvid)}</uniqueid>',
         f'  <id>{_x(bvid)}</id>',
     ]
+    _country = _clean(cfg.get('nfo_default_country') or '')
+    if _country:
+        lines.append(f'  <country>{_x(_country)}</country>')
+    _uid = str(info.get('uploader_id') or '')
+    if _uid.isdigit():
+        lines.append(f'  <uniqueid type="bilibili_uid">{_x(_uid)}</uniqueid>')
     if thumb:
         lines.append(f'  <thumb>{_x(thumb)}</thumb>')
         lines.append(f'  <fanart>{_x(thumb)}</fanart>')
@@ -113,6 +120,9 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
         f'  <plot>{_cdata(desc)}</plot>',
         f'  <uniqueid type="bilibili" default="true">{_x(bvid)}</uniqueid>',
     ]
+    _uid = str(info.get('uploader_id') or '')
+    if _uid.isdigit():
+        lines.append(f'  <uniqueid type="bilibili_uid">{_x(_uid)}</uniqueid>')
     if thumb:
         lines.append(f'  <thumb>{_x(thumb)}</thumb>')
     if cfg.get('nfo_include_actor_info', True) and uploader:
@@ -126,7 +136,7 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
     return '\n'.join(lines) + '\n'
 
 
-def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='', cfg=None, uploader_face=''):
+def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='', cfg=None, uploader_face='', uploader_id=''):
     """剧集总信息 tvshow.nfo"""
     cfg = cfg or {}
     lines = [
@@ -135,12 +145,17 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
         f'  <title>{_x(_clean(show_name))}</title>',
         f'  <originaltitle>{_x(_clean(show_name))}</originaltitle>',
         f'  <showtitle>{_x(_clean(show_name))}</showtitle>',
-        f'  <studio>{_x(_clean(uploader))}</studio>',
+        f'  <studio>{_x(_clean(uploader) or _clean(cfg.get("nfo_default_studio") or ""))}</studio>',
         f'  <year>{_x(str(uploaded)[:4])}</year>',
         f'  <premiered>{_date(uploaded)}</premiered>',
         f'  <plot>{_cdata(_clean(intro))}</plot>',
-        f'  <status>Ended</status>',
+        f'  <status>{_x(cfg.get("nfo_default_tvshow_status") or "Continuing")}</status>',
     ]
+    _country = _clean(cfg.get('nfo_default_country') or '')
+    if _country:
+        lines.append(f'  <country>{_x(_country)}</country>')
+    if str(uploader_id or '').isdigit():
+        lines.append(f'  <uniqueid type="bilibili_uid">{_x(str(uploader_id))}</uniqueid>')
     if poster_url:
         lines.append(f'  <thumb aspect="poster">{_x(poster_url)}</thumb>')
     if fanart_url:
@@ -223,7 +238,7 @@ def write_series_nfos(series_root, src, infos, cfg=None):
         show_root = series_root
     show_root.mkdir(parents=True, exist_ok=True)
     (show_root / 'tvshow.nfo').write_text(
-        tvshow_nfo(show_name, uploader, intro, uploaded, poster, fanart, cfg, first.get('uploader_face') or ''), encoding='utf-8')
+        tvshow_nfo(show_name, uploader, intro, uploaded, poster, fanart, cfg, first.get('uploader_face') or '', str(first.get('uploader_id') or '')), encoding='utf-8')
 
     seasons = {}
     for jf, info, season, ep in entries:

@@ -203,7 +203,7 @@ class Cloud139:
                     log(f'Worker中转失败(片{idx+1}), 回退直连: HTTP {r.status_code} {str(_rj)[:120]}')
                 except Exception as _re:
                     log(f'Worker中转异常(片{idx+1}), 回退直连: {_re}')
-            # 回退：runner 直连预签名 URL（走代理）
+            # 回退：runner 直连预签名 URL（不使用代理）
             r = requests.put(url, data=chunk, headers={
                 'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))},
                 proxies=self.proxies, timeout=timeout)

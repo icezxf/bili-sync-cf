@@ -85,6 +85,19 @@ class Cloud139:
             'x-yun-client-info': '||9|7.14.0|chrome|120.0.0.0|||windows 10||zh-CN|||dW5kZWZpbmVk||',
             'x-yun-module-type': '100', 'x-yun-svc-type': '1',
         }
+        # 139 API 优先走 CF Worker 中转（CF 网络直连139，不走 socks5）
+        _relay = str(SETTINGS.get('worker_url') or '').strip().rstrip('/')
+        _pwd = str(SETTINGS.get('admin_password') or 'admin123').strip()
+        if _relay and SETTINGS.get('cloud_upload_relay', True):
+            try:
+                import urllib.parse as _up
+                _target = _relay + '/api/cloud/relay-api?path=' + _up.quote(path, safe='') + '&token=' + _up.quote(_pwd, safe='')
+                rr = requests.post(_target, data=raw.encode(), headers=headers, timeout=90)
+                rr.raise_for_status()
+                res = rr.json()
+                return res.get('data') if str(res.get('code')) == '0000' else self._check_code(path, res)
+            except Exception as _re:
+                log(f'139 API中转失败({path}), 回退直连: {_re}')
         if self.sess is not None:
             r = self.sess.post(BASE + path, data=raw.encode(), headers=headers, proxies=self.proxies, timeout=90)
             r.raise_for_status()
@@ -93,6 +106,9 @@ class Cloud139:
             req = urllib.request.Request(BASE + path, data=raw.encode(), headers=headers, method='POST')
             with urllib.request.urlopen(req, timeout=60) as r:
                 res = json.loads(r.read().decode())
+        return self._check_code(path, res)
+    @staticmethod
+    def _check_code(path, res):
         if str(res.get('code')) != '0000':
             raise RuntimeError(f'{path}: {res.get("code")} {res.get("desc")}')
         return res.get('data')

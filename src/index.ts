@@ -445,6 +445,27 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     }
   }
 
+  // 139 API 中转：Actions -> Worker -> personal-kd-njs.yun.139.com（CF 网络直连，不走 socks5）
+  if (path === "/api/cloud/relay-api" && method === "POST") {
+    const token = url.searchParams.get("token") || bearer(request);
+    const pwd = await getPassword(env);
+    if (!token || token !== pwd) return json({ success: false, error: "unauthorized" }, 401);
+    const apiPath = url.searchParams.get("path") || "";
+    if (!/^\/[a-zA-Z0-9_\/-]+$/.test(apiPath)) return json({ success: false, error: "bad path" }, 400);
+    try {
+      const headers: Record<string, string> = {};
+      request.headers.forEach((v, k) => { if (k !== "authorization") headers[k] = v; });
+      const body = await request.text();
+      const r = await fetch("https://personal-kd-njs.yun.139.com/hcy" + apiPath, {
+        method: "POST", headers, body,
+      });
+      const text = await r.text();
+      return new Response(text, { status: r.status, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    } catch (e) {
+      return json({ success: false, error: String(e) }, 500);
+    }
+  }
+
   // B站扫码登录
   if (path === "/api/bili/qr/start" && method === "POST") {
     const r = await biliQrGenerate();

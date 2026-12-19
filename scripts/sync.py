@@ -1293,10 +1293,14 @@ def quality_to_format(src=None):
     manual = str(_pick('ytdlp_format', default='')).strip()
     if manual:
         return manual
-    vmax = _pick('video_max_quality', 'max_quality', default='8k')
-    vmin = _pick('video_min_quality', 'min_quality', default='360p')
-    amax = _pick('audio_max_quality', default='hires')
-    amin = _pick('audio_min_quality', default='64k')
+    def _norm_q(v):
+        st = str(v or '').strip().lower().replace('quality', '')
+        return {'dolby': '4k', 'hdr': '4k', '1080p60': '1080p', '1080pplus': '1080p',
+                'airepair': '1080p', 'hi-res': 'hires'}.get(st, st)
+    vmax = _norm_q(_pick('video_max_quality', 'max_quality', default='8k'))
+    vmin = _norm_q(_pick('video_min_quality', 'min_quality', default='360p'))
+    amax = _norm_q(_pick('audio_max_quality', default='hires'))
+    amin = _norm_q(_pick('audio_min_quality', default='64k'))
     codec = _pick('codec_priority', 'codecs', default='avc_hev_av1')
     # 高度映射
     hmax = {'8k': 4320, '4k': 2160, '1080p': 1080, '720p': 720, '480p': 480, '360p': 360}.get(str(vmax).lower(), 1080)

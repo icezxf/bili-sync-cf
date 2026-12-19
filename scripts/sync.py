@@ -1186,20 +1186,8 @@ def generate_nfo_and_covers(local_dir, src=None):
         _enrich_favorite_time(src, infos)
     except Exception:
         pass
-    _stype = src.get('type')
-    if _stype == 'bangumi':
-        _series = True
-    elif _stype == 'collection':
-        _series = bool(src.get('season_structure') or SETTINGS.get('collection_use_season_structure') or src.get('collection_aggregate_enabled')
-                       or str(SETTINGS.get('collection_folder_mode') or '') in ('unified', 'up_seasonal'))
-    else:
-        _has_mp = any('_p' in str(i.get('id') or '') for _, i in infos)
-        _has_ugc = any(isinstance(i.get('ugc_season'), dict) and i['ugc_season'].get('id') for _, i in infos)
-        _series = bool(src.get('season_structure')
-                       or (SETTINGS.get('multi_page_use_season_structure') and _has_mp)
-                       or (_stype == 'submission' and str(SETTINGS.get('collection_folder_mode') or '') == 'up_seasonal'
-                           and (_has_mp or _has_ugc)))
-    series = _series
+    # 剧集结构判定对齐原版：由视频自身上下文决定，普通视频列表(含稍后再看)用 movie.nfo
+    series = _nfo.should_use_series(src, infos, SETTINGS)
     if SETTINGS.get('nfo_enabled', True):
         if series and infos:
             # 合集/番剧：写剧集级 NFO + 每集 episode.nfo
@@ -1268,7 +1256,7 @@ def generate_nfo_and_covers(local_dir, src=None):
                 pass
         _write_jpg(_thumb_src, _jf.parent / (_base + '-thumb.jpg'))
         _write_jpg(_src, _jf.parent / (_base + '-fanart.jpg'))
-        _write_jpg(_src, _jf.parent / (_base + '-poster.jpg'), '400:600')
+        # 对齐原版：单视频目录不生成 -poster.jpg；目录级 poster/folder 由下方统一处理
         _write_jpg(_src, _jf.parent / 'poster.jpg', '400:600')
         _write_jpg(_src, _jf.parent / 'folder.jpg')
         # 清理重复的原图（仅当转换产物已生成）

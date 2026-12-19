@@ -330,19 +330,45 @@ def season_nfo(show_name, season, intro, uploaded, cfg=None, rating='', total_ep
     return '\n'.join(lines) + '\n'
 
 
+def should_use_series(src, infos, cfg=None):
+    """对齐原版：NFO 剧集结构由视频自身上下文决定，不由源级开关一刀切。
+    只有真正的番剧/合集/多P季/UGC合集/已有 Season 目录才用 series。
+    """
+    cfg = cfg or {}
+    src_type = (src or {}).get('type')
+    # 1) 番剧源：一定是剧集
+    if src_type == 'bangumi':
+        return True
+    # 2) 合集源：按合集分季设置
+    if src_type == 'collection':
+        return bool(cfg.get('collection_use_season_structure')
+                    or (src or {}).get('collection_aggregate_enabled')
+                    or str(cfg.get('collection_folder_mode') or '') in ('unified', 'up_seasonal'))
+    # 3) 视频自身上下文：多P / UGC合集 / 已有 Season 目录 / season_number>1
+    has_mp = any('_p' in str((i or {}).get('id') or '') for _jf, i in infos)
+    has_ugc = any(isinstance((i or {}).get('ugc_season'), dict) and (i or {}).get('ugc_season', {}).get('id') for _jf, i in infos)
+    has_season_dir = any(__import__('re').search(r'Season\s*\d+', str(jf)) for jf, _ in infos)
+    has_season_num = any(
+        isinstance((i or {}).get('season_number'), int) and (i or {}).get('season_number', 1) > 1
+        for _jf, i in infos
+    )
+    if has_season_dir or has_season_num:
+        return True
+    if has_mp and cfg.get('multi_page_use_season_structure'):
+        return True
+    if has_ugc and str(cfg.get('collection_folder_mode') or '') == 'up_seasonal':
+        return True
+    # 普通视频列表（含稍后再看/投稿单P）：即使源勾选 season_structure，也不做剧集
+    return False
+
+
 def write_series_nfos(series_root, src, infos, cfg=None):
     """为合集/番剧源写 tvshow.nfo + season.nfo + 每集 episode.nfo。
     季/集优先取 yt-dlp 的 season_number/episode_number，并按 *_use_season_structure 判断结构。
     """
     cfg = cfg or {}
     src_type = src.get('type')
-    use_season = bool(
-        src.get('season_structure')
-        or (src_type == 'bangumi' and cfg.get('bangumi_use_season_structure'))
-        or (src_type == 'collection' and cfg.get('collection_use_season_structure'))
-        or (src_type in ('favorite', 'submission', 'multi_page') and cfg.get('multi_page_use_season_structure') and len(infos) > 1)
-        or any(re.search(r'Season\s*\d+', str(jf.parent)) for jf, _ in infos)
-    )
+    use_season = should_use_series(src, infos, cfg)
     entries = []
     for jf, info in infos:
         season = None

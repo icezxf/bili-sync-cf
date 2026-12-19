@@ -97,6 +97,18 @@ def movie_nfo(info, cfg=None):
     _tagline = _clean(info.get('tagline') or '').strip()
     if _tagline:
         lines.append(f'  <tagline>{_x(_tagline)}</tagline>')
+    try:
+        _rs = info.get('rating_score')
+        _rc = info.get('rating_count')
+        if _rs not in (None, '', 0) and not info.get('rating_written'):
+            lines.append('  <rating>')
+            lines.append(f'    <value>{_x(_rs)}</value>')
+            if _rc not in (None, '', 0):
+                lines.append(f'    <votes>{_x(_rc)}</votes>')
+            lines.append('  </rating>')
+            info['rating_written'] = True
+    except Exception:
+        pass
     _set = _clean(info.get('series') or info.get('collection') or '').strip()
     if _set:
         lines.append('  <set>')
@@ -175,6 +187,17 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
     _tagline = _clean(info.get('tagline') or '').strip()
     if _tagline:
         lines.append(f'  <tagline>{_x(_tagline)}</tagline>')
+    try:
+        _rs = info.get('rating_score')
+        _rc = info.get('rating_count')
+        if _rs not in (None, '', 0):
+            lines.append('  <rating>')
+            lines.append(f'    <value>{_x(_rs)}</value>')
+            if _rc not in (None, '', 0):
+                lines.append(f'    <votes>{_x(_rc)}</votes>')
+            lines.append('  </rating>')
+    except Exception:
+        pass
     _credits, _director = _staff_info(info)
     if _credits:
         lines.append(f'  <credits>{_x(_credits)}</credits>')

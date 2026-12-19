@@ -707,7 +707,18 @@ def generate_nfo_and_covers(local_dir, src=None):
         if not _imgs:
             continue
         _src = _imgs[0]
-        _write_jpg(_src, _jf.parent / (_base + '-thumb.jpg'))
+        _thumb_src = _src
+        _pc = _info.get('portrait_cover')
+        if _pc and str(_pc).startswith('http'):
+            try:
+                _tp = _jf.parent / (_base + '-thumb.jpg')
+                if not _tp.exists():
+                    _resp = _bili_http_get(str(_pc), timeout=30)
+                    _tp.write_bytes(_resp.content)
+                    _thumb_src = _tp
+            except Exception:
+                pass
+        _write_jpg(_thumb_src, _jf.parent / (_base + '-thumb.jpg'))
         _write_jpg(_src, _jf.parent / (_base + '-fanart.jpg'))
         _write_jpg(_src, _jf.parent / (_base + '-poster.jpg'), '400:600')
         _write_jpg(_src, _jf.parent / 'poster.jpg', '400:600')
@@ -1045,7 +1056,49 @@ def _enrich_bili_info(info):
                     info['tags'] = tl
             except Exception:
                 pass
+    try:
+        _enrich_bangumi_info(info)
+    except Exception:
+        pass
     return info
+
+
+_BANGUMI_SEASON_CACHE = {}
+
+
+def _enrich_bangumi_info(info):
+    """番剧 info 补充 season API 的评分/竖版封面/staff/系列标题。"""
+    sid = str(info.get('season_id') or '').strip()
+    if not sid:
+        return
+    d = _BANGUMI_SEASON_CACHE.get(sid)
+    if d is None:
+        try:
+            j = _bili_http_get('https://api.bilibili.com/pgc/view/web/season?season_id=' + sid).json()
+            d = j.get('result') or j.get('data') or {}
+        except Exception:
+            d = {}
+        _BANGUMI_SEASON_CACHE[sid] = d
+    if not d:
+        return
+    try:
+        rt = d.get('rating') or {}
+        if rt.get('score') not in (None, '', 0) and not info.get('rating_score'):
+            info['rating_score'] = rt.get('score')
+            if rt.get('count'):
+                info['rating_count'] = rt.get('count')
+        if d.get('cover') and not info.get('portrait_cover'):
+            info['portrait_cover'] = d.get('cover')
+        if d.get('title') and not info.get('series'):
+            info['series'] = d.get('title')
+        if d.get('staff') and not info.get('staff'):
+            st = d.get('staff')
+            if isinstance(st, dict):
+                st = [st]
+            if isinstance(st, list) and st:
+                info['staff'] = st
+    except Exception:
+        pass
 
 
 _PAGELIST_CACHE = {}

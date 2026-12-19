@@ -5,7 +5,7 @@
  */
 import { qrStart, qrPoll } from "./qr139";
 import { biliQrGenerate, biliQrPoll } from "./qr_bili";
-import { resolveSourceName, getBiliVideoPages, searchBili, getBuvid } from "./bili_meta";
+import { resolveSourceName, getBiliVideoPages, searchBili, getBuvid, searchBiliRaw } from "./bili_meta";
 import { makeToken, verifyToken, bearer } from "./auth";
 
 export interface Env {
@@ -135,6 +135,14 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     } catch (e) {
       return json({ success: false, error: e instanceof Error ? e.message : String(e) }, 500);
     }
+  }
+  // B站搜索调试
+  if (path === "/api/bili/searchraw" && method === "GET") {
+    try {
+      const stype = url.searchParams.get("type") || "bangumi";
+      const q = (url.searchParams.get("q") || "").trim();
+      return json({ success: true, data: await searchBiliRaw(stype, q, await getBiliCookie(db)) });
+    } catch (e) { return json({ success: false, error: String(e) }, 500); }
   }
   // B站搜索（UP主 / 番剧）
   if (path === "/api/bili/search" && method === "GET") {

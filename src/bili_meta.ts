@@ -170,3 +170,21 @@ export async function getBuvid(): Promise<{ buvid3: string; buvid4: string }> {
   const j = await biliApi('/x/frontend/finger/spi');
   return { buvid3: j?.data?.b_3 || '', buvid4: j?.data?.b_4 || '' };
 }
+
+/** 调试用：查看 B站番剧搜索原始返回 */
+export async function searchBiliRaw(type: string, keyword: string, cookie = ''): Promise<any> {
+  const nav = await biliApi('/x/web-interface/nav', cookie);
+  const imgKey = wbiKeysFromUrl(nav?.data?.wbi_img?.img_url || '');
+  const subKey = wbiKeysFromUrl(nav?.data?.wbi_img?.sub_url || '');
+  const st = type === 'bangumi' ? 'media_bangumi' : 'bili_user';
+  const params: Record<string, string | number> = { search_type: st, keyword, page: 1, page_size: 20, platform: 'pc' };
+  const qs = encWbi(params, imgKey, subKey);
+  const j = await biliApi('/x/web-interface/search/type?' + qs, cookie);
+  const j2 = await biliApi('/x/web-interface/search/all/v2?' + encWbi({ keyword, page: 1 }, imgKey, subKey), cookie);
+  return {
+    code: j?.code, message: j?.message, dataKeys: Object.keys(j?.data || {}),
+    resultLen: Array.isArray(j?.data?.result) ? j.data.result.length : -1,
+    allCode: j2?.code, allTypes: (j2?.data?.result || []).map((x: any) => x?.result_type),
+    paged: !!nav?.data?.wbi_img,
+  };
+}

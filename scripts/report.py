@@ -33,6 +33,11 @@ except Exception:
 if jid is not None:
     d1("UPDATE sync_jobs SET status=?,finished_at=?,summary=?,error=? WHERE id=?",
        [status, time.strftime('%Y-%m-%d %H:%M:%S'), json.dumps(result, ensure_ascii=False), None, jid])
+    try:
+        d1("UPDATE download_tasks SET status='failed', error='未完成/任务结束', updated_at=? WHERE job_id=? AND status IN ('pending','running')",
+           [time.strftime('%Y-%m-%d %H:%M:%S'), jid])
+    except Exception:
+        pass
 
 # 写日志（关联 job_id，供任务队列按任务查看）
 for line in (result.get('logs') or []):

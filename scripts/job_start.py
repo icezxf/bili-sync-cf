@@ -116,6 +116,11 @@ else:
     old = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time() - 3 * 3600))
     d1("UPDATE sync_jobs SET status='failed', finished_at=?, error=COALESCE(error,'任务超时/未回写') "
        "WHERE status='running' AND started_at < ?", (NOW, old))
+    try:
+        d1("UPDATE download_tasks SET status='failed', error='任务超时/未回写', updated_at=? "
+           "WHERE status IN ('pending','running') AND job_id IN (SELECT id FROM sync_jobs WHERE status='failed')", (NOW,))
+    except Exception:
+        pass
     d1("INSERT INTO sync_jobs(status,trigger,started_at) VALUES('running',?,?)", (TRIGGER, NOW))
     print(f'created job trigger={TRIGGER}')
 

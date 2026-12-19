@@ -367,6 +367,81 @@ def record_download_tasks(src, archive_titles, archive_path, failed_vids):
             break
 
 
+def create_pending_download_tasks(src, archive_titles, archive_path):
+    """为即将上传的新视频创建 pending 下载任务，返回 bvid 集合。"""
+    global _DOWNLOAD_TASKS_TABLE_READY
+    if not archive_titles:
+        return set()
+    if not _DOWNLOAD_TASKS_TABLE_READY:
+        try:
+            d1_exec("CREATE TABLE IF NOT EXISTS download_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, source_id INTEGER, source_name TEXT, bvid TEXT, title TEXT, status TEXT, error TEXT, created_at TEXT, updated_at TEXT)")
+            _DOWNLOAD_TASKS_TABLE_READY = True
+        except Exception:
+            return set()
+    saved_ids = set()
+    try:
+        if Path(archive_path).exists():
+            for ln in Path(archive_path).read_text(encoding='utf-8').splitlines():
+                toks = ln.strip().split()
+                if toks:
+                    saved_ids.add(toks[-1])
+    except Exception:
+        pass
+    job_id = _current_job_id()
+    now_s = time.strftime('%Y-%m-%d %H:%M:%S')
+    vids = set()
+    for vid, title in archive_titles.items():
+        if vid not in saved_ids:
+            continue
+        try:
+            d1_exec(
+                'INSERT INTO download_tasks(job_id,source_id,source_name,bvid,title,status,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
+                (job_id, src.get('id'), src.get('name') or '', str(vid), str(title or ''),
+                 'pending', '', now_s, now_s))
+            vids.add(vid)
+        except Exception as e:
+            log(f'创建下载任务失败 {vid}: {e}')
+    return vids
+
+
+def mark_task_running(src, bvid):
+    try:
+        _job = _current_job_id()
+        d1_exec("UPDATE download_tasks SET status='running', updated_at=? WHERE job_id=? AND source_id=? AND bvid=? AND status='pending'",
+                (time.strftime('%Y-%m-%d %H:%M:%S'), _job, src.get('id'), str(bvid)))
+    except Exception:
+        pass
+
+
+def task_status_for(src, bvid):
+    try:
+        _job = _current_job_id()
+        rows = (d1_exec('SELECT status FROM download_tasks WHERE job_id=? AND source_id=? AND bvid=? ORDER BY id DESC LIMIT 1',
+                        (_job, src.get('id'), str(bvid))).get('result') or [{}])[0].get('results') or []
+        return str(rows[0].get('status') or '') if rows else ''
+    except Exception:
+        return ''
+
+
+def finish_download_tasks(src, vids, failed_vids, cancelled_vids):
+    if not vids:
+        return
+    _job = _current_job_id()
+    now_s = time.strftime('%Y-%m-%d %H:%M:%S')
+    for vid in vids:
+        if vid in cancelled_vids:
+            continue
+        try:
+            if vid in failed_vids:
+                d1_exec("UPDATE download_tasks SET status='failed', error='上传失败', updated_at=? WHERE job_id=? AND source_id=? AND bvid=? AND status!='cancelled'",
+                        (now_s, _job, src.get('id'), str(vid)))
+            else:
+                d1_exec("UPDATE download_tasks SET status='success', error='', updated_at=? WHERE job_id=? AND source_id=? AND bvid=? AND status!='cancelled'",
+                        (now_s, _job, src.get('id'), str(vid)))
+        except Exception:
+            pass
+
+
 def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_ids=None):
     """把 yt-dlp archive 文件里的增删记录写回 D1（item_key = 'extractor id' 行）。
     同时写入视频元数据（title/cover/upload_date/duration），供面板视频列表/详情页显示。"""
@@ -3372,7 +3447,15 @@ def main():
             _MEDIA_EXT = {'.mp4', '.mkv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.aac', '.ogg'}
             dir_cache = {}
             _failed_vids = set()
+            _cancelled_vids = set()
+            _task_vids = set()
+            _task_status_cache = {}
+            _task_started = set()
             _retry_uploads = []
+            try:
+                _task_vids = create_pending_download_tasks(src, archive_titles, WORKDIR / f'archive_{src["id"]}.txt')
+            except Exception as _e:
+                log(f'创建下载任务失败: {_e}')
 
             def _after_upload(f, relp, fid, target_dir, _vk):
                 d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key) VALUES(?,?,?,?,?,?,?)',
@@ -3403,6 +3486,18 @@ def main():
                     _dv = _dir_vids.get(str(f.parent))
                     if _dv and len(_dv) == 1:
                         _vk = next(iter(_dv))
+                if _vk and _vk in _task_vids:
+                    _st = _task_status_cache.get(_vk)
+                    if _st is None:
+                        _st = task_status_for(src, _vk)
+                        _task_status_cache[_vk] = _st
+                    if _st == 'cancelled':
+                        _cancelled_vids.add(_vk)
+                        log(f'下载任务已取消，跳过上传: {relp}')
+                        continue
+                    if _vk not in _task_started:
+                        mark_task_running(src, _vk)
+                        _task_started.add(_vk)
                 if (not _is_media) and _vk and _vk in _failed_vids:
                     log(f'视频上传失败，附属文件延后重试: {relp}')
                     _retry_uploads.append((f, relp, None, _vk, _is_media, 'media failed'))
@@ -3467,6 +3562,10 @@ def main():
                     _retry_uploads = []
                 except Exception:
                     pass
+            try:
+                finish_download_tasks(src, _task_vids, _failed_vids, _cancelled_vids)
+            except Exception as _e:
+                log(f'更新下载任务状态失败: {_e}')
             for _m, _td, _fn, _fid in _ass_rows:
                 try:
                     _key = _td + '/' + _fn
@@ -3484,11 +3583,7 @@ def main():
             # 清理云盘上该源目录下的空目录（继承 bili-sync-up 逻辑）
             cloud_obj.cleanup_empty_dirs(rel_dir)
             # 把本轮下载的 ID 持久化到 D1（增量去重跨 runner 有效）
-            save_archive_to_d1(src['id'], WORKDIR / f'archive_{src["id"]}.txt', archive_titles, video_metas, exclude_ids=_failed_vids)
-            try:
-                record_download_tasks(src, archive_titles, WORKDIR / f'archive_{src["id"]}.txt', _failed_vids)
-            except Exception as _e:
-                log(f'记录下载任务失败: {_e}')
+            save_archive_to_d1(src['id'], WORKDIR / f'archive_{src["id"]}.txt', archive_titles, video_metas, exclude_ids=(set(_failed_vids) | set(_cancelled_vids)))
             lstats['videos'].append(f'{platform}/{src["name"]}')
         except Exception as e:
             log(f'源 {src["name"]} 处理失败: {e}')

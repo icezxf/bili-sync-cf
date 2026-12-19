@@ -488,17 +488,12 @@ def fix_submission_collection_layout(out, src):
             continue
         ug = info.get('ugc_season') if isinstance(info.get('ugc_season'), dict) else {}
         title = str(info.get('title') or '')
-        like = bool(_re_c.search(r'合集|合輯|全系列', title))
-        if not (ug.get('id') or like):
+        if not ug.get('id'):
             continue
         up_mid = str(info.get('uploader_id') or src.get('source_id') or '')
         base_path = str(src.get('cloud_dir') or src.get('name') or src.get('id') or '')
-        if ug.get('id'):
-            key = f'submission_collection_{up_mid}_{ug.get("id")}'
-            ep = int(info.get('ugc_season_episode') or 1)
-        else:
-            key = f'submission_collectionlike_{up_mid}_{vid}'
-            ep = 1
+        key = f'submission_collection_{up_mid}_{ug.get("id")}'
+        ep = int(info.get('ugc_season_episode') or 1)
         season = _alloc_submission_season(key, up_mid, base_path)
         up = str(info.get('uploader') or '').strip() or ('UP_' + up_mid)
         safe_up = _re_c.sub(r'[\\/:*?"<>|]', '_', up) or ('UP_' + up_mid)
@@ -548,9 +543,18 @@ def fix_multi_page_season_layout(out, src):
                 try:
                     _j0 = jfs[0]
                     _info0 = json.loads(_j0.read_text(encoding='utf-8'))
+                    _enrich_bili_info(_info0)
                 except Exception:
                     continue
-                _season = _submission_multipage_season(src, _info0)
+                _ugc = _info0.get('ugc_season') if isinstance(_info0.get('ugc_season'), dict) else {}
+                if _ugc.get('id'):
+                    _umid = str(_info0.get('uploader_id') or src.get('source_id') or '')
+                    _bp = str(src.get('cloud_dir') or src.get('name') or src.get('id') or '')
+                    _season = _alloc_submission_season(f'submission_collection_{_umid}_{_ugc.get("id")}', _umid, _bp)
+                    _ugc_offset = _ugc_page_offset(_info0)
+                else:
+                    _season = _submission_multipage_season(src, _info0)
+                    _ugc_offset = 0
                 _up = str(_info0.get('uploader') or '').strip() or ('UP_' + str(_info0.get('uploader_id') or ''))
                 _safe_up = __import__('re').sub(r'[\\/:*?"<>|]', '_', _up)
                 _coll = _safe_up if _safe_up.endswith('合集') else (_safe_up + '合集')
@@ -571,7 +575,7 @@ def fix_multi_page_season_layout(out, src):
                     except Exception:
                         continue
                     _pm = __import__('re').search(r'_p(\d+)$', str(_info.get('id') or ''))
-                    _ep = int(_pm.group(1)) if _pm else 1
+                    _ep = (int(_pm.group(1)) if _pm else 1) + _ugc_offset
                     _ti = str(_info.get('title') or '')
                     _mi = __import__('re').match(r'^(.*?) p\d{2}(?: (.*))?$', _ti)
                     _page = ((_mi.group(2) or '').strip() if _mi else '')
@@ -998,19 +1002,20 @@ def _enrich_bili_info(info):
             info['tagline'] = d.get('dynamic')
         if not info.get('ugc_season') and isinstance(d.get('ugc_season'), dict) and d['ugc_season'].get('id'):
             _ug = d['ugc_season']
-            info['ugc_season'] = {'id': _ug.get('id'), 'title': _ug.get('title') or ''}
+            _eps_order = []
             try:
-                _epi = 1
                 for _sec in (_ug.get('sections') or []):
                     for _ep in (_sec.get('episodes') or []):
-                        if (str(_ep.get('bvid') or '') == bvid) or (str(_ep.get('aid') or '') == str(d.get('aid') or '')):
-                            info['ugc_season_episode'] = _epi
-                            break
-                        _epi += 1
-                    if info.get('ugc_season_episode'):
+                        _eb = str(_ep.get('bvid') or '')
+                        if _eb:
+                            _eps_order.append(_eb)
+                info['ugc_season'] = {'id': _ug.get('id'), 'title': _ug.get('title') or '', 'episodes': _eps_order}
+                for _i, _eb in enumerate(_eps_order, 1):
+                    if _eb == bvid:
+                        info['ugc_season_episode'] = _i
                         break
             except Exception:
-                pass
+                info['ugc_season'] = {'id': _ug.get('id'), 'title': _ug.get('title') or ''}
             if not info.get('series') and _ug.get('title'):
                 info['series'] = _ug.get('title')
         if d.get('staff') and not info.get('staff'):
@@ -1041,6 +1046,40 @@ def _enrich_bili_info(info):
             except Exception:
                 pass
     return info
+
+
+_PAGELIST_CACHE = {}
+
+
+def _bili_pagelist_count(bvid):
+    bvid = str(bvid or '')
+    if not bvid:
+        return 1
+    if bvid in _PAGELIST_CACHE:
+        return _PAGELIST_CACHE[bvid]
+    n = 1
+    try:
+        j = _bili_http_get('https://api.bilibili.com/x/player/pagelist?bvid=' + bvid).json()
+        data = j.get('data') or []
+        if isinstance(data, list) and data:
+            n = len(data)
+    except Exception:
+        n = 1
+    _PAGELIST_CACHE[bvid] = n
+    return n
+
+
+def _ugc_page_offset(info):
+    """UGC合集内多P视频的页级集号偏移 = 合集内前面所有视频的分页数之和。"""
+    import re as _re_p
+    ug = info.get('ugc_season') if isinstance(info.get('ugc_season'), dict) else {}
+    eps = ug.get('episodes') or []
+    cur = _re_p.sub(r'_p\d+$', '', str(info.get('id') or ''))
+    try:
+        idx = eps.index(cur)
+    except Exception:
+        idx = 0
+    return sum(_bili_pagelist_count(str(b)) for b in eps[:idx])
 
 
 def src_credential(src, platform):

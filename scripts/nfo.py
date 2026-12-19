@@ -254,14 +254,31 @@ def write_series_nfos(series_root, src, infos, cfg=None):
         (src_type == 'bangumi' and cfg.get('bangumi_use_season_structure'))
         or (src_type == 'collection' and cfg.get('collection_use_season_structure'))
         or (src_type in ('favorite', 'submission', 'multi_page') and cfg.get('multi_page_use_season_structure') and len(infos) > 1)
+        or any(re.search(r'Season\s*\d+', str(jf.parent)) for jf, _ in infos)
     )
     entries = []
     for jf, info in infos:
+        season = None
         try:
-            season = int(info.get('season_number') or 1)
+            _sm = re.search(r'Season\s*(\d+)', str(jf.parent))
+            if _sm:
+                season = int(_sm.group(1))
         except Exception:
-            season = 1
-        ep = info.get('episode_number')
+            season = None
+        if season is None:
+            try:
+                season = int(info.get('season_number') or 1)
+            except Exception:
+                season = 1
+        ep = None
+        try:
+            _em = re.search(r'S\d+E(\d+)', str(jf.name))
+            if _em:
+                ep = int(_em.group(1))
+        except Exception:
+            ep = None
+        if ep is None:
+            ep = info.get('episode_number')
         if ep in (None, ''):
             ep = info.get('playlist_index')
         try:

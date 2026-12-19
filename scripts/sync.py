@@ -440,13 +440,8 @@ def fix_multi_page_names(out, src):
 _SEASON_MAP_LOCAL = {}
 
 
-def _submission_multipage_season(src, info):
-    """投稿多P在 up_seasonal 下分配季号（持久化到 D1 submission_season_mapping）。"""
-    import re as _re_s
-    up_mid = str(info.get('uploader_id') or src.get('source_id') or '')
-    bvid = _re_s.sub(r'_p\d+$', '', str(info.get('id') or ''))
-    base_path = str(src.get('cloud_dir') or src.get('name') or src.get('id') or '')
-    key = f'submission_multipage_{up_mid}_{bvid}'
+def _alloc_submission_season(key, up_mid, base_path):
+    """为投稿的合集/多P分配稳定季号（D1 submission_season_mapping）。"""
     now_s = time.strftime('%Y-%m-%d %H:%M:%S')
     try:
         d1_exec("CREATE TABLE IF NOT EXISTS submission_season_mapping (collection_key TEXT PRIMARY KEY, up_mid TEXT, base_path TEXT, season_id INTEGER, updated_at TEXT)")
@@ -458,10 +453,70 @@ def _submission_multipage_season(src, info):
         d1_exec('INSERT OR REPLACE INTO submission_season_mapping(collection_key,up_mid,base_path,season_id,updated_at) VALUES(?,?,?,?,?)', (key, up_mid, base_path, nxt, now_s))
         return max(1, nxt)
     except Exception:
-        # D1 不可用时内存兜底（本轮运行内稳定）
         if key not in _SEASON_MAP_LOCAL:
             _SEASON_MAP_LOCAL[key] = len(_SEASON_MAP_LOCAL) + 1
         return _SEASON_MAP_LOCAL[key]
+
+
+def _submission_multipage_season(src, info):
+    """投稿多P在 up_seasonal 下分配季号（每个多P一个季）。"""
+    import re as _re_s
+    up_mid = str(info.get('uploader_id') or src.get('source_id') or '')
+    bvid = _re_s.sub(r'_p\d+$', '', str(info.get('id') or ''))
+    base_path = str(src.get('cloud_dir') or src.get('name') or src.get('id') or '')
+    return _alloc_submission_season(f'submission_multipage_{up_mid}_{bvid}', up_mid, base_path)
+
+
+def fix_submission_collection_layout(out, src):
+    """投稿源 up_seasonal：UGC 合集视频/标题含合集的全单P → UP合集/Season + SxxEyy 命名。"""
+    if src.get('type') != 'submission' or src.get('flat_folder'):
+        return
+    if str(SETTINGS.get('collection_folder_mode') or '') != 'up_seasonal':
+        return
+    import re as _re_c
+    for jf in list(out.rglob('*.info.json')):
+        try:
+            info = json.loads(jf.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        try:
+            _enrich_bili_info(info)
+        except Exception:
+            pass
+        vid = str(info.get('id') or '')
+        if _re_c.search(r'_p\d+$', vid):
+            continue
+        ug = info.get('ugc_season') if isinstance(info.get('ugc_season'), dict) else {}
+        title = str(info.get('title') or '')
+        like = bool(_re_c.search(r'合集|合輯|全系列', title))
+        if not (ug.get('id') or like):
+            continue
+        up_mid = str(info.get('uploader_id') or src.get('source_id') or '')
+        base_path = str(src.get('cloud_dir') or src.get('name') or src.get('id') or '')
+        if ug.get('id'):
+            key = f'submission_collection_{up_mid}_{ug.get("id")}'
+            ep = int(info.get('ugc_season_episode') or 1)
+        else:
+            key = f'submission_collectionlike_{up_mid}_{vid}'
+            ep = 1
+        season = _alloc_submission_season(key, up_mid, base_path)
+        up = str(info.get('uploader') or '').strip() or ('UP_' + up_mid)
+        safe_up = _re_c.sub(r'[\\/:*?"<>|]', '_', up) or ('UP_' + up_mid)
+        coll = safe_up if safe_up.endswith('合集') else (safe_up + '合集')
+        target = out / safe_up / coll / ('Season %02d' % season)
+        vname = _re_c.sub(r'[\\/:*?"<>|]', '_', title).strip() or 'video'
+        base_name = 'S%02dE%03d - %s' % (season, max(1, ep), vname)
+        old_base = jf.name[:-len('.info.json')]
+        target.mkdir(parents=True, exist_ok=True)
+        for f in list(jf.parent.iterdir()):
+            if f.is_file() and (f.name == old_base or f.name.startswith(old_base + '.') or f.name.startswith(old_base + '-')):
+                suffix = f.name[len(old_base):]
+                dst = target / (base_name + suffix)
+                if not dst.exists():
+                    try:
+                        f.rename(dst)
+                    except Exception:
+                        pass
 
 
 def fix_multi_page_season_layout(out, src):
@@ -591,7 +646,19 @@ def generate_nfo_and_covers(local_dir, src=None):
                         pass
         except Exception:
             pass
-    series = src.get('type') in ('collection', 'bangumi', 'favorite') or src.get('season_structure')
+    _stype = src.get('type')
+    if _stype == 'bangumi':
+        _series = True
+    elif _stype == 'collection':
+        _series = bool(SETTINGS.get('collection_use_season_structure') or src.get('collection_aggregate_enabled')
+                       or str(SETTINGS.get('collection_folder_mode') or '') in ('unified', 'up_seasonal'))
+    else:
+        _has_mp = any('_p' in str(i.get('id') or '') for _, i in infos)
+        _has_ugc = any(isinstance(i.get('ugc_season'), dict) and i['ugc_season'].get('id') for _, i in infos)
+        _series = bool((SETTINGS.get('multi_page_use_season_structure') and _has_mp)
+                       or (_stype == 'submission' and str(SETTINGS.get('collection_folder_mode') or '') == 'up_seasonal'
+                           and (_has_mp or _has_ugc)))
+    series = _series
     if SETTINGS.get('nfo_enabled', True):
         if series and infos:
             # 合集/番剧：写剧集级 NFO + 每集 episode.nfo
@@ -929,6 +996,23 @@ def _enrich_bili_info(info):
             info['categories'] = [d.get('tname')]
         if not info.get('tagline') and d.get('dynamic'):
             info['tagline'] = d.get('dynamic')
+        if not info.get('ugc_season') and isinstance(d.get('ugc_season'), dict) and d['ugc_season'].get('id'):
+            _ug = d['ugc_season']
+            info['ugc_season'] = {'id': _ug.get('id'), 'title': _ug.get('title') or ''}
+            try:
+                _epi = 1
+                for _sec in (_ug.get('sections') or []):
+                    for _ep in (_sec.get('episodes') or []):
+                        if (str(_ep.get('bvid') or '') == bvid) or (str(_ep.get('aid') or '') == str(d.get('aid') or '')):
+                            info['ugc_season_episode'] = _epi
+                            break
+                        _epi += 1
+                    if info.get('ugc_season_episode'):
+                        break
+            except Exception:
+                pass
+            if not info.get('series') and _ug.get('title'):
+                info['series'] = _ug.get('title')
         if d.get('staff') and not info.get('staff'):
             info['staff'] = d.get('staff')
         if d.get('desc') and not info.get('description'):
@@ -2474,6 +2558,7 @@ def main():
             try:
                 fix_multi_page_names(out, src)
                 fix_multi_page_season_layout(out, src)
+                fix_submission_collection_layout(out, src)
             except Exception as _e:
                 log(f'多P命名/目录后处理失败: {_e}')
             # AI重命名（源级 ai_rename + 全局 ai_rename_enabled）

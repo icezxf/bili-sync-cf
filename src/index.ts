@@ -506,6 +506,7 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     try { await db.prepare("CREATE TABLE IF NOT EXISTS pending_source_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, name TEXT, type TEXT, rel_dir TEXT, created_at TEXT)").run(); } catch {}
     try { await db.prepare("CREATE TABLE IF NOT EXISTS download_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, source_id INTEGER, source_name TEXT, bvid TEXT, title TEXT, status TEXT, error TEXT, created_at TEXT, updated_at TEXT)").run(); } catch {}
     try { await db.prepare("CREATE TABLE IF NOT EXISTS pending_source_moves (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, name TEXT, old_rel_dir TEXT, new_rel_dir TEXT, created_at TEXT, updated_at TEXT)").run(); } catch {}
+    try { await db.prepare("CREATE TABLE IF NOT EXISTS pending_file_uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, remote_path TEXT, file_name TEXT, video_key TEXT, content_b64 TEXT, size INTEGER, created_at TEXT)").run(); } catch {}
     const [del, dm, rf, sd, dt, sm] = await Promise.all([
       db.prepare("SELECT * FROM pending_deletions ORDER BY id DESC LIMIT 50").all(),
       db.prepare("SELECT * FROM pending_danmaku_refresh ORDER BY id DESC LIMIT 50").all(),

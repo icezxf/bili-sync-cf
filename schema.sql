@@ -181,3 +181,9 @@ CREATE TABLE IF NOT EXISTS pending_file_uploads (
   source_id INTEGER, remote_path TEXT, file_name TEXT, video_key TEXT,
   content_b64 TEXT, size INTEGER, created_at TEXT
 );
+
+-- 大附属文件分块内容（pending_file_uploads.content_b64 = CHUNKED:<key>）
+CREATE TABLE IF NOT EXISTS pending_file_chunks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  upload_key TEXT NOT NULL, chunk_index INTEGER NOT NULL, content_b64 TEXT NOT NULL, created_at TEXT
+);

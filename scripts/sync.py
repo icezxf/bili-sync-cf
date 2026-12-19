@@ -378,20 +378,47 @@ def _queue_failed_file(fpath, target_dir, fname, video_key, src):
     except Exception:
         return False
     b64 = base64.b64encode(data).decode()
-    if len(b64) > 700000:
-        return False
     if not _PENDING_FILES_TABLE_READY:
         try:
             d1_exec("CREATE TABLE IF NOT EXISTS pending_file_uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, remote_path TEXT, file_name TEXT, video_key TEXT, content_b64 TEXT, size INTEGER, created_at TEXT)")
+            d1_exec("CREATE TABLE IF NOT EXISTS pending_file_chunks (id INTEGER PRIMARY KEY AUTOINCREMENT, upload_key TEXT NOT NULL, chunk_index INTEGER NOT NULL, content_b64 TEXT NOT NULL, created_at TEXT)")
             _PENDING_FILES_TABLE_READY = True
         except Exception:
             return False
+    content_val = b64
+    upload_key = None
+    if len(b64) > 700000:
+        import uuid as _uuid
+        upload_key = _uuid.uuid4().hex
+        _chunks = [b64[i:i + 500000] for i in range(0, len(b64), 500000)]
+        _ok = True
+        _now = time.strftime('%Y-%m-%d %H:%M:%S')
+        for _ci, _ch in enumerate(_chunks):
+            try:
+                d1_exec('INSERT INTO pending_file_chunks(upload_key,chunk_index,content_b64,created_at) VALUES(?,?,?,?)',
+                        (upload_key, _ci, _ch, _now))
+            except Exception as _ce:
+                log(f'大文件分块入队失败 {fname} 块{_ci}: {_ce}')
+                _ok = False
+                try:
+                    d1_exec('DELETE FROM pending_file_chunks WHERE upload_key=?', (upload_key,))
+                except Exception:
+                    pass
+                break
+        if not _ok:
+            return False
+        content_val = 'CHUNKED:' + upload_key
     try:
         d1_exec('INSERT INTO pending_file_uploads(source_id,remote_path,file_name,video_key,content_b64,size,created_at) VALUES(?,?,?,?,?,?,?)',
-                (src.get('id'), target_dir, fname, video_key, b64, len(data), time.strftime('%Y-%m-%d %H:%M:%S')))
+                (src.get('id'), target_dir, fname, video_key, content_val, len(data), time.strftime('%Y-%m-%d %H:%M:%S')))
         return True
     except Exception as e:
         log(f'写入待上传文件队列失败 {fname}: {e}')
+        if upload_key:
+            try:
+                d1_exec('DELETE FROM pending_file_chunks WHERE upload_key=?', (upload_key,))
+            except Exception:
+                pass
         return False
 
 
@@ -399,6 +426,7 @@ def process_pending_file_uploads(cloud):
     """重传上次失败的附属文件（不重下视频）。"""
     try:
         d1_exec("CREATE TABLE IF NOT EXISTS pending_file_uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, remote_path TEXT, file_name TEXT, video_key TEXT, content_b64 TEXT, size INTEGER, created_at TEXT)")
+        d1_exec("CREATE TABLE IF NOT EXISTS pending_file_chunks (id INTEGER PRIMARY KEY AUTOINCREMENT, upload_key TEXT NOT NULL, chunk_index INTEGER NOT NULL, content_b64 TEXT NOT NULL, created_at TEXT)")
         rows = (d1_exec('SELECT * FROM pending_file_uploads ORDER BY id').get('result') or [{}])[0].get('results') or []
     except Exception as e:
         log(f'读取待上传文件队列失败: {e}')
@@ -421,7 +449,13 @@ def process_pending_file_uploads(cloud):
             if not target or not fname:
                 d1_exec('DELETE FROM pending_file_uploads WHERE id=?', (r.get('id'),))
                 continue
-            data = base64.b64decode(r.get('content_b64') or '')
+            _b64field = str(r.get('content_b64') or '')
+            _chunk_key = None
+            if _b64field.startswith('CHUNKED:'):
+                _chunk_key = _b64field[8:]
+                _crows = (d1_exec('SELECT chunk_index,content_b64 FROM pending_file_chunks WHERE upload_key=? ORDER BY chunk_index', (_chunk_key,)).get('result') or [{}])[0].get('results') or []
+                _b64field = ''.join(str(_c.get('content_b64') or '') for _c in _crows)
+            data = base64.b64decode(_b64field)
             tmp = tmpdir / fname
             tmp.write_bytes(data)
             try:
@@ -448,6 +482,11 @@ def process_pending_file_uploads(cloud):
             except Exception:
                 pass
             d1_exec('DELETE FROM pending_file_uploads WHERE id=?', (r.get('id'),))
+            if _chunk_key:
+                try:
+                    d1_exec('DELETE FROM pending_file_chunks WHERE upload_key=?', (_chunk_key,))
+                except Exception:
+                    pass
             total += 1
             log(f'待上传文件重传成功: {target}/{fname}')
         except Exception as e:

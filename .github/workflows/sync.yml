@@ -42,13 +42,7 @@ jobs:
         run: |
           python3 scripts/d1.py "SELECT key,value FROM settings" > settings.json
           python3 scripts/d1.py "SELECT * FROM sources WHERE enabled=1" > sources.json
-          python3 -c "
-import json,os
-s=json.load(open('settings.json'))
-if os.environ.get('WORKER_URL'): s['worker_url']=os.environ['WORKER_URL']
-json.dump(s, open('settings.json','w'), ensure_ascii=False)
-print('worker_url set:', bool(s.get('worker_url')))
-"
+          python3 -c "import json,os; p='settings.json'; s=json.load(open(p)); s['worker_url']=os.environ.get('WORKER_URL',''); json.dump(s,open(p,'w'),ensure_ascii=False); print('worker_url set:', bool(s['worker_url']))"
           echo "sources=$(python3 -c 'import json;print(len(json.load(open("sources.json"))))')"
 
       - name: Mark sync running

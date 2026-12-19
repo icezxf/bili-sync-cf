@@ -168,8 +168,6 @@ textarea{padding:8px 12px;font-size:14px;border-radius:8px}
 .player-wrap{position:relative;width:100%;padding-top:56.25%;margin-bottom:16px;background:#000;border-radius:8px;overflow:hidden}
 .player-wrap iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 
-.tabbar{display:none!important}
-@media(max-width:768px){.content{padding-bottom:24px!important}}
 .toast-wrap{position:fixed;top:16px;right:16px;z-index:100;display:flex;flex-direction:column;gap:8px}
 .toast{padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:var(--card-foreground);box-shadow:0 4px 12px rgb(0 0 0/.15);font-size:13px;max-width:320px}
 .toast.bad{border-color:var(--destructive);color:var(--destructive)}
@@ -219,10 +217,58 @@ button.ghost:hover{box-shadow:none}
 .toast.bad{border-color:var(--destructive)}
 @keyframes toastIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* ==== 移动端统一适配（合并所有断点，避免 !important 互相覆盖） ==== */
 @media(max-width:768px){
- .toast-wrap{left:12px;right:12px;bottom:80px}
+ html{-webkit-text-size-adjust:100%}
+ body{font-size:16px}
+ /* 顶栏：固定在顶部，安全区 */
+ .topbar{min-height:56px;padding:0 12px;gap:8px;padding-top:env(safe-area-inset-top)}
+ .topbar .badge{font-size:11px;padding:2px 6px;height:auto!important}
+ .icon-btn{width:44px;height:44px}             /* 触控目标 ≥44px */
+ /* 内容区：底部给 tabbar + 安全区留足空间 */
+ .content{padding:14px 12px calc(72px + env(safe-area-inset-bottom))!important}
+ .card{padding:14px;border-radius:12px;margin-bottom:12px}
+ .card h2{font-size:16px}
+ .page-head h1{font-size:22px}
+ /* 底部导航：≤5 个 tab，固定，安全区 */
+ .tabbar{
+   display:flex!important;position:fixed;left:0;right:0;bottom:0;z-index:50;
+   background:var(--card);border-top:1px solid var(--border);
+   padding-bottom:env(safe-area-inset-bottom);
+   box-shadow:0 -2px 12px rgb(0 0 0/.06);
+ }
+ .tabbar .tab{flex:1;min-height:56px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+   color:var(--muted-foreground);font-size:11px;cursor:pointer;touch-action:manipulation}
+ .tabbar .tab.active{color:var(--primary);font-weight:600}
+ .tabbar .tab .ico{font-size:20px;line-height:1}
+ .tabbar .tab .ico svg{width:20px;height:20px}
+ /* 表单：单列，输入/按钮 ≥44px，字号 ≥16px 防 iOS 缩放 */
+ input,select,textarea{min-height:44px;font-size:16px}
+ button{min-height:44px;padding:0 16px;font-size:15px}
+ label{font-size:14px}
+ .row{display:flex;flex-direction:column;gap:10px;align-items:stretch}
+ .row>*,.row .act{width:100%;min-width:0;flex:none}
+ /* 表格：横向滚动，避免挤压变形 */
+ .card{overflow-x:auto}
+ table{display:block;width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;white-space:nowrap}
+ th,td{padding:10px 12px;font-size:13px}
+ /* 设置页：分组横向 chips，字段单列 */
+ .setlayout{display:block!important}
+ .setnav{display:flex;gap:8px;overflow-x:auto;margin-bottom:14px;padding-bottom:6px;-webkit-overflow-scrolling:touch}
+ .setnav .nav-item{flex:0 0 auto;white-space:nowrap;padding:10px 14px;min-height:44px;margin:0}
+ /* 视频网格：手机上单列 */
+ .vgrid{grid-template-columns:1fr;gap:12px}
  .vcard:hover{transform:none}
  .card:hover{border-color:var(--border)}
+ /* 弹窗：贴近底部，便于单手操作 */
+ .modal-mask{padding:0;align-items:flex-end}
+ .modal{max-width:100%;max-height:92vh;border-radius:16px 16px 0 0}
+ /* Toast：底部，避开 tabbar */
+ .toast-wrap{left:12px;right:12px;bottom:calc(76px + env(safe-area-inset-bottom));top:auto}
+ .toast{max-width:100%}
+ /* 统计卡片两列 */
+ .stat .box{min-width:calc(50% - 6px)}
+ .stat .box b{font-size:20px}
 }
 </style></head><body>
 <div id="toastWrap" class="toast-wrap"></div>
@@ -342,7 +388,7 @@ const SETGROUPS=[
  {id:'notification',ico:'🔔',name:'推送通知',fields:[['notify_channel','渠道','select:none,serverchan,serverchan3,wecom,webhook'],['serverchan_key','Server酱 SendKey','password'],['serverchan3_uid','Server酱3 UID','text'],['serverchan3_sendkey','Server酱3 SendKey','password'],['wecom_webhook','企业微信Webhook','text'],['wecom_mentioned_list','企业微信@列表','text'],['wecom_mention_all','@所有人','bool'],['wecom_msgtype','企业微信消息类型','select:markdown,text','markdown'],['webhook_url','Webhook URL','text'],['webhook_bearer','Bearer Token','password'],['webhook_custom_headers','自定义Headers','textarea'],['webhook_body','自定义Body','textarea'],['notify_min_videos','最少新增视频','number','1'],['notify_channel_enabled','扫描完成通知（达到阈值才推）','bool'],['webhook_synology_chat_template','群晖Chat模板','textarea',''],['webhook_format','Webhook 格式','select:auto,generic,opensend,custom,synology_chat','auto'],['notification_timeout','通知超时(秒)','number','10'],['notification_retry_count','通知重试次数','number','3']]},
  {id:'ai_rename',ico:'🤖',name:'AI 重命名',fields:[['ai_rename_enabled','启用AI重命名','bool'],['ai_provider','提供商','select:deepseek_web,deepseek,custom'],['ai_token','DeepSeek Web Token','password'],['ai_base_url','API Base URL','text','https://api.deepseek.com/v1'],['ai_api_key','API Key','password'],['ai_model','模型','text','deepseek-v4-flash'],['ai_timeout','超时(秒)','number','30'],['ai_video_prompt','视频命名提示词','textarea'],['ai_audio_prompt','音频命名提示词','textarea'],['ai_rename_parent_dir','重命名父目录','bool']]},  {id:'database',ico:'🗄️',name:'数据库管理',fields:[]},
 
- {id:'mobile_cloud',ico:'☁️',name:'移动云盘',fields:[['mobile139_enabled','启用云盘同步','bool'],['mobile139_auth','Authorization（可扫码填入）','password'],['mobile139_remote_root','云盘根目录','text','BiliSync'],['mobile139_proxy','云盘专用代理（已停用，走CF中转）','text'],['cloud_upload_relay','139走CF中转(关=直连上传)','bool','true']]},
+ {id:'mobile_cloud',ico:'☁️',name:'移动云盘',fields:[['mobile139_enabled','启用云盘同步','bool'],['cloud_upload_relay','139走CF中转(关=直连上传)','bool','true'],['mobile139_auth','Authorization（可扫码填入）','password'],['mobile139_remote_root','云盘根目录','text','BiliSync'],['mobile139_proxy','云盘专用代理（已停用，走CF中转）','text']]},
  {id:'quick_paths',ico:'📁',name:'快捷路径',fields:[['pugv_quick_path','课程快捷路径','text'],['manga_quick_path','漫画快捷路径','text'],['favorite_quick_path','收藏夹默认路径模板','text','/Downloads/收藏夹/{{name}}'],['collection_quick_path','合集默认路径模板','text','/Downloads/合集/{{name}}'],['submission_quick_path','投稿默认路径模板','text','/Downloads/{{upper_name}}/{{name}}'],['bangumi_quick_path','番剧默认路径模板','text','/Downloads/番剧/{{name}}'],['youtube_quick_path','YouTube默认路径模板','text','/Downloads/YouTube/{{name}}'],['douyin_quick_path','抖音默认路径模板','text','/Downloads/抖音/{{name}}']]},
  {id:'system',ico:'⚙️',name:'系统设置',fields:[['interval','扫描间隔(秒)','number','1200'],['admin_password','登录密码(改后立即生效)','password'],['bind_address','服务端口','text','0.0.0.0:12345'],['upper_path','UP主头像缓存路径(云端相对目录)','text','upper_face'],['ffmpeg_path','ffmpeg路径','text'],['cdn_sorting','启用CDN排序','bool'],['scan_deleted_videos','默认扫描已删除','bool'],['ai_subtitle_language','AI字幕语言','text','zh-CN']]},
 ];

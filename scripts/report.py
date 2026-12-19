@@ -21,12 +21,21 @@ def d1(sql, params):
     return None
 
 
-# 更新任务状态
-sql = "UPDATE sync_jobs SET status=?,finished_at=?,summary=?,error=? WHERE id=(SELECT id FROM sync_jobs WHERE status IN ('pending','running') ORDER BY id DESC LIMIT 1)"
-d1(sql, [status, time.strftime('%Y-%m-%d %H:%M:%S'), json.dumps(result, ensure_ascii=False), None])
+# 找到本轮任务
+jid = None
+r = d1("SELECT id FROM sync_jobs WHERE status IN ('pending','running') ORDER BY id DESC LIMIT 1", [])
+try:
+    jid = r['result'][0]['results'][0]['id']
+except Exception:
+    jid = None
 
-# 写日志
+# 更新任务状态
+if jid is not None:
+    d1("UPDATE sync_jobs SET status=?,finished_at=?,summary=?,error=? WHERE id=?",
+       [status, time.strftime('%Y-%m-%d %H:%M:%S'), json.dumps(result, ensure_ascii=False), None, jid])
+
+# 写日志（关联 job_id，供任务队列按任务查看）
 for line in (result.get('logs') or []):
     d1("INSERT INTO sync_logs(level,job_id,message,created_at) VALUES(?,?,?,?)",
-       ['info', None, str(line)[:2000], time.strftime('%Y-%m-%d %H:%M:%S')])
+       ['info', jid, str(line)[:2000], time.strftime('%Y-%m-%d %H:%M:%S')])
 print('report done, logs:', len(result.get('logs') or []))

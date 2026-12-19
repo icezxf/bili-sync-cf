@@ -491,7 +491,7 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
     deleted = 0
     for row_id, key, title in to_delete:
         # 优先按 video_key 匹配，旧记录回退按 title 匹配
-        maps = d1_exec('SELECT id,remote_file_id,file_name,video_key FROM cloud_files WHERE remote_path=?', (rel_dir,)).get('result', [{}])[0].get('results', [])
+        maps = d1_exec("SELECT id,remote_file_id,file_name,video_key FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?", (rel_dir, rel_dir + '/%')).get('result', [{}])[0].get('results', [])
         _vid = (key or '').split()[-1] if key else ''
         picked = [m for m in maps if m.get('video_key') and m.get('video_key') == _vid]
         if not picked:

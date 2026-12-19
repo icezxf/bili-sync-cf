@@ -650,6 +650,10 @@ def generate_nfo_and_covers(local_dir, src=None):
                         pass
         except Exception:
             pass
+    try:
+        _enrich_favorite_time(src, infos)
+    except Exception:
+        pass
     _stype = src.get('type')
     if _stype == 'bangumi':
         _series = True
@@ -1061,6 +1065,77 @@ def _enrich_bili_info(info):
     except Exception:
         pass
     return info
+
+
+_FAV_TIME_CACHE = {}
+
+
+def _fetch_fav_time_map(src):
+    """收藏夹/稍后再看：bvid -> fav_time(epoch)。返回 dict，失败空。"""
+    import re as _re_f
+    t = src.get('type')
+    raw = str(src.get('source_id') or '')
+    key = f'{t}:{raw}'
+    if key in _FAV_TIME_CACHE:
+        return _FAV_TIME_CACHE[key]
+    out = {}
+    try:
+        if t == 'favorite':
+            m = (_re_f.search(r'media_id=(\d+)', raw) or _re_f.search(r'[?&]fid=(\d+)', raw)
+                 or _re_f.search(r'/ml(\d+)', raw) or _re_f.search(r'^(\d+)$', raw))
+            if not m:
+                _FAV_TIME_CACHE[key] = out
+                return out
+            mid = m.group(1)
+            for pn in range(1, 51):
+                j = _bili_http_get(f'https://api.bilibili.com/x/v3/fav/resource/list?media_id={mid}&pn={pn}&ps=20&platform=web&order=mtime').json()
+                data = j.get('data') or {}
+                medias = data.get('medias') or []
+                for _m in medias:
+                    bv = str(_m.get('bvid') or '')
+                    ft = _m.get('fav_time')
+                    if bv and ft:
+                        out[bv] = int(ft)
+                try:
+                    has_more = bool(data.get('has_more'))
+                except Exception:
+                    has_more = len(medias) >= 20
+                if not medias or not has_more or len(medias) < 20:
+                    break
+        elif t == 'watch_later':
+            j = _bili_http_get('https://api.bilibili.com/x/v2/history/toview?pn=1&ps=100').json()
+            for _m in ((j.get('data') or {}).get('list') or []):
+                bv = str(_m.get('bvid') or '')
+                at = _m.get('add_at') or _m.get('fav_time')
+                if bv and at:
+                    out[bv] = int(at)
+    except Exception:
+        pass
+    _FAV_TIME_CACHE[key] = out
+    return out
+
+
+def _enrich_favorite_time(src, infos):
+    if src.get('type') not in ('favorite', 'watch_later'):
+        return
+    if str(SETTINGS.get('nfo_time_type') or 'favtime') != 'favtime':
+        return
+    mp = _fetch_fav_time_map(src)
+    if not mp:
+        return
+    for jf, info in infos:
+        bv = str(info.get('id') or '')
+        ts = mp.get(bv)
+        if not ts:
+            continue
+        try:
+            info['fav_time'] = time.strftime('%Y%m%d', time.gmtime(int(ts)))
+            try:
+                jf.write_text(json.dumps(info, ensure_ascii=False), encoding='utf-8')
+            except Exception:
+                pass
+        except Exception:
+            pass
 
 
 _BANGUMI_SEASON_CACHE = {}

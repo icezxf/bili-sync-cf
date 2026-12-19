@@ -800,7 +800,9 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
         cf = write_cookie_file(_ck, 'bili') if _ck else None
         if cf:
             cmd += ['--cookies', str(cf)]
-    proxy = SETTINGS.get('network_proxy')
+    proxy = SETTINGS.get('network_proxy') or SETTINGS.get('proxy')
+    if platform == 'YouTube':
+        proxy = SETTINGS.get('youtube_proxy') or proxy
     if proxy:
         cmd += ['--proxy', str(proxy)]
     cmd.append(url)
@@ -1657,8 +1659,10 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
             cookie_file = write_cookie_file(tc, 'tiktok')
             if cookie_file:
                 cmd += ['--cookies', str(cookie_file)]
-    # 代理
-    proxy = SETTINGS.get('network_proxy')
+    # 代理（YouTube 可用独立代理）
+    proxy = SETTINGS.get('network_proxy') or SETTINGS.get('proxy')
+    if platform == 'YouTube':
+        proxy = SETTINGS.get('youtube_proxy') or proxy
     if proxy:
         cmd += ['--proxy', str(proxy)]
     # 额外参数
@@ -2006,14 +2010,22 @@ def ai_rename_videos(src, out):
 import datetime as _dt
 
 
-def _notify_post(url, *, json_body=None, data=None, headers=None, timeout=25):
+def _notify_post(url, *, json_body=None, data=None, headers=None, timeout=None):
     if requests is None:
         raise RuntimeError('requests 未安装')
+    try:
+        _to = float(timeout or SETTINGS.get('notification_timeout') or 10)
+    except Exception:
+        _to = 10.0
+    try:
+        _retries = max(1, int(SETTINGS.get('notification_retry_count') or 3))
+    except Exception:
+        _retries = 3
     last = None
-    for k in range(3):
+    for k in range(_retries):
         try:
             proxies = None
-            r = requests.post(url, json=json_body, data=data, headers=headers or {}, timeout=timeout, proxies=proxies)
+            r = requests.post(url, json=json_body, data=data, headers=headers or {}, timeout=_to, proxies=proxies)
             if r.status_code // 100 == 2:
                 return r
             last = RuntimeError(f'HTTP {r.status_code} {r.text[:150]}')
@@ -2027,7 +2039,7 @@ def send_notification(title, content, event='cloud_changes'):
     """按设置里的 notify_channel 发送通知；渠道/载荷对齐 bili-sync-up。"""
     if requests is None:
         return
-    channel = (SETTINGS.get('notify_channel') or 'none').strip()
+    channel = str(SETTINGS.get('notify_channel') or SETTINGS.get('active_channel') or 'none').strip()
     if channel in ('', 'none'):
         return
     try:
@@ -2045,7 +2057,7 @@ def send_notification(title, content, event='cloud_changes'):
             r = _notify_post(f'https://{uid}.push.ft07.com/send/{sk}.send', json_body={'title': title, 'desp': content})
             log('通知: Server酱3发送成功' if r.status_code // 100 == 2 else '通知: Server酱3失败')
         elif channel == 'wecom':
-            url = (SETTINGS.get('wecom_webhook') or '').strip()
+            url = (SETTINGS.get('wecom_webhook') or SETTINGS.get('wecom_webhook_url') or '').strip()
             if not url:
                 log('通知: 企业微信未配置 Webhook'); return
             mention_all = bool(SETTINGS.get('wecom_mention_all'))
@@ -2075,7 +2087,7 @@ def send_notification(title, content, event='cloud_changes'):
             if not url:
                 log('通知: Webhook 未配置 URL'); return
             headers = {'Content-Type': 'application/json'}
-            bearer = (SETTINGS.get('webhook_bearer') or '').strip()
+            bearer = (SETTINGS.get('webhook_bearer') or SETTINGS.get('webhook_bearer_token') or '').strip()
             if bearer:
                 headers['Authorization'] = f'Bearer {bearer}'
             ch = SETTINGS.get('webhook_custom_headers') or ''
@@ -2088,19 +2100,34 @@ def send_notification(title, content, event='cloud_changes'):
             payload = {'source': 'bili-sync', 'title': title, 'content': content,
                        'channel': 'webhook', 'event': event, 'sent_at': sent_at}
             syn = SETTINGS.get('webhook_synology_chat_template') or ''
-            cust = SETTINGS.get('webhook_body') or ''
-            if isinstance(syn, str) and syn.strip():
-                # 群晖 Chat：form-urlencoded，payload 字段为 JSON 字符串
-                txt = syn.replace('{{title}}', title).replace('{{content}}', content).replace('{{event}}', event)
+            cust = SETTINGS.get('webhook_body') or SETTINGS.get('webhook_custom_body') or ''
+            wf = str(SETTINGS.get('webhook_format') or 'auto').strip().lower()
+            if wf in ('', 'auto'):
+                if '/api/v1/message/opensend' in url.lower():
+                    wf = 'opensend'
+                elif isinstance(syn, str) and syn.strip():
+                    wf = 'synology_chat'
+                elif isinstance(cust, str) and cust.strip():
+                    wf = 'custom'
+                else:
+                    wf = 'generic'
+            if wf == 'opensend':
+                r = _notify_post(url, json_body={'title': title, 'content': content,
+                                                 'imageUrl': None, 'proxy': False}, headers=headers)
+            elif wf == 'custom':
+                if not (isinstance(cust, str) and cust.strip()):
+                    log('通知: Webhook custom 格式但未配置自定义 Body'); return
+                body = cust.replace('{{title}}', title).replace('{{content}}', content).replace('{{event}}', event)
+                r = _notify_post(url, data=body.encode('utf-8'), headers=headers)
+            elif wf == 'synology_chat':
                 import urllib.parse as _up
+                txt = (syn if isinstance(syn, str) and syn.strip() else (title + '\n\n' + content))
+                txt = txt.replace('{{title}}', title).replace('{{content}}', content).replace('{{event}}', event)
                 syn_payload = json.dumps({'text': txt, 'username': 'bili-sync'}, ensure_ascii=False)
                 form = _up.urlencode({'payload': syn_payload}).encode('utf-8')
                 headers2 = dict(headers)
                 headers2['Content-Type'] = 'application/x-www-form-urlencoded'
                 r = _notify_post(url, data=form, headers=headers2)
-            elif isinstance(cust, str) and cust.strip():
-                body = cust.replace('{{title}}', title).replace('{{content}}', content).replace('{{event}}', event)
-                r = _notify_post(url, data=body.encode('utf-8'), headers=headers)
             else:
                 r = _notify_post(url, json_body=payload, headers=headers)
             log('通知: Webhook 发送成功' if r.status_code // 100 == 2 else '通知: Webhook 失败')
@@ -2497,6 +2524,24 @@ def _all_source_rel_dirs():
     for s in rows:
         sub = (s.get('cloud_dir') or '').strip() or f"{platform_of(s)}/{s.get('name') or ''}"
         out.append('/'.join([p for p in [rr, sub] if p]))
+    return out
+
+
+def _paused_platforms():
+    raw = SETTINGS.get('paused_scan_platforms') or []
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            raw = [x.strip() for x in raw.replace('，', ',').split(',') if x.strip()]
+    if not isinstance(raw, list):
+        raw = []
+    alias = {'bilibili': 'B站', 'b站': 'B站', 'youtube': 'YouTube', 'douyin': '抖音', 'tiktok': 'TikTok'}
+    out = set()
+    for x in raw:
+        s0 = str(x).strip()
+        if s0:
+            out.add(alias.get(s0.lower(), s0))
     return out
 
 
@@ -2921,7 +2966,13 @@ def main():
             shutil.rmtree(out, ignore_errors=True)
         return new_videos
 
+    _paused = _paused_platforms()
     _src_list = [s for s in SOURCES if (s.get('source_id') or s.get('type') == 'watch_later')]
+    if _paused:
+        _before_n = len(_src_list)
+        _src_list = [s for s in _src_list if platform_of(s) not in _paused]
+        if len(_src_list) < _before_n:
+            log(f'暂停扫描平台: {sorted(_paused)}，跳过 {_before_n - len(_src_list)} 个源')
     _conc = 1
     try:
         _conc = max(1, int(SETTINGS.get('concurrent_sources') or 1))
@@ -2951,7 +3002,7 @@ def main():
             if not _first_source:
                 try:
                     _dk = 'submission_source_delay' if _src.get('type') == 'submission' else 'source_delay'
-                    _delay = min(float(SETTINGS.get(_dk) or (5 if _dk == 'submission_source_delay' else 2)), 600.0)
+                    _delay = min(float(SETTINGS.get(_dk) or SETTINGS.get(_dk + '_seconds') or (5 if _dk == 'submission_source_delay' else 2)), 600.0)
                     if _src.get('type') == 'submission':
                         try:
                             _cnt = (d1_exec('SELECT COUNT(*) AS c FROM synced_items WHERE source_id=?', (_src.get('id'),)).get('result') or [{}])[0].get('results') or []
@@ -2988,8 +3039,8 @@ def main():
 
     # ===== 推送通知：扫描完成（按开关+阈值）与云盘变化汇总（有变化就发）=====
     try:
-        if SETTINGS.get('notify_channel_enabled') and (SETTINGS.get('notify_channel') or 'none') != 'none':
-            threshold = int(SETTINGS.get('notify_min_videos') or 1)
+        if (SETTINGS.get('notify_channel_enabled') or SETTINGS.get('enable_scan_notifications')) and (SETTINGS.get('notify_channel') or SETTINGS.get('active_channel') or 'none') != 'none':
+            threshold = int(SETTINGS.get('notify_min_videos') or SETTINGS.get('notification_min_videos') or 1)
             if _new_videos >= threshold:
                 title, content = _format_scan_notification(stats, time.time() - _start_t, len(SOURCES), _new_videos)
                 send_notification(title, content, 'scan_completion')

@@ -326,6 +326,18 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const { results } = await db.prepare("SELECT * FROM sync_jobs ORDER BY id DESC LIMIT 30").all();
     return json({ success: true, data: results });
   }
+  // 取消排队中的任务
+  if (path.match(/^\/api\/jobs\/[^/]+\/cancel$/) && method === "POST") {
+    const id = path.split("/")[3];
+    const row = await db.prepare("SELECT status FROM sync_jobs WHERE id=?").bind(id).first<any>();
+    if (!row) return json({ success: false, error: "任务不存在" }, 404);
+    if (row.status === "pending") {
+      await db.prepare("UPDATE sync_jobs SET status='cancelled', finished_at=? WHERE id=?").bind(now(), id).run();
+      return json({ success: true, message: "任务已取消" });
+    }
+    if (row.status === "running") return json({ success: false, error: "运行中的任务无法取消" }, 400);
+    return json({ success: false, error: "该任务已结束" }, 400);
+  }
 
   // 触发同步：往 D1 插一条 pending 任务，Actions 定时轮询并执行（无需 GitHub token）
   if (path === "/api/sync/trigger" && method === "POST") {
@@ -598,7 +610,8 @@ th{color:var(--muted-foreground);font-weight:500}tr:last-child td{border-bottom:
 .nav-item{padding:10px 12px;border-radius:8px;font-size:14px;font-weight:500;gap:12px;transition:background .15s}
 .nav-item:hover{background:color-mix(in oklch,var(--accent) 50%,transparent)}
 .nav-item.active{background:var(--accent);font-weight:500}
-.nav-item .ico{opacity:.7;font-size:16px;width:16px}
+.nav-item .ico{opacity:.75;font-size:16px;width:16px;display:inline-flex;align-items:center;justify-content:center}
+.nav-item .ico svg{width:16px;height:16px;flex-shrink:0}
 .nav-bottom{margin-top:auto;border-top:1px solid var(--border);padding-top:12px;gap:2px}
 .main{flex:1;min-width:0;padding:0;max-width:none}
 .topbar{display:flex;align-items:center;gap:8px;min-height:73px;padding:0 24px;position:sticky;top:0;z-index:40;
@@ -678,6 +691,17 @@ textarea{padding:8px 12px;font-size:14px;border-radius:8px}
 </div>
 </div><nav class="tabbar" id="tabbar"></nav>
 <script>
+const ICONS={
+ dashboard:'<svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>',
+ logs:'<svg viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h8"/><path d="M8 17h8"/></svg>',
+ videos:'<svg viewBox="0 0 24 24"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>',
+ sources:'<svg viewBox="0 0 24 24"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>',
+ queue:'<svg viewBox="0 0 24 24"><rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>',
+ settings:'<svg viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>',
+ qr:'<svg viewBox="0 0 24 24"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/></svg>',
+ database:'<svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/></svg>'
+};
+const ICON_SV=' fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
 const PAGES=[
  {id:'dashboard',ico:'📊',name:'仪表盘',title:'仪表盘',desc:'同步概览与手动触发',render:renderSync},
  {id:'logs',ico:'📄',name:'日志',title:'日志',desc:'同步日志与运行记录',render:renderLogs},
@@ -734,7 +758,7 @@ const NAV_GROUPS=[
 ];
 const NAV_SYSTEM=[['queue','任务队列'],['qr','扫码登录'],['database','数据库管理'],['settings','设置']];
 function navIco(id){const p=PAGES.find(x=>x.id===id);return p?p.ico:''}
-function navItem(id,name){const p=PAGES.find(x=>x.id===id);return '<div class="nav-item '+(id===current?'active':'')+'" onclick="go(\\''+id+'\\')"><span class="ico">'+(p?p.ico:'')+'</span><span>'+esc(name||(p?p.name:id))+'</span></div>'}
+function navItem(id,name){const p=PAGES.find(x=>x.id===id);const svg=ICONS[id]?ICONS[id].replace('<svg ','<svg'+ICON_SV+' '):(p?p.ico:'');return '<div class="nav-item '+(id===current?'active':'')+'" onclick="go(\\''+id+'\\')"><span class="ico">'+svg+'</span><span>'+esc(name||(p?p.name:id))+'</span></div>'}
 function renderNav(){
  const nav=document.getElementById('nav');
  let html='';
@@ -770,6 +794,7 @@ function renderQr(){return '<div class="card"><h2>☁️ 移动云盘扫码登�
 '<div class="card"><h2>📺 B站扫码登录</h2><p class="muted">用「哔哩哔哩」App 扫码，成功后自动填入 SESSDATA / bili_jct / buvid3 / DedeUserID。</p><div class="qrbox"><div id="biliQrArea">'+(biliQrImg?'<img src="'+biliQrImg+'" alt="二维码">':'')+'</div><p class="muted">'+esc(biliQrMsg)+'</p><button onclick="startBiliQr()">'+(biliQrImg?'重新生成':'生成二维码')+'</button></div></div>'}
 let qrMsg='';
 function jobSummary(j){try{const s=typeof j.summary==='string'?JSON.parse(j.summary||'{}'):(j.summary||{});const parts=[];if(s.uploaded)parts.push('上传'+s.uploaded);if(s.deleted)parts.push('删除'+s.deleted);if(s.failed)parts.push('失败'+s.failed);if(s.videos&&s.videos.length)parts.push(s.videos.join('、'));return parts.join(' · ')||'-'}catch(e){return '-'}}
+async function cancelJob(id){try{const d=await api('/api/jobs/'+id+'/cancel',{method:'POST'});toast(d.message||'完成',d.success===false?'bad':'');loadAll()}catch(e){toast('取消失败：'+e,'bad')}}
 async function showJobLogs(id){const box=document.getElementById('jobLogBox');if(!box)return;box.innerHTML='<div class="card"><p class="muted">日志加载中…</p></div>';try{const logs=await api('/api/logs?job_id='+id+'&limit=300');const arr=Array.isArray(logs)?logs:[];box.innerHTML='<div class="card"><h2>📄 任务 #'+id+' 日志（'+arr.length+'）</h2>'+(arr.length?'<div style="max-height:420px;overflow:auto;font-family:monospace;font-size:12px;line-height:1.7">'+arr.map(l=>'<div><span class="muted">'+esc(l.created_at||'')+'</span> '+(l.level&&l.level!=='info'?'<span class="badge '+(l.level==='error'?'bad':'')+'">'+esc(l.level)+'</span> ':'')+esc(l.message)+'</div>').join('')+'</div>':'<p class="muted">该任务暂无日志</p>')+'</div>'}catch(e){box.innerHTML='<div class="card"><p class="muted">日志加载失败：'+esc(String(e))+'</p></div>'}}
 function renderStatus(){return '<div class="card"><h2>📋 任务记录</h2>'+(JOBS.length?'<table><tr><th>ID</th><th>状态</th><th>触发</th><th>开始</th><th>结束</th><th>结果</th><th></th></tr>'+JOBS.map(j=>'<tr><td>'+j.id+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td><td>'+esc(j.started_at||'-')+'</td><td>'+esc(j.finished_at||'-')+'</td><td class="muted">'+esc(jobSummary(j))+'</td><td><button class="ghost" onclick="showJobLogs('+j.id+')">日志</button></td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
 '<div id="jobLogBox"></div>'+
@@ -829,8 +854,9 @@ function updateSrcHint(){const t=document.getElementById('sType').value;const el
 async function resolveNameBtn(){const type=document.getElementById('sType').value;const sid=document.getElementById('sId').value.trim();if(!sid&&type!=='watch_later'){toast('请先填写源ID/链接','bad');return}try{const d=await api('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name){document.getElementById('sName').value=d.name;updateSrcHint();document.getElementById('srcHint').textContent='已获取名称：'+d.name}else{toast('获取失败：'+(d&&d.error||'未知错误'),'bad')}}catch(e){toast('获取失败：'+e,'bad')}}
 function quickPathFor(type,name){const map={submission:'submission_quick_path',favorite:'favorite_quick_path',collection:'collection_quick_path',bangumi:'bangumi_quick_path',youtube:'youtube_quick_path',douyin:'douyin_quick_path'};const k=map[type];const tpl=k?(ST[k]||''):'';if(!tpl)return '';return tpl.replace(/\\{\\{name\\}\\}/g,name||'').replace(/\{\{upper_name\}\}/g,'').replace(/\\/+/g,'/').replace(/^\\/+|\\/+$/g,'')}
 async function addSource(){const type=document.getElementById('sType').value;const sid=document.getElementById('sId').value.trim();let name=document.getElementById('sName').value.trim();if(!name&&(sid||type==='watch_later')){try{const d=await api('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name)name=d.name}catch(e){}}if(!name&&type==='watch_later')name='稍后再看';if(!name){toast('无法自动获取名称，请手动填写源名称','bad');return}const cd=document.getElementById('sCloudDir').value.trim()||quickPathFor(type,name);const d=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,name:name,source_id:sid,cloud_dir:cd,enabled:true})});if(d&&d.success===false){toast(d.error||'添加失败','bad');return}toast('已添加：'+name);current='sources';renderNav();loadAll()}
-async function doSourceSearch(){const kind=document.getElementById('srcSearchType').value;const q=(document.getElementById('srcSearchQ').value||'').trim();if(!q)return;const box=document.getElementById('srcSearchResults');if(box)box.innerHTML='<p class="muted" style="margin-top:10px">搜索中…</p>';try{const d=await apiFull('/api/bili/search?type='+encodeURIComponent(kind)+'&q='+encodeURIComponent(q));if(!d.success)throw new Error(d.error||'搜索失败');SRC_SEARCH=d.data||[];if(!box)return;box.innerHTML=SRC_SEARCH.length?'<div class="vgrid" style="margin-top:14px">'+SRC_SEARCH.map((x,i)=>'<div class="vcard"><div class="vcover">'+(x.face||x.cover?'<img src="/api/cover?url='+encodeURIComponent(x.face||x.cover)+'" loading="lazy" alt="">':'<span>'+(kind==='user'?'👤':'📺')+'</span>')+'</div><div class="vmeta"><div class="vtitle">'+esc(x.name||'-')+'</div><div class="muted">'+(kind==='user'?('UID '+x.mid+(x.fans!==undefined?' · 粉丝 '+x.fans:'')):('ss'+x.ssid+(x.eps?' · '+x.eps+'话':'')))+'</div><div class="vrow"><button onclick="addSearchedSource('+i+')">添加为源</button></div></div></div>').join('')+'</div>':'<p class="muted">无结果</p>'}catch(e){if(box)box.innerHTML='<p class="muted">搜索失败：'+esc(String(e))+'</p>'}}
+async function doSourceSearch(){const kind=document.getElementById('srcSearchType').value;const q=(document.getElementById('srcSearchQ').value||'').trim();if(!q)return;const box=document.getElementById('srcSearchResults');if(box)box.innerHTML='<p class="muted" style="margin-top:10px">搜索中…</p>';try{const d=await apiFull('/api/bili/search?type='+encodeURIComponent(kind)+'&q='+encodeURIComponent(q));if(!d.success)throw new Error(d.error||'搜索失败');SRC_SEARCH=d.data||[];if(!box)return;box.innerHTML=SRC_SEARCH.length?'<div style="margin-top:12px"><button onclick="addSelectedSearchResults()">添加选中</button></div><div class="vgrid" style="margin-top:14px">'+SRC_SEARCH.map((x,i)=>'<div class="vcard"><div class="vcover">'+(x.face||x.cover?'<img src="/api/cover?url='+encodeURIComponent(x.face||x.cover)+'" loading="lazy" alt="">':'<span>'+(kind==='user'?'👤':'📺')+'</span>')+'</div><div class="vmeta"><div class="vtitle">'+esc(x.name||'-')+'</div><div class="muted">'+(kind==='user'?('UID '+x.mid+(x.fans!==undefined?' · 粉丝 '+x.fans:'')):('ss'+x.ssid+(x.eps?' · '+x.eps+'话':'')))+'</div><div class="vrow"><button onclick="addSearchedSource('+i+')">添加为源</button></div></div></div>').join('')+'</div>':'<p class="muted">无结果</p>'}catch(e){if(box)box.innerHTML='<p class="muted">搜索失败：'+esc(String(e))+'</p>'}}
 async function addSearchedSource(i){const x=SRC_SEARCH[i];if(!x)return;const kind=document.getElementById('srcSearchType').value;let type='submission',sid=String(x.mid||''),name=x.name||'';if(kind==='bangumi'){type='bangumi';sid='ss'+(x.ssid||'');}const cd=quickPathFor(type,name);const d=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,name:name,source_id:sid,cloud_dir:cd,enabled:true})});if(d&&d.success===false){toast(d.error||'添加失败','bad');return}toast('已添加：'+name);document.getElementById('srcSearchResults').innerHTML='';current='sources';renderNav();loadAll()}
+async function addSelectedSearchResults(){const checks=Array.from(document.querySelectorAll('#srcSearchResults .scheck:checked'));if(!checks.length){toast('请先勾选搜索结果');return}const kind=document.getElementById('srcSearchType').value;let ok=0,fail=0;for(const c of checks){const x=SRC_SEARCH[Number(c.getAttribute('data-i'))];if(!x)continue;let type='submission',sid=String(x.mid||''),name=x.name||'';if(kind==='bangumi'){type='bangumi';sid='ss'+(x.ssid||'')}const cd=quickPathFor(type,name);try{const d=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,name:name,source_id:sid,cloud_dir:cd,enabled:true})});if(d&&d.success===false)fail++;else ok++}catch(e){fail++}}toast('批量添加完成：成功 '+ok+'，失败 '+fail,fail?'bad':'');if(ok){current='sources';renderNav();loadAll()}}
 async function bulkAddSources(){const el=document.getElementById('bulkSrc');const lines=(el?el.value:'').split(/\\n/).map(x=>x.trim()).filter(Boolean);let ok=0,fail=0;for(const line of lines){const parts=line.split(/[,\\t]/).map(x=>x.trim());const type=parts[0];const sid=parts[1]||'';let name=parts[2]||'';if(!type)continue;if(!name&&type!=='watch_later'){try{const d=await apiFull('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name)name=d.name}catch(e){}}if(!name&&type==='watch_later')name='稍后再看';if(!name){fail++;continue}const cd=quickPathFor(type,name);try{const d=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,name:name,source_id:sid,cloud_dir:cd,enabled:true})});if(d&&d.success===false)fail++;else ok++}catch(e){fail++}}toast('批量添加完成：成功 '+ok+'，失败 '+fail, fail?'bad':'');loadAll()}
 async function delSource(id){if(!confirm('删除该视频源？'))return;await fetch('/api/sources/'+id,{method:'DELETE'});loadAll()}
 function editSource(id){const s=SOURCES.find(x=>x.id===id);if(!s)return;let p={};try{p=JSON.parse(s.property||'{}')}catch{}

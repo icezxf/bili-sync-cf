@@ -1522,8 +1522,39 @@ def process_pending_danmaku(cloud):
         try:
             drows = (d1_exec('SELECT * FROM danmaku_refresh WHERE bvid=?', (bvid,)).get('result') or [{}])[0].get('results') or []
             if not drows:
-                log(f'刷新弹幕跳过: {title[:24]} 无历史弹幕记录（需新版同步过的视频）')
+                # 旧记录兜底：按标题找云盘里的 .ass 文件（仅支持单P）
+                maps = (d1_exec("SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE file_name LIKE '%.ass' AND (instr(local_path,?)>0 OR instr(file_name,?)>0)", (title, title)).get('result') or [{}])[0].get('results') or []
+                if not maps:
+                    log(f'刷新弹幕跳过: {title[:24]} 无历史弹幕记录（需同步过的视频）')
+                    d1_exec('DELETE FROM pending_danmaku_refresh WHERE id=?', (r.get('id'),))
+                    continue
+                res = _dm.download_danmaku_for_video(bvid, title, cfg=SETTINGS)
+                data = res.get(1)
+                if not data:
+                    log(f'刷新弹幕跳过: {title[:24]} 无弹幕数据')
+                    d1_exec('DELETE FROM pending_danmaku_refresh WHERE id=?', (r.get('id'),))
+                    continue
+                for m in maps:
+                    fn = m.get('file_name') or 'danmaku.ass'
+                    tmp = tmpdir / fn
+                    tmp.write_text(data['ass'], encoding='utf-8')
+                    oldf = m.get('remote_file_id') or ''
+                    if oldf:
+                        try:
+                            cloud.remove([oldf])
+                        except Exception:
+                            pass
+                    did = cloud.ensure_dir(m.get('remote_path') or '')
+                    fid = cloud.upload(did, str(tmp))
+                    try:
+                        tmp.unlink()
+                    except Exception:
+                        pass
+                    now2 = time.strftime('%Y-%m-%d %H:%M:%S')
+                    d1_exec('UPDATE cloud_files SET remote_file_id=?, size=?, created_at=? WHERE id=?',
+                            (fid, len(data['ass'].encode('utf-8')), now2, m.get('id')))
                 d1_exec('DELETE FROM pending_danmaku_refresh WHERE id=?', (r.get('id'),))
+                log(f'弹幕刷新完成(旧记录回退): {title[:24]} {data.get("count", 0)}条')
                 continue
             res = _dm.download_danmaku_for_video(bvid, title, cfg=SETTINGS)
             for dr in drows:

@@ -545,7 +545,7 @@ cb('scan_deleted_videos','扫描源侧已删除视频（删除本地+云盘）')
 tx('keyword_filters','关键词过滤（逗号分隔）',s.keyword_filters)+tx('blacklist_keywords','黑名单关键词',s.blacklist_keywords)+tx('whitelist_keywords','白名单关键词',s.whitelist_keywords)+
 '<div class="row">'+tx('min_duration','最短时长(秒)',s.min_duration)+tx('max_duration','最长时长(秒)',s.max_duration)+'</div>'+
 '<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">下载选项（B站/外源通用）</h3>'+
-cb('download_subtitle','下载字幕')+cb('download_danmaku','下载弹幕')+cb('audio_only','仅音频')+cb('audio_only_m4a_only','仅音频仅M4A')+cb('flat_folder','平铺目录')+cb('season_structure','分季结构')+cb('generate_image_post_video','生成图片帖子视频')+cb('download_ai_subtitle','下载AI字幕')+cb('download_charge_videos','下载充电专享视频')+cb('split_chapters_after_download','下载后按章节切分')+cb('use_dynamic_api','使用动态API获取投稿')+cb('collection_aggregate_enabled','启用合集聚合')+cb('download_all_seasons','下载全部季度')+
+cb('download_subtitle','下载字幕')+cb('download_danmaku','下载弹幕')+cb('audio_only','仅音频')+cb('audio_only_m4a_only','仅音频仅M4A')+cb('flat_folder','平铺目录')+cb('season_structure','分季结构(番剧/合集/多P)')+cb('generate_image_post_video','生成图片帖子视频')+cb('download_ai_subtitle','下载AI字幕')+cb('download_charge_videos','下载充电专享视频')+cb('split_chapters_after_download','下载后按章节切分')+cb('use_dynamic_api','使用动态API获取投稿')+cb('collection_aggregate_enabled','启用合集聚合')+cb('download_all_seasons','下载全部季度')+
 '<div class="row">'+tx('ai_subtitle_language','AI字幕语言',s.ai_subtitle_language||'zh-CN')+tx('subtitle_language','字幕语言',s.subtitle_language)+'</div>'+
 '<div class="row">'+tx('published_after','发布时间起',s.published_after)+tx('published_before','发布时间止',s.published_before)+'</div>'+
 '<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">AI 重命名</h3>'+

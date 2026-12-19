@@ -458,9 +458,7 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
         pass  # 这些可枚举
     else:
         return
-    url = src.get('source_id') or ''
-    if not url and src.get('type') == 'watch_later':
-        url = 'https://www.bilibili.com/list/watchlater'
+    url = normalize_source_url(src)
     if not url:
         return
     # 构造 yt-dlp 命令（带凭证）
@@ -650,11 +648,48 @@ def quality_to_format():
     asel = '/'.join(dict.fromkeys(aparts))
     return f'{vsel}+{asel}/best'
 
+def normalize_source_url(src):
+    """把源配置规范化为 yt-dlp 可识别的 URL（支持纯 mid / media_id / ss号 等输入）。"""
+    url = (src.get('source_id') or '').strip()
+    t = src.get('type')
+    if t == 'watch_later' and not url:
+        return 'https://www.bilibili.com/list/watchlater'
+    if not url:
+        return url
+    if url.startswith('http://') or url.startswith('https://'):
+        return url
+    import re as _re
+    if t == 'submission':
+        m = _re.match(r'^(\d+)$', url)
+        if m:
+            return f'https://space.bilibili.com/{m.group(1)}/video'
+    if t == 'favorite':
+        m = _re.match(r'^(\d+)$', url)
+        if m:
+            return f'https://www.bilibili.com/medialist/detail/ml{m.group(1)}'
+    if t == 'bangumi':
+        m = _re.match(r'^ss(\d+)$', url, _re.I)
+        if m:
+            return f'https://www.bilibili.com/bangumi/play/ss{m.group(1)}'
+        m = _re.match(r'^ep(\d+)$', url, _re.I)
+        if m:
+            return f'https://www.bilibili.com/bangumi/play/ep{m.group(1)}'
+        m = _re.match(r'^md(\d+)$', url, _re.I)
+        if m:
+            return f'https://www.bilibili.com/bangumi/media/md{m.group(1)}'
+        m = _re.match(r'^(\d+)$', url)
+        if m:
+            return f'https://www.bilibili.com/bangumi/play/ss{m.group(1)}'
+    if t == 'collection':
+        m = _re.match(r'^(\d+)[:,](\d+)$', url)
+        if m:
+            return f'https://space.bilibili.com/{m.group(1)}/lists/{m.group(2)}?type=season'
+    return url
+
+
 def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     """构造 yt-dlp 命令，带凭证/增量/参数。"""
-    url = src.get('source_id') or ''
-    if not url and src.get('type') == 'watch_later':
-        url = 'https://www.bilibili.com/list/watchlater'
+    url = normalize_source_url(src)
     prop = src.get('property') or {}
     if isinstance(prop, str):
         try:
@@ -1652,9 +1687,7 @@ def main():
     from concurrent.futures import ThreadPoolExecutor as _TPE
 
     def _process_src(src, cloud_obj, lstats):
-        url = src.get('source_id') or ''
-        if not url and src.get('type') == 'watch_later':
-            url = 'https://www.bilibili.com/list/watchlater'
+        url = normalize_source_url(src)
         log(f"处理源: {src['name']} ({url})")
         new_videos = 0
         platform = platform_of(src)

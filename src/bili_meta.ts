@@ -88,3 +88,69 @@ export async function getBiliVideoPages(bvid: string, cookie = ''): Promise<any>
     pages: (d.pages || []).map((p: any) => ({ cid: p.cid, page: p.page, part: p.part || '', duration: p.duration || 0 })),
   };
 }
+
+// ===== WBI 签名（B站搜索接口） =====
+const MIXIN_TAB = [46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52];
+function md5Hex(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const len = bytes.length;
+  const withPad = new Uint8Array((((len + 8) >> 6) + 1) << 6);
+  withPad.set(bytes);
+  withPad[len] = 0x80;
+  const dv = new DataView(withPad.buffer);
+  const bitLen = len * 8;
+  dv.setUint32(withPad.length - 8, bitLen >>> 0, true);
+  dv.setUint32(withPad.length - 4, Math.floor(bitLen / 0x100000000), true);
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  const S = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+  const K: number[] = [];
+  for (let i = 0; i < 64; i++) K.push(Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0);
+  const M = new Uint32Array(16);
+  const rol = (x: number, n: number) => ((x << n) | (x >>> (32 - n))) >>> 0;
+  for (let off = 0; off < withPad.length; off += 64) {
+    for (let i = 0; i < 16; i++) M[i] = dv.getUint32(off + i * 4, true);
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F: number, g: number;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      const tmp = D; D = C; C = B;
+      const F2 = (F + A + K[i] + M[g]) >>> 0;
+      B = (B + rol(F2, S[i])) >>> 0;
+      A = tmp;
+    }
+    a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+  }
+  const out = new Uint8Array(16);
+  const odv = new DataView(out.buffer);
+  odv.setUint32(0, a0, true); odv.setUint32(4, b0, true); odv.setUint32(8, c0, true); odv.setUint32(12, d0, true);
+  return Array.from(out).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function wbiKeysFromUrl(u: string): string { return (u || '').split('/').pop()!.split('.')[0] || ''; }
+function encWbi(params: Record<string, string | number>, imgKey: string, subKey: string): string {
+  const mixin = MIXIN_TAB.map(i => (imgKey + subKey)[i] || '').join('').slice(0, 32);
+  const p: Record<string, string | number> = { ...params, wts: Math.floor(Date.now() / 1000) };
+  const query = Object.keys(p).sort().map(k => encodeURIComponent(k) + '=' + encodeURIComponent(String(p[k]).replace(/[!'()*]/g, ''))).join('&');
+  return query + '&w_rid=' + md5Hex(query + mixin);
+}
+
+/** B站搜索：type=user(UP主) | bangumi(番剧) */
+export async function searchBili(type: string, keyword: string, cookie = ''): Promise<any[]> {
+  const nav = await biliApi('/x/web-interface/nav', cookie);
+  const imgKey = wbiKeysFromUrl(nav?.data?.wbi_img?.img_url || '');
+  const subKey = wbiKeysFromUrl(nav?.data?.wbi_img?.sub_url || '');
+  if (!imgKey || !subKey) throw new Error('未获取到 WBI 签名 key');
+  const st = type === 'bangumi' ? 'media_bangumi' : 'bili_user';
+  const params: Record<string, string | number> = type === 'bangumi'
+    ? { search_type: st, keyword, page: 1 }
+    : { search_type: st, keyword, page: 1, page_size: 20 };
+  const qs = encWbi(params, imgKey, subKey);
+  const j = await biliApi('/x/web-interface/search/type?' + qs, cookie);
+  const arr = j?.data?.result || [];
+  if (type === 'bangumi') {
+    return arr.map((x: any) => ({ ssid: x.season_id, name: String(x.title || '').replace(/<[^>]+>/g, ''), cover: x.cover || '', eps: x.ep_size || 0, desc: String(x.desc || '').slice(0, 120) }));
+  }
+  return arr.map((x: any) => ({ mid: x.mid, name: x.uname || '', face: x.upic || '', fans: x.fans || 0, videos: x.videos || 0, sign: String(x.usign || '').slice(0, 80) }));
+}

@@ -5,7 +5,7 @@
  */
 import { qrStart, qrPoll } from "./qr139";
 import { biliQrGenerate, biliQrPoll } from "./qr_bili";
-import { resolveSourceName, getBiliVideoPages } from "./bili_meta";
+import { resolveSourceName, getBiliVideoPages, searchBili } from "./bili_meta";
 import { makeToken, verifyToken, bearer } from "./auth";
 
 export interface Env {
@@ -20,6 +20,22 @@ async function getPassword(env: Env): Promise<string> {
   const row = await env.DB.prepare("SELECT value FROM settings WHERE key='admin_password'").first<{ value: string }>();
   if (!row) return DEFAULT_PASSWORD;
   try { return JSON.parse(row.value) || DEFAULT_PASSWORD; } catch { return row.value || DEFAULT_PASSWORD; }
+}
+
+async function getBiliCookie(db: any): Promise<string> {
+  try {
+    const rows = (await db.prepare("SELECT key,value FROM settings WHERE key IN ('sessdata','bili_jct','buvid3','buvid4','dedeuserid','dedeuserid_ck_md5','ac_time_value')").all()).results as any[];
+    const kv: Record<string, string> = {};
+    for (const r of rows) { try { kv[r.key] = String(JSON.parse(r.value)); } catch { kv[r.key] = String(r.value); } }
+    const parts: string[] = [];
+    if (kv.sessdata) parts.push("SESSDATA=" + kv.sessdata);
+    if (kv.bili_jct) parts.push("bili_jct=" + kv.bili_jct);
+    if (kv.buvid3) parts.push("buvid3=" + kv.buvid3);
+    if (kv.buvid4) parts.push("buvid4=" + kv.buvid4);
+    if (kv.dedeuserid) parts.push("DedeUserID=" + kv.dedeuserid);
+    if (kv.dedeuserid_ck_md5) parts.push("DedeUserID__ckMd5=" + kv.dedeuserid_ck_md5);
+    return parts.join("; ");
+  } catch { return ""; }
 }
 
 function json(data: unknown, status = 200): Response {
@@ -107,23 +123,20 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
   if (path === "/api/bili/pages" && method === "GET") {
     const bvid = url.searchParams.get("bvid") || "";
     try {
-      // 带 D1 里保存的 B站 Cookie，降低 412 风险
-      let cookie = "";
-      try {
-        const rows = (await db.prepare("SELECT key,value FROM settings WHERE key IN ('sessdata','bili_jct','buvid3','buvid4','dedeuserid','dedeuserid_ck_md5','ac_time_value')").all()).results as any[];
-        const kv: Record<string, string> = {};
-        for (const r of rows) { try { kv[r.key] = String(JSON.parse(r.value)); } catch { kv[r.key] = String(r.value); } }
-        const parts: string[] = [];
-        if (kv.sessdata) parts.push("SESSDATA=" + kv.sessdata);
-        if (kv.bili_jct) parts.push("bili_jct=" + kv.bili_jct);
-        if (kv.buvid3) parts.push("buvid3=" + kv.buvid3);
-        if (kv.buvid4) parts.push("buvid4=" + kv.buvid4);
-        if (kv.dedeuserid) parts.push("DedeUserID=" + kv.dedeuserid);
-        if (kv.dedeuserid_ck_md5) parts.push("DedeUserID__ckMd5=" + kv.dedeuserid_ck_md5);
-        cookie = parts.join("; ");
-      } catch {}
-      const d = await getBiliVideoPages(bvid, cookie);
+      const d = await getBiliVideoPages(bvid, await getBiliCookie(db));
       return json({ success: true, data: d });
+    } catch (e) {
+      return json({ success: false, error: e instanceof Error ? e.message : String(e) }, 500);
+    }
+  }
+  // B站搜索（UP主 / 番剧）
+  if (path === "/api/bili/search" && method === "GET") {
+    const stype = url.searchParams.get("type") || "user";
+    const q = (url.searchParams.get("q") || "").trim();
+    if (!q) return json({ success: false, error: "缺少搜索词" }, 400);
+    try {
+      const list = await searchBili(stype, q, await getBiliCookie(db));
+      return json({ success: true, data: list });
     } catch (e) {
       return json({ success: false, error: e instanceof Error ? e.message : String(e) }, 500);
     }
@@ -663,7 +676,7 @@ const SETGROUPS=[
  {id:'quick_paths',ico:'📁',name:'快捷路径',fields:[['favorite_quick_path','收藏夹默认路径模板','text','/Downloads/收藏夹/{{name}}'],['collection_quick_path','合集默认路径模板','text','/Downloads/合集/{{name}}'],['submission_quick_path','投稿默认路径模板','text','/Downloads/{{upper_name}}/{{name}}'],['bangumi_quick_path','番剧默认路径模板','text','/Downloads/番剧/{{name}}'],['youtube_quick_path','YouTube默认路径模板','text','/Downloads/YouTube/{{name}}'],['douyin_quick_path','抖音默认路径模板','text','/Downloads/抖音/{{name}}']]},
  {id:'system',ico:'⚙️',name:'系统设置',fields:[['interval','扫描间隔(秒)','number','1200'],['admin_password','登录密码(改后立即生效)','password'],['bind_address','服务端口','text','0.0.0.0:12345'],['upper_path','UP主头像路径','text'],['ffmpeg_path','ffmpeg路径','text'],['cdn_sorting','启用CDN排序','bool'],['scan_deleted_videos','默认扫描已删除','bool'],['ai_subtitle_language','AI字幕语言','text','zh-CN']]},
 ];
-let loggedIn=false,current='dashboard',setGroup='naming',platformFilter='all',videoQ='',ST={},JOBS=[],FILES=[],SOURCES=[],VIDEOS=[],VIDEOTOTAL=0,VIDEOPAGE=1,VPAGES=1,VIDEOFILTER={q:'',platform:'all',source:'all',status:'all'},CURRENTVIDEO=null,DETAILPAGES=[],DETAILPAGE=1,LOGS=[],DBSTATS={},qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
+let loggedIn=false,current='dashboard',setGroup='naming',platformFilter='all',videoQ='',ST={},JOBS=[],FILES=[],SOURCES=[],VIDEOS=[],VIDEOTOTAL=0,VIDEOPAGE=1,VPAGES=1,VIDEOFILTER={q:'',platform:'all',source:'all',status:'all'},CURRENTVIDEO=null,SRC_SEARCH=[],DETAILPAGES=[],DETAILPAGE=1,LOGS=[],DBSTATS={},qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function toggleTheme(){const d=document.documentElement.dataset.theme==='dark'?'':'dark';document.documentElement.dataset.theme=d;localStorage.setItem('theme',d)}
 function applyTheme(){let t=ST.theme||'auto';if(t==='auto')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t==='dark'?'dark':''}
@@ -704,6 +717,7 @@ function renderSync(){const last=JOBS[0];return '<div class="card"><h2>🚀 立�
 '<div class="card"><h2>📊 概览</h2><div class="stat"><div class="box"><b>'+SOURCES.length+'</b><span>视频源</span></div><div class="box"><b>'+FILES.length+'</b><span>云盘文件</span></div><div class="box"><b>'+(last?esc(last.status):'-')+'</b><span>最近状态</span></div></div></div>'+
 '<div class="card"><h2>📋 最近任务</h2>'+(JOBS.length?'<table><tr><th>时间</th><th>状态</th><th>触发</th></tr>'+JOBS.slice(0,8).map(j=>'<tr><td>'+esc(j.started_at)+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
 function renderSources(){return '<div class="card"><h2>➕ 添加视频源</h2><div class="hint">填写 ID/链接 即可，名称留空会自动从B站获取；云盘目录留空按平台自动分。</div><div class="row"><select id="sType" onchange="updateSrcHint()"><option value="submission">B站-UP主投稿</option><option value="favorite">B站-收藏夹</option><option value="watch_later">B站-稍后再看</option><option value="collection">B站-合集</option><option value="bangumi">B站-番剧</option><option value="youtube">YouTube</option><option value="douyin">抖音</option><option value="tiktok">TikTok</option></select><input id="sId" placeholder="源ID/链接" oninput="updateSrcHint()"><input id="sName" placeholder="源名称（留空自动获取）"></div><div class="hint" id="srcHint"></div><div class="row"><input id="sCloudDir" placeholder="云盘目录（可选）"><div class="act"><button class="ghost" onclick="resolveNameBtn()">获取名称</button></div><div class="act"><button onclick="addSource()">添加</button></div></div></div>'+
+'<div class="card"><h2>🔍 搜索添加</h2><div class="row"><select id="srcSearchType"><option value="user">UP主</option><option value="bangumi">番剧</option></select><input id="srcSearchQ" placeholder="输入关键词搜索" onkeydown="if(event.key===\'Enter\')doSourceSearch()"><div class="act"><button onclick="doSourceSearch()">搜索</button></div></div><div id="srcSearchResults"></div></div>'+
 '<div class="card"><h2>📦 批量添加</h2><p class="muted">每行一个：type,源ID/链接,名称(可空)。例如：submission,2, 或 favorite,123456</p><textarea id="bulkSrc" placeholder="submission,2
 favorite,123456,我的收藏夹"></textarea><div style="margin-top:10px"><button onclick="bulkAddSources()">批量添加</button></div></div>'+
 '<div class="card"><h2>📺 视频源列表</h2>'+(SOURCES.length?'<table><tr><th>平台/类型</th><th>名称</th><th>云盘目录</th><th>状态</th><th>操作</th></tr>'+SOURCES.map(s=>'<tr><td>'+esc(s.type)+'</td><td>'+esc(s.name)+'</td><td class="muted">'+esc(s.cloud_dir||(platformName(s.type)+' / '+s.name))+'</td><td>'+(s.enabled?'<span class="badge ok">启用</span>':'<span class="badge">停用</span>')+'</td><td><button class="ghost" onclick="editSource('+s.id+')">编辑</button> <button class="danger" onclick="delSource('+s.id+')">删</button></td></tr>').join('')+'</table>':'<p class="muted">还没有视频源</p>')+'</div><div id="editBox"></div>'}
@@ -775,6 +789,8 @@ function updateSrcHint(){const t=document.getElementById('sType').value;const el
 async function resolveNameBtn(){const type=document.getElementById('sType').value;const sid=document.getElementById('sId').value.trim();if(!sid&&type!=='watch_later'){alert('请先填写源ID/链接');return}try{const d=await api('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name){document.getElementById('sName').value=d.name;updateSrcHint();document.getElementById('srcHint').textContent='已获取名称：'+d.name}else{alert('获取失败：'+(d&&d.error||'未知错误'))}}catch(e){alert('获取失败：'+e)}}
 function quickPathFor(type,name){const map={submission:'submission_quick_path',favorite:'favorite_quick_path',collection:'collection_quick_path',bangumi:'bangumi_quick_path',youtube:'youtube_quick_path',douyin:'douyin_quick_path'};const k=map[type];const tpl=k?(ST[k]||''):'';if(!tpl)return '';return tpl.replace(/\{\{name\}\}/g,name||'').replace(/\{\{upper_name\}\}/g,'').replace(/\/+/g,'/').replace(/^\/+|\/+$/g,'')}
 async function addSource(){const type=document.getElementById('sType').value;const sid=document.getElementById('sId').value.trim();let name=document.getElementById('sName').value.trim();if(!name&&(sid||type==='watch_later')){try{const d=await api('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name)name=d.name}catch(e){}}if(!name&&type==='watch_later')name='稍后再看';if(!name){alert('无法自动获取名称，请手动填写源名称');return}const cd=document.getElementById('sCloudDir').value.trim()||quickPathFor(type,name);const d=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,name:name,source_id:sid,cloud_dir:cd,enabled:true})});if(d&&d.success===false){alert(d.error||'添加失败');return}loadAll()}
+async function doSourceSearch(){const kind=document.getElementById('srcSearchType').value;const q=(document.getElementById('srcSearchQ').value||'').trim();if(!q)return;const box=document.getElementById('srcSearchResults');if(box)box.innerHTML='<p class="muted" style="margin-top:10px">搜索中…</p>';try{const d=await apiFull('/api/bili/search?type='+encodeURIComponent(kind)+'&q='+encodeURIComponent(q));if(!d.success)throw new Error(d.error||'搜索失败');SRC_SEARCH=d.data||[];if(!box)return;box.innerHTML=SRC_SEARCH.length?'<div class="vgrid" style="margin-top:14px">'+SRC_SEARCH.map((x,i)=>'<div class="vcard"><div class="vcover">'+(x.face||x.cover?'<img src="/api/cover?url='+encodeURIComponent(x.face||x.cover)+'" loading="lazy" alt="">':'<span>'+(kind==='user'?'👤':'📺')+'</span>')+'</div><div class="vmeta"><div class="vtitle">'+esc(x.name||'-')+'</div><div class="muted">'+(kind==='user'?('UID '+x.mid+(x.fans!==undefined?' · 粉丝 '+x.fans:'')):('ss'+x.ssid+(x.eps?' · '+x.eps+'话':'')))+'</div><div class="vrow"><button onclick="addSearchedSource('+i+')">添加为源</button></div></div></div>').join('')+'</div>':'<p class="muted">无结果</p>'}catch(e){if(box)box.innerHTML='<p class="muted">搜索失败：'+esc(String(e))+'</p>'}}
+async function addSearchedSource(i){const x=SRC_SEARCH[i];if(!x)return;const kind=document.getElementById('srcSearchType').value;let type='submission',sid=String(x.mid||''),name=x.name||'';if(kind==='bangumi'){type='bangumi';sid='ss'+(x.ssid||'');}const cd=quickPathFor(type,name);const d=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,name:name,source_id:sid,cloud_dir:cd,enabled:true})});if(d&&d.success===false){alert(d.error||'添加失败');return}alert('已添加：'+name);document.getElementById('srcSearchResults').innerHTML='';loadAll()}
 async function bulkAddSources(){const el=document.getElementById('bulkSrc');const lines=(el?el.value:'').split(/\n/).map(x=>x.trim()).filter(Boolean);let ok=0,fail=0;for(const line of lines){const parts=line.split(/[,\t]/).map(x=>x.trim());const type=parts[0];const sid=parts[1]||'';let name=parts[2]||'';if(!type)continue;if(!name&&type!=='watch_later'){try{const d=await apiFull('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name)name=d.name}catch(e){}}if(!name&&type==='watch_later')name='稍后再看';if(!name){fail++;continue}const cd=quickPathFor(type,name);try{const d=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,name:name,source_id:sid,cloud_dir:cd,enabled:true})});if(d&&d.success===false)fail++;else ok++}catch(e){fail++}}alert('批量添加完成：成功 '+ok+'，失败 '+fail);loadAll()}
 async function delSource(id){if(!confirm('删除该视频源？'))return;await fetch('/api/sources/'+id,{method:'DELETE'});loadAll()}
 function editSource(id){const s=SOURCES.find(x=>x.id===id);if(!s)return;let p={};try{p=JSON.parse(s.property||'{}')}catch{}

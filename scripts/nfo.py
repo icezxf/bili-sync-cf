@@ -99,14 +99,8 @@ def movie_nfo(info, cfg=None):
         lines.append(f'  <tagline>{_x(_tagline)}</tagline>')
     try:
         _rs = info.get('rating_score')
-        _rc = info.get('rating_count')
-        if _rs not in (None, '', 0) and not info.get('rating_written'):
-            lines.append('  <rating>')
-            lines.append(f'    <value>{_x(_rs)}</value>')
-            if _rc not in (None, '', 0):
-                lines.append(f'    <votes>{_x(_rc)}</votes>')
-            lines.append('  </rating>')
-            info['rating_written'] = True
+        if _rs not in (None, '', 0):
+            lines.append(f'  <userrating>{_x(_rs)}</userrating>')
     except Exception:
         pass
     _set = _clean(info.get('series') or info.get('collection') or '').strip()
@@ -189,15 +183,18 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
         lines.append(f'  <tagline>{_x(_tagline)}</tagline>')
     try:
         _rs = info.get('rating_score')
-        _rc = info.get('rating_count')
         if _rs not in (None, '', 0):
-            lines.append('  <rating>')
-            lines.append(f'    <value>{_x(_rs)}</value>')
-            if _rc not in (None, '', 0):
-                lines.append(f'    <votes>{_x(_rc)}</votes>')
-            lines.append('  </rating>')
+            lines.append(f'  <userrating>{_x(_rs)}</userrating>')
     except Exception:
         pass
+    if cfg.get('nfo_include_bilibili_info', True):
+        for _label, _key in (('播放量', 'view_count'), ('点赞数', 'like_count'), ('投币数', 'coin_count')):
+            try:
+                _v = info.get(_key)
+                if _v not in (None, '', 0):
+                    lines.append(f'  <tag>{_label}: {int(_v)}</tag>')
+            except Exception:
+                pass
     _credits, _director = _staff_info(info)
     if _credits:
         lines.append(f'  <credits>{_x(_credits)}</credits>')
@@ -216,7 +213,7 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
     return '\n'.join(lines) + '\n'
 
 
-def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='', cfg=None, uploader_face='', uploader_id=''):
+def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='', cfg=None, uploader_face='', uploader_id='', rating='', view_count='', like_count=''):
     """剧集总信息 tvshow.nfo"""
     cfg = cfg or {}
     lines = [
@@ -236,6 +233,15 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
         lines.append(f'  <country>{_x(_country)}</country>')
     if str(uploader_id or '').isdigit():
         lines.append(f'  <uniqueid type="bilibili_uid">{_x(str(uploader_id))}</uniqueid>')
+    if rating not in (None, '', 0):
+        lines.append(f'  <userrating>{_x(rating)}</userrating>')
+    if cfg.get('nfo_include_bilibili_info', True):
+        for _label, _v in (('播放量', view_count), ('点赞数', like_count)):
+            if _v not in (None, '', 0):
+                try:
+                    lines.append(f'  <tag>{_label}: {int(_v)}</tag>')
+                except Exception:
+                    pass
     if poster_url:
         lines.append(f'  <thumb aspect="poster">{_x(poster_url)}</thumb>')
     if fanart_url:
@@ -252,9 +258,9 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
     return '\n'.join(lines) + '\n'
 
 
-def season_nfo(show_name, season, intro, uploaded, cfg=None):
+def season_nfo(show_name, season, intro, uploaded, cfg=None, rating=''):
     """季信息 season.nfo"""
-    return '\n'.join([
+    lines = [
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
         '<season>',
         f'  <title>{_x(_clean(show_name))} 第{season}季</title>',
@@ -263,8 +269,11 @@ def season_nfo(show_name, season, intro, uploaded, cfg=None):
         f'  <year>{_x(str(uploaded)[:4])}</year>',
         f'  <premiered>{_date(uploaded)}</premiered>',
         f'  <plot>{_cdata(_clean(intro))}</plot>',
-        '</season>',
-    ]) + '\n'
+    ]
+    if rating not in (None, '', 0):
+        lines.append(f'  <userrating>{_x(rating)}</userrating>')
+    lines.append('</season>')
+    return '\n'.join(lines) + '\n'
 
 
 def write_series_nfos(series_root, src, infos, cfg=None):
@@ -337,7 +346,7 @@ def write_series_nfos(series_root, src, infos, cfg=None):
         show_root = series_root
     show_root.mkdir(parents=True, exist_ok=True)
     (show_root / 'tvshow.nfo').write_text(
-        tvshow_nfo(show_name, uploader, intro, uploaded, poster, fanart, cfg, first.get('uploader_face') or '', str(first.get('uploader_id') or '')), encoding='utf-8')
+        tvshow_nfo(show_name, uploader, intro, uploaded, poster, fanart, cfg, first.get('uploader_face') or '', str(first.get('uploader_id') or ''), first.get('rating_score') or '', first.get('view_count') or '', first.get('like_count') or ''), encoding='utf-8')
 
     seasons = {}
     for jf, info, season, ep in entries:
@@ -345,8 +354,13 @@ def write_series_nfos(series_root, src, infos, cfg=None):
     for season, eps in sorted(seasons.items()):
         sdir = eps[0][0].parent if use_season else series_root
         sdir.mkdir(parents=True, exist_ok=True)
+        _srate = ''
+        for _jfs, _infs, _e in eps:
+            if _infs.get('rating_score') not in (None, '', 0):
+                _srate = _infs.get('rating_score')
+                break
         (sdir / 'season.nfo').write_text(
-            season_nfo(show_name, season, intro, uploaded, cfg), encoding='utf-8')
+            season_nfo(show_name, season, intro, uploaded, cfg, _srate), encoding='utf-8')
         for jf, info, ep in sorted(eps, key=lambda x: x[2]):
             ep_path = Path(str(jf).replace('.info.json', '.nfo'))
             ep_path.write_text(episode_nfo(info, season, ep, cfg), encoding='utf-8')

@@ -311,8 +311,38 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       return boolCols.has(c) ? 0 : '';
     });
     if (hasId) {
+      let oldSrc: any = null;
+      try { oldSrc = await db.prepare("SELECT * FROM sources WHERE id=?").bind(body.id).first<any>(); } catch {}
       const sets = cols.map(c => `${c}=?`).join(',');
       await db.prepare(`UPDATE sources SET ${sets},updated_at=? WHERE id=?`).bind(...vals, now(), body.id).run();
+      // 云盘目录/源名变化 → 排队迁移旧云盘文件
+      try {
+        if (oldSrc) {
+          let remoteRoot = "";
+          try {
+            const rr = await db.prepare("SELECT value FROM settings WHERE key='mobile139_remote_root'").first<any>();
+            if (rr) { try { remoteRoot = String(JSON.parse(rr.value) || ""); } catch { remoteRoot = String(rr.value || ""); } }
+          } catch {}
+          const platformOf = (t: string) => t === "youtube" ? "YouTube" : t === "douyin" ? "抖音" : t === "tiktok" ? "TikTok" : "B站";
+          const relFor = (t: string, nm: string, cd: string) => {
+            const sub = String(cd || "").trim() || `${platformOf(t)}/${nm || ""}`;
+            return [remoteRoot, sub].filter(Boolean).join("/");
+          };
+          const oldRel = relFor(oldSrc.type, oldSrc.name, oldSrc.cloud_dir);
+          const newName = body.name !== undefined ? body.name : oldSrc.name;
+          const newCloudDir = body.cloud_dir !== undefined ? body.cloud_dir : oldSrc.cloud_dir;
+          const newRel = relFor(oldSrc.type, newName, newCloudDir);
+          if (oldRel && newRel && oldRel !== newRel) {
+            try { await db.prepare("CREATE TABLE IF NOT EXISTS pending_source_moves (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, name TEXT, old_rel_dir TEXT, new_rel_dir TEXT, created_at TEXT, updated_at TEXT)").run(); } catch {}
+            const exMove = await db.prepare("SELECT id FROM pending_source_moves WHERE source_id=?").bind(body.id).first<any>();
+            if (exMove) {
+              await db.prepare("UPDATE pending_source_moves SET name=?, new_rel_dir=?, updated_at=? WHERE id=?").bind(String(newName || ""), newRel, now(), exMove.id).run();
+            } else {
+              await db.prepare("INSERT INTO pending_source_moves(source_id,name,old_rel_dir,new_rel_dir,created_at,updated_at) VALUES(?,?,?,?,?,?)").bind(body.id, String(newName || ""), oldRel, newRel, now(), now()).run();
+            }
+          }
+        }
+      } catch {}
     } else {
       const ins = ['type', ...cols];
       const placeholders = ins.map(() => '?').join(',');
@@ -475,14 +505,16 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     try { await db.prepare("CREATE TABLE IF NOT EXISTS danmaku_refresh (id INTEGER PRIMARY KEY AUTOINCREMENT, item_key TEXT NOT NULL UNIQUE, bvid TEXT, page INTEGER, title TEXT, upload_date TEXT, source_id INTEGER, remote_path TEXT, file_name TEXT, remote_file_id TEXT, last_update INTEGER, updated_at TEXT)").run(); } catch {}
     try { await db.prepare("CREATE TABLE IF NOT EXISTS pending_source_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, name TEXT, type TEXT, rel_dir TEXT, created_at TEXT)").run(); } catch {}
     try { await db.prepare("CREATE TABLE IF NOT EXISTS download_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, source_id INTEGER, source_name TEXT, bvid TEXT, title TEXT, status TEXT, error TEXT, created_at TEXT, updated_at TEXT)").run(); } catch {}
-    const [del, dm, rf, sd, dt] = await Promise.all([
+    try { await db.prepare("CREATE TABLE IF NOT EXISTS pending_source_moves (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, name TEXT, old_rel_dir TEXT, new_rel_dir TEXT, created_at TEXT, updated_at TEXT)").run(); } catch {}
+    const [del, dm, rf, sd, dt, sm] = await Promise.all([
       db.prepare("SELECT * FROM pending_deletions ORDER BY id DESC LIMIT 50").all(),
       db.prepare("SELECT * FROM pending_danmaku_refresh ORDER BY id DESC LIMIT 50").all(),
       db.prepare("SELECT * FROM danmaku_refresh ORDER BY updated_at DESC LIMIT 50").all(),
       db.prepare("SELECT * FROM pending_source_deletions ORDER BY id DESC LIMIT 50").all(),
       db.prepare("SELECT * FROM download_tasks ORDER BY id DESC LIMIT 100").all(),
+      db.prepare("SELECT * FROM pending_source_moves ORDER BY id DESC LIMIT 50").all(),
     ]);
-    return json({ success: true, data: { deletions: del.results || [], danmaku: dm.results || [], refresh: rf.results || [], source_deletions: sd.results || [], download_tasks: dt.results || [] } });
+    return json({ success: true, data: { deletions: del.results || [], danmaku: dm.results || [], refresh: rf.results || [], source_deletions: sd.results || [], download_tasks: dt.results || [], source_moves: sm.results || [] } });
   }
   // 触发同步：往 D1 插一条 pending 任务，Actions 定时轮询并执行（无需 GitHub token）
   if (path === "/api/sync/trigger" && method === "POST") {
@@ -1058,7 +1090,7 @@ function renderStatus(){return '<div class="card"><h2>📋 任务记录</h2>'+(J
 '<div id="jobLogBox"></div>'+
 '<div class="card"><h2>🗑️ 待删除视频队列（'+((QUEUES.deletions||[]).length)+'）</h2>'+((QUEUES.deletions||[]).length?'<table><tr><th>标题</th><th>视频ID</th><th>加入时间</th></tr>'+QUEUES.deletions.map(q=>'<tr><td>'+esc(q.title||'-')+'</td><td class="muted">'+esc(q.video_key||'')+'</td><td class="muted">'+esc(q.created_at||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
 '<div class="card"><h2>💬 待刷新弹幕队列（'+((QUEUES.danmaku||[]).length)+'）</h2>'+((QUEUES.danmaku||[]).length?'<table><tr><th>标题</th><th>BVID</th><th>加入时间</th></tr>'+QUEUES.danmaku.map(q=>'<tr><td>'+esc(q.title||'-')+'</td><td class="muted">'+esc(q.bvid||'')+'</td><td class="muted">'+esc(q.created_at||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
-'<div class="card"><h2>📥 下载任务（最近 '+(Math.min(100,(QUEUES.download_tasks||[]).length))+'）</h2>'+((QUEUES.download_tasks||[]).length?'<table><tr><th>源</th><th>标题</th><th>视频ID</th><th>状态</th><th>时间</th></tr>'+QUEUES.download_tasks.slice(0,50).map(t=>'<tr><td>'+esc(t.source_name||'-')+'</td><td>'+esc(t.title||'-')+'</td><td class="muted">'+esc(t.bvid||'')+'</td><td>'+(t.status==='failed'?'<span class="badge bad">失败</span>':'<span class="badge ok">成功</span>')+'</td><td class="muted">'+esc(t.created_at||t.updated_at||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+'<div class="card"><h2>🗂️ 待删除视频源队列（'+((QUEUES.source_deletions||[]).length)+'）</h2>'+((QUEUES.source_deletions||[]).length?'<table><tr><th>源名称</th><th>云盘目录</th><th>加入时间</th></tr>'+QUEUES.source_deletions.map(q=>'<tr><td>'+esc(q.name||'-')+'</td><td class="muted">'+esc(q.rel_dir||'')+'</td><td class="muted">'+esc(q.created_at||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+'<div class="card"><h2>🕒 弹幕定期刷新计划（'+((QUEUES.refresh||[]).length)+'）</h2>'+((QUEUES.refresh||[]).length?'<table><tr><th>标题</th><th>视频ID</th><th>最近更新</th></tr>'+QUEUES.refresh.map(q=>'<tr><td>'+esc(q.title||'-')+'</td><td class="muted">'+esc(q.bvid||q.item_key||'')+'</td><td class="muted">'+esc(q.updated_at||q.last_update||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+'<div class="card"><h2>☁️ 云盘文件（最近100）</h2>'+(FILES.length?'<table><tr><th>文件名</th><th>云盘目录</th><th>大小</th></tr>'+FILES.map(f=>'<tr><td>'+esc(f.file_name)+'</td><td>'+esc(f.remote_path)+'</td><td>'+(f.size?Math.round(f.size/1024/1024)+'MB':'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
+'<div class="card"><h2>♻️ 待迁移源目录（'+((QUEUES.source_moves||[]).length)+'）</h2>'+((QUEUES.source_moves||[]).length?'<table><tr><th>源名</th><th>旧目录</th><th>新目录</th></tr>'+QUEUES.source_moves.map(q=>'<tr><td>'+esc(q.name||'-')+'</td><td class="muted">'+esc(q.old_rel_dir||'')+'</td><td class="muted">'+esc(q.new_rel_dir||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+'<div class="card"><h2>📥 下载任务（最近 '+(Math.min(100,(QUEUES.download_tasks||[]).length))+'）</h2>'+((QUEUES.download_tasks||[]).length?'<table><tr><th>源</th><th>标题</th><th>视频ID</th><th>状态</th><th>时间</th></tr>'+QUEUES.download_tasks.slice(0,50).map(t=>'<tr><td>'+esc(t.source_name||'-')+'</td><td>'+esc(t.title||'-')+'</td><td class="muted">'+esc(t.bvid||'')+'</td><td>'+(t.status==='failed'?'<span class="badge bad">失败</span>':'<span class="badge ok">成功</span>')+'</td><td class="muted">'+esc(t.created_at||t.updated_at||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+'<div class="card"><h2>🗂️ 待删除视频源队列（'+((QUEUES.source_deletions||[]).length)+'）</h2>'+((QUEUES.source_deletions||[]).length?'<table><tr><th>源名称</th><th>云盘目录</th><th>加入时间</th></tr>'+QUEUES.source_deletions.map(q=>'<tr><td>'+esc(q.name||'-')+'</td><td class="muted">'+esc(q.rel_dir||'')+'</td><td class="muted">'+esc(q.created_at||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+'<div class="card"><h2>🕒 弹幕定期刷新计划（'+((QUEUES.refresh||[]).length)+'）</h2>'+((QUEUES.refresh||[]).length?'<table><tr><th>标题</th><th>视频ID</th><th>最近更新</th></tr>'+QUEUES.refresh.map(q=>'<tr><td>'+esc(q.title||'-')+'</td><td class="muted">'+esc(q.bvid||q.item_key||'')+'</td><td class="muted">'+esc(q.updated_at||q.last_update||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+'<div class="card"><h2>☁️ 云盘文件（最近100）</h2>'+(FILES.length?'<table><tr><th>文件名</th><th>云盘目录</th><th>大小</th></tr>'+FILES.map(f=>'<tr><td>'+esc(f.file_name)+'</td><td>'+esc(f.remote_path)+'</td><td>'+(f.size?Math.round(f.size/1024/1024)+'MB':'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
 function renderVideos(){return '<div class="card"><div class="vhead"><h2 style="margin:0">🎞️ 已同步视频（'+VIDEOTOTAL+'）</h2><span class="grow"></span><span class="muted" id="vselInfo">已选 0</span><button class="ghost" onclick="batchResetVideos()">重置</button><button class="ghost" onclick="batchRefreshDanmaku()">刷新弹幕</button><button class="ghost" onclick="batchDeleteVideos()">批量删除</button></div>'+
 '<div class="row">'+
 '<input id="vq" placeholder="搜索标题" value="'+esc(VIDEOFILTER.q)+'" onkeydown="if(event.key===\\'Enter\\')videoSearch(1)">'+

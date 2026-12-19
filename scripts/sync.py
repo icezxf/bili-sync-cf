@@ -97,6 +97,39 @@ class Cloud139:
             raise RuntimeError(f'{path}: {res.get("code")} {res.get("desc")}')
         return res.get('data')
 
+    def direct_url(self, file_id):
+        d = self.call('/file/getDownloadUrl', {'fileId': str(file_id)}, '/')
+        return (d or {}).get('cdnUrl') or (d or {}).get('url') or (d or {}).get('downloadUrl') or ''
+
+    def download_file(self, file_id, dest_path, timeout=300):
+        url = self.direct_url(file_id)
+        if not url:
+            raise RuntimeError(f'无下载直链 {file_id}')
+        dest = Path(dest_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        last = None
+        for _attempt in range(1, 4):
+            try:
+                if requests is not None:
+                    with requests.get(url, stream=True, proxies=self.proxies, timeout=timeout) as r:
+                        r.raise_for_status()
+                        with open(dest, 'wb') as f:
+                            for _chunk in r.iter_content(1024 * 1024):
+                                if _chunk:
+                                    f.write(_chunk)
+                    return dest
+                with urllib.request.urlopen(url, timeout=timeout) as r, open(dest, 'wb') as f:
+                    shutil.copyfileobj(r, f)
+                return dest
+            except Exception as e:
+                last = e
+                time.sleep(3)
+                try:
+                    dest.unlink()
+                except Exception:
+                    pass
+        raise RuntimeError(f'下载失败 {file_id}: {last}')
+
     def list_dir(self, parent='/'):
         d = self.call('/file/list', {'parentFileId': parent, 'pageInfo': {'pageCursor': '', 'pageSize': 100},
                                      'orderBy': 'updated_at', 'orderDirection': 'DESC'}, parent)
@@ -2864,6 +2897,101 @@ def _paused_platforms():
     return out
 
 
+def process_pending_source_moves(cloud):
+    """处理源 cloud_dir/源名变化：分批迁移旧云盘文件到新目录。返回迁移文件数。"""
+    try:
+        d1_exec("CREATE TABLE IF NOT EXISTS pending_source_moves (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, name TEXT, old_rel_dir TEXT, new_rel_dir TEXT, created_at TEXT, updated_at TEXT)")
+        rows = (d1_exec('SELECT * FROM pending_source_moves ORDER BY id').get('result') or [{}])[0].get('results') or []
+    except Exception as e:
+        log(f'读取源迁移请求失败: {e}')
+        return 0
+    total = 0
+    MAX_FILES = 50
+    MAX_BYTES = 300 * 1024 * 1024
+    for r in rows:
+        old = (r.get('old_rel_dir') or '').strip()
+        new = (r.get('new_rel_dir') or '').strip()
+        if not old or not new or old == new:
+            d1_exec('DELETE FROM pending_source_moves WHERE id=?', (r.get('id'),))
+            continue
+        try:
+            maps = (d1_exec('SELECT id,remote_file_id,remote_path,file_name,video_key,size FROM cloud_files WHERE remote_path=? OR remote_path LIKE ? ORDER BY size ASC LIMIT ?', (old, old + '/%', MAX_FILES)).get('result') or [{}])[0].get('results') or []
+            if not maps:
+                try:
+                    cloud.cleanup_empty_dirs(old)
+                except Exception:
+                    pass
+                d1_exec('DELETE FROM pending_source_moves WHERE id=?', (r.get('id'),))
+                log(f"源目录迁移完成(无文件): {r.get('name') or old} -> {new}")
+                continue
+            moved = 0
+            moved_bytes = 0
+            for m in maps:
+                try:
+                    sz = int(m.get('size') or 0)
+                except Exception:
+                    sz = 0
+                if moved > 0 and (moved >= MAX_FILES or moved_bytes + sz > MAX_BYTES):
+                    break
+                fid = str(m.get('remote_file_id') or '')
+                if not fid:
+                    continue
+                old_path = str(m.get('remote_path') or '')
+                suffix = old_path[len(old):] if old_path.startswith(old) else ''
+                new_path = new + suffix
+                tmp = WORKDIR / 'move_tmp' / f"{m.get('id')}_{m.get('file_name') or 'file'}"
+                try:
+                    try:
+                        tmp.parent.mkdir(parents=True, exist_ok=True)
+                    except Exception:
+                        pass
+                    cloud.download_file(fid, str(tmp))
+                    did = cloud.ensure_dir(new_path)
+                    new_fid = cloud.upload(did, str(tmp))
+                    now_s = time.strftime('%Y-%m-%d %H:%M:%S')
+                    d1_exec('UPDATE cloud_files SET remote_path=?, remote_file_id=?, size=?, created_at=? WHERE id=?',
+                            (new_path, new_fid, sz, now_s, m.get('id')))
+                    try:
+                        d1_exec('UPDATE danmaku_refresh SET item_key=?, remote_path=?, remote_file_id=? WHERE item_key=?',
+                                (new_path + '/' + str(m.get('file_name') or ''), new_path, new_fid,
+                                 old_path + '/' + str(m.get('file_name') or '')))
+                    except Exception:
+                        pass
+                    try:
+                        cloud.remove([fid])
+                    except Exception as e:
+                        log(f"迁移后删除旧文件失败 {old_path}/{m.get('file_name')}: {e}")
+                    moved += 1
+                    moved_bytes += sz
+                    total += 1
+                except Exception as e:
+                    log(f"迁移文件失败 {old_path}/{m.get('file_name')}: {e}")
+                finally:
+                    try:
+                        if tmp.exists():
+                            tmp.unlink()
+                    except Exception:
+                        pass
+            try:
+                rem = (d1_exec('SELECT COUNT(*) AS c FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?', (old, old + '/%')).get('result') or [{}])[0].get('results') or []
+                remaining = int((rem[0].get('c') if rem else 0) or 0)
+            except Exception:
+                remaining = 1
+            if remaining == 0:
+                try:
+                    cloud.cleanup_empty_dirs(old)
+                except Exception:
+                    pass
+                d1_exec('DELETE FROM pending_source_moves WHERE id=?', (r.get('id'),))
+                log(f"源目录迁移完成: {r.get('name') or old} -> {new} (本轮迁移 {moved})")
+            else:
+                d1_exec('UPDATE pending_source_moves SET updated_at=? WHERE id=?', (time.strftime('%Y-%m-%d %H:%M:%S'), r.get('id')))
+                log(f"源目录迁移进行中: {r.get('name') or old} -> {new} (本轮迁移 {moved}, 剩余 {remaining})")
+        except Exception as e:
+            log(f"源目录迁移失败 {old} -> {new}: {e}")
+    return total
+
+
 def process_pending_source_deletions(cloud):
     """处理面板「删除视频源」：删除源目录下全部云盘文件（含 NFO/封面），清理空目录。"""
     try:
@@ -2966,6 +3094,10 @@ def main():
         stats['deleted'] += process_pending_deletions(cloud)
     except Exception as _e:
         log(f'处理面板删除请求失败: {_e}')
+    try:
+        process_pending_source_moves(cloud)
+    except Exception as _e:
+        log(f'处理源目录迁移失败: {_e}')
     try:
         process_pending_danmaku(cloud)
     except Exception as _e:

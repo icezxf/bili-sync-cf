@@ -164,3 +164,9 @@ CREATE TABLE IF NOT EXISTS download_tasks (
   job_id INTEGER, source_id INTEGER, source_name TEXT, bvid TEXT, title TEXT,
   status TEXT, error TEXT, created_at TEXT, updated_at TEXT
 );
+
+-- 修改源 cloud_dir/名称后的云盘迁移队列
+CREATE TABLE IF NOT EXISTS pending_source_moves (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER, name TEXT, old_rel_dir TEXT, new_rel_dir TEXT, created_at TEXT, updated_at TEXT
+);

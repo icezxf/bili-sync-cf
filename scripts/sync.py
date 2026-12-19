@@ -349,7 +349,7 @@ def fix_single_page_names(out):
 
 def strict_clean_filenames(out):
     """filename_strict_cleaning：去掉 emoji/颜文字变体选择符/零宽字符等特殊字符。"""
-    if not SETTINGS.get('filename_strict_cleaning'):
+    if not SETTINGS.get('filename_strict_cleaning', True):
         return
     import re as _re
 
@@ -443,6 +443,8 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
     else:
         return
     url = src.get('source_id') or ''
+    if not url and src.get('type') == 'watch_later':
+        url = 'https://www.bilibili.com/list/watchlater'
     if not url:
         return
     # 构造 yt-dlp 命令（带凭证）
@@ -587,16 +589,17 @@ def quality_to_format():
     manual = (SETTINGS.get('ytdlp_format') or '').strip()
     if manual:
         return manual
-    vmax = SETTINGS.get('video_max_quality') or '1080p'
+    vmax = SETTINGS.get('video_max_quality') or '8k'
     vmin = SETTINGS.get('video_min_quality') or '360p'
-    amax = SETTINGS.get('audio_max_quality') or '320k'
-    codec = SETTINGS.get('codec_priority') or 'av1_hev_avc'
+    amax = SETTINGS.get('audio_max_quality') or 'hires'
+    codec = SETTINGS.get('codec_priority') or 'avc_hev_av1'
     # 高度映射
     hmax = {'8k': 4320, '4k': 2160, '1080p': 1080, '720p': 720, '480p': 480, '360p': 360}.get(str(vmax), 1080)
     hmin = {'360p': 360, '480p': 480, '720p': 720, '1080p': 1080, '4k': 2160}.get(str(vmin), 360)
     # 编解码器优先级
     # 注意 yt-dlp 的 vcodec 形如 avc1.640032 / hev1.1.6... / av01.0.08M...
     codec_order = {
+        'avc_hev_av1': ['avc', 'hev', 'av01'],
         'av1_hev_avc': ['av01', 'hev', 'avc'],
         'hev_avc_av1': ['hev', 'avc', 'av01'],
         'avc_only': ['avc'],
@@ -634,6 +637,8 @@ def quality_to_format():
 def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     """构造 yt-dlp 命令，带凭证/增量/参数。"""
     url = src.get('source_id') or ''
+    if not url and src.get('type') == 'watch_later':
+        url = 'https://www.bilibili.com/list/watchlater'
     prop = src.get('property') or {}
     if isinstance(prop, str):
         try:
@@ -663,7 +668,7 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
            '-f', fmt,
            '--download-archive', str(archive),
            '-o', str(out / out_tpl)]
-    if SETTINGS.get('enable_incremental_fetch') and is_list:
+    if SETTINGS.get('enable_incremental_fetch', True) and is_list:
         cmd += ['--break-on-existing']
     # 风控/限速/并发/批量设置（对齐 bili-sync-up 配置）
     _ffp = str(SETTINGS.get('ffmpeg_path') or '').strip()
@@ -672,7 +677,7 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     _frag_added = False
     if SETTINGS.get('parallel_download_enabled'):
         try:
-            _thr = int(SETTINGS.get('parallel_download_threads') or 1)
+            _thr = int(SETTINGS.get('parallel_download_threads') or 4)
             if _thr > 1:
                 cmd += ['--concurrent-fragments', str(_thr)]
                 _frag_added = True
@@ -681,25 +686,25 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     if not _frag_added:
         _cp = 0
         try:
-            _cp = int(SETTINGS.get('concurrent_page') or 0)
+            _cp = int(SETTINGS.get('concurrent_page') or 2)
             if large_active:
-                _cp = max(_cp, int(SETTINGS.get('large_source_concurrent_page') or 0))
+                _cp = max(_cp, int(SETTINGS.get('large_source_concurrent_page') or 1))
         except Exception:
             pass
         if _cp > 1:
             cmd += ['--concurrent-fragments', str(_cp)]
     try:
-        _brd = float(SETTINGS.get('base_request_delay') or 0) / 1000.0
+        _brd = float(SETTINGS.get('base_request_delay') or 200) / 1000.0
         if _brd > 0:
             _sleep_mult = 1.0
-            if SETTINGS.get('enable_dynamic_api_delay'):
-                _sleep_mult *= max(1.0, float(SETTINGS.get('dynamic_api_delay_multiplier') or 1))
-            if SETTINGS.get('enable_progressive_delay'):
-                _sleep_mult *= max(1.0, float(SETTINGS.get('max_delay_multiplier') or 1))
+            if SETTINGS.get('enable_dynamic_api_delay', True):
+                _sleep_mult *= max(1.0, float(SETTINGS.get('dynamic_api_delay_multiplier') or 1.5))
+            if SETTINGS.get('enable_progressive_delay', True):
+                _sleep_mult *= max(1.0, float(SETTINGS.get('max_delay_multiplier') or 4))
             _brd *= _sleep_mult
         # bili-sync-up 的 rate_limit/rate_duration: 每 rate_duration 毫秒最多 rate_limit 次请求
-        _rl_raw = str(SETTINGS.get('rate_limit') or '').strip()
-        _rd_raw = str(SETTINGS.get('rate_duration') or '').strip()
+        _rl_raw = str(SETTINGS.get('rate_limit') or '4').strip()
+        _rd_raw = str(SETTINGS.get('rate_duration') or '250').strip()
         _rate_interval = 0.0
         if _rl_raw.isdigit() and _rd_raw.isdigit() and int(_rl_raw) > 0 and int(_rd_raw) > 0:
             _rate_interval = (int(_rd_raw) / 1000.0) / int(_rl_raw)
@@ -707,8 +712,8 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
             cmd += ['--limit-rate', _rl_raw]
         if large_active:
             try:
-                _pl = int(SETTINGS.get('large_source_playurl_limit') or 0)
-                _pd = int(SETTINGS.get('large_source_playurl_duration_ms') or 0)
+                _pl = int(SETTINGS.get('large_source_playurl_limit') or 1)
+                _pd = int(SETTINGS.get('large_source_playurl_duration_ms') or 1000)
                 if _pl > 0 and _pd > 0:
                     _rate_interval = max(_rate_interval, (_pd / 1000.0) / _pl)
             except Exception:
@@ -720,32 +725,32 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
         pass
     if src.get('type') == 'youtube':
         try:
-            _gmc = int(SETTINGS.get('parallel_download_googlevideo_max_connections') or 0)
+            _gmc = int(SETTINGS.get('parallel_download_googlevideo_max_connections') or 16)
             if _gmc > 1 and not SETTINGS.get('parallel_download_enabled'):
                 cmd += ['--concurrent-fragments', str(_gmc)]
         except Exception:
             pass
-    if large_active and SETTINGS.get('enable_large_source_download_limit') and is_list:
+    if large_active and SETTINGS.get('enable_large_source_download_limit', True) and is_list:
         try:
             _lcap = int(SETTINGS.get('large_source_max_videos_per_round') or 0)
             if _lcap > 0:
                 cmd += ['--max-downloads', str(_lcap)]
-            _lpages = int(SETTINGS.get('large_source_max_pages_per_round') or 0)
+            _lpages = int(SETTINGS.get('large_source_max_pages_per_round') or 2000)
             if _lpages > 0:
                 cmd += ['--playlist-end', str(_lpages * 20)]
         except Exception:
             pass
-    if SETTINGS.get('enable_batch_processing'):
+    if SETTINGS.get('enable_batch_processing', False):
         try:
-            _bs = int(SETTINGS.get('batch_size') or 0)
+            _bs = int(SETTINGS.get('batch_size') or 5)
             if _bs > 0:
                 cmd += ['--max-downloads', str(_bs)]
-            _bdelay = float(SETTINGS.get('batch_delay_seconds') or 0)
+            _bdelay = float(SETTINGS.get('batch_delay_seconds') or 2)
             if _bdelay > 0:
                 cmd += ['--sleep-interval', str(_bdelay)]
         except Exception:
             pass
-    if SETTINGS.get('parallel_download_use_aria2'):
+    if SETTINGS.get('parallel_download_use_aria2', False):
         if shutil.which('aria2c'):
             cmd += ['--downloader', 'aria2c',
                     '--downloader-args',
@@ -1019,7 +1024,7 @@ def ai_rename_videos(src, out):
     base_url = (SETTINGS.get('ai_base_url') or 'https://api.deepseek.com/v1').rstrip('/')
     model = (SETTINGS.get('ai_model') or 'deepseek-chat').strip()
     try:
-        timeout = float(SETTINGS.get('ai_timeout') or 60)
+        timeout = float(SETTINGS.get('ai_timeout') or 30)
     except Exception:
         timeout = 60
     if src.get('audio_only'):
@@ -1285,12 +1290,12 @@ def refresh_danmaku_due(cloud):
         return
     now = int(time.time())
     try:
-        fresh_days = float(SETTINGS.get('danmaku_update_fresh_days') or 7)
+        fresh_days = float(SETTINGS.get('danmaku_update_fresh_days') or 3)
         fresh_hours = float(SETTINGS.get('danmaku_update_fresh_interval_hours') or 6)
         mature_days = float(SETTINGS.get('danmaku_update_mature_days') or 30)
         mature_days_i = float(SETTINGS.get('danmaku_update_mature_interval_days') or 3)
-        cold_days = float(SETTINGS.get('danmaku_update_cold_days') or 90)
-        cold_days_i = float(SETTINGS.get('danmaku_update_cold_interval_days') or 15)
+        cold_days = float(SETTINGS.get('danmaku_update_cold_days') or 180)
+        cold_days_i = float(SETTINGS.get('danmaku_update_cold_interval_days') or 30)
     except Exception:
         return
     import datetime as _d
@@ -1542,6 +1547,8 @@ def main():
 
     def _process_src(src, cloud_obj, lstats):
         url = src.get('source_id') or ''
+        if not url and src.get('type') == 'watch_later':
+            url = 'https://www.bilibili.com/list/watchlater'
         log(f"处理源: {src['name']} ({url})")
         new_videos = 0
         platform = platform_of(src)
@@ -1561,13 +1568,13 @@ def main():
             fmt = quality_to_format()
             log(f'质量格式: {fmt[:80]}')
             _large_active = False
-            if SETTINGS.get('enable_large_source_download_limit'):
+            if SETTINGS.get('enable_large_source_download_limit', True):
                 try:
                     _cnt_rows = (d1_exec('SELECT COUNT(*) AS c FROM synced_items WHERE source_id=?', (src.get('id'),)).get('result') or [{}])[0].get('results') or []
                     _cnt_synced = int((_cnt_rows[0] or {}).get('c') or 0) if _cnt_rows else 0
-                    _large_active = _cnt_synced >= int(SETTINGS.get('large_source_download_threshold') or 200)
+                    _large_active = _cnt_synced >= int(SETTINGS.get('large_source_download_threshold') or 1000)
                     if not _large_active:
-                        _pth = int(SETTINGS.get('large_source_download_page_threshold') or 0)
+                        _pth = int(SETTINGS.get('large_source_download_page_threshold') or 1000)
                         if _pth > 0 and (_cnt_synced + 19) // 20 >= _pth:
                             _large_active = True
                 except Exception:
@@ -1583,7 +1590,7 @@ def main():
                             log(f'Aria2 自动恢复失败: {_e}')
                 try:
                     import threading as _th
-                    _aic = max(5.0, float(SETTINGS.get('aria2_health_check_interval') or 60))
+                    _aic = max(5.0, float(SETTINGS.get('aria2_health_check_interval') or 300))
                     _a_stop = _th.Event()
                     _a_holder['stop'] = _a_stop
                     def _aria2_loop(_ev=_a_stop, _iv=_aic):
@@ -1601,20 +1608,20 @@ def main():
                     pass
             cmd = ytdlp_cmd(src, out, platform, fmt, large_active=_large_active)
             log(f"yt-dlp: {' '.join(cmd[:6])}... ({len(cmd)} args)")
-            _attempts = 3 if (SETTINGS.get('enable_auto_backoff') or SETTINGS.get('risk_control_enabled')) else 1
+            _attempts = 3 if (SETTINGS.get('enable_auto_backoff', True) or SETTINGS.get('risk_control_enabled', False)) else 1
             try:
-                _base = float(SETTINGS.get('auto_backoff_base_seconds') or 1)
-                _mult = float(SETTINGS.get('max_delay_multiplier') or 5)
-                _abmax = float(SETTINGS.get('auto_backoff_max_multiplier') or _mult)
+                _base = float(SETTINGS.get('auto_backoff_base_seconds') or 10)
+                _mult = float(SETTINGS.get('max_delay_multiplier') or 4)
+                _abmax = float(SETTINGS.get('auto_backoff_max_multiplier') or 5)
             except Exception:
-                _base, _mult, _abmax = 1.0, 5.0, 5.0
+                _base, _mult, _abmax = 10.0, 4.0, 5.0
             _r = None
             _inc_stop = False
             _used_parallel = False
             try:
-                _cv = int(SETTINGS.get('concurrent_video') or 0)
+                _cv = int(SETTINGS.get('concurrent_video') or 3)
                 if _large_active:
-                    _cv = max(_cv, int(SETTINGS.get('large_source_concurrent_video') or 0))
+                    _cv = max(_cv, int(SETTINGS.get('large_source_concurrent_video') or 1))
             except Exception:
                 _cv = 0
             if (_cv > 1 and platform in ('B站', 'YouTube')
@@ -1634,7 +1641,7 @@ def main():
                     break
                 _stderr_low = (_r.stderr or '').lower()
                 _all_low = ((_r.stderr or '') + (_r.stdout or '')).lower()
-                if SETTINGS.get('enable_incremental_fetch') and ('stopping due to --break-on-existing' in _all_low
+                if SETTINGS.get('enable_incremental_fetch', True) and ('stopping due to --break-on-existing' in _all_low
                         or ('already' in _all_low and 'archive' in _all_low and '--break-on-existing' in _all_low)):
                     log('增量抓取遇到已归档视频，停止扫描')
                     _inc_stop = True
@@ -1663,7 +1670,7 @@ def main():
                     log(f'yt-dlp 失败(第{_att}次)，{_wait:.0f}s 后重试')
                     time.sleep(_wait)
             if _r.returncode != 0 and not _inc_stop:
-                if SETTINGS.get('incremental_fallback_to_full') and '--break-on-existing' in cmd:
+                if SETTINGS.get('incremental_fallback_to_full', True) and '--break-on-existing' in cmd:
                     log('增量抓取失败，回退全量扫描')
                     _cmd_full = [x for x in cmd if x != '--break-on-existing']
                     _r = subprocess.run(_cmd_full, timeout=int(SETTINGS.get('timeout') or 1800), capture_output=True, text=True)
@@ -1802,7 +1809,7 @@ def main():
             shutil.rmtree(out, ignore_errors=True)
         return new_videos
 
-    _src_list = [s for s in SOURCES if (s.get('source_id') or '')]
+    _src_list = [s for s in SOURCES if (s.get('source_id') or s.get('type') == 'watch_later')]
     _conc = 1
     try:
         _conc = max(1, int(SETTINGS.get('concurrent_sources') or 1))
@@ -1832,14 +1839,14 @@ def main():
             if not _first_source:
                 try:
                     _dk = 'submission_source_delay' if _src.get('type') == 'submission' else 'source_delay'
-                    _delay = min(float(SETTINGS.get(_dk) or 0), 600.0)
+                    _delay = min(float(SETTINGS.get(_dk) or (5 if _dk == 'submission_source_delay' else 2)), 600.0)
                     if _src.get('type') == 'submission':
                         try:
                             _cnt = (d1_exec('SELECT COUNT(*) AS c FROM synced_items WHERE source_id=?', (_src.get('id'),)).get('result') or [{}])[0].get('results') or []
                             _cnt = int((_cnt[0] or {}).get('c') or 0) if _cnt else 0
                             _thr = int(SETTINGS.get('large_submission_threshold') or 100)
                             if _cnt >= _thr:
-                                _delay *= max(1.0, float(SETTINGS.get('large_submission_delay_multiplier') or 1))
+                                _delay *= max(1.0, float(SETTINGS.get('large_submission_delay_multiplier') or 2))
                         except Exception:
                             pass
                     _delay = min(_delay, 600.0)

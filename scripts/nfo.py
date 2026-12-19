@@ -54,7 +54,7 @@ def movie_nfo(info, cfg=None):
     ]
     for c in cats[:10]:
         lines.append(f'  <genre>{_x(_clean(c))}</genre>')
-    if cfg.get('nfo_include_genre') and uploader:
+    if cfg.get('nfo_include_genre', True) and uploader:
         lines.append(f'  <actor><name>{_x(uploader)}</name></actor>')
     lines.append('</movie>')
     return '\n'.join(lines) + '\n'

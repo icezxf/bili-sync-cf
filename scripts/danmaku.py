@@ -150,22 +150,24 @@ def elems_to_ass(elems, title, width=1920, height=1080, cfg=None):
     lane_size/float_percentage/bottom_percentage/opacity/outline/bold/time_offset。"""
     import math
     cfg = cfg or {}
-    font = cfg.get('danmaku_font', 'SimHei') or 'SimHei'
+    font = cfg.get('danmaku_font', '黑体') or '黑体'
     font_size = int(float(cfg.get('danmaku_font_size', 25) or 25))
-    duration = float(cfg.get('danmaku_duration', 8) or 8)
-    opacity = float(cfg.get('danmaku_opacity', 1))
-    if opacity > 1:
-        opacity = opacity / 255.0
-    outline = float(cfg.get('danmaku_outline', 1) or 1)
-    bold = -1 if cfg.get('danmaku_bold') else 0
+    duration = float(cfg.get('danmaku_duration', 15) or 15)
+    opacity = float(cfg.get('danmaku_opacity', 76))
+    if opacity <= 1:
+        _alpha = int((1 - opacity) * 255)
+    else:
+        _alpha = int(opacity)
+    outline = float(cfg.get('danmaku_outline', 0.8) or 0.8)
+    bold = -1 if cfg.get('danmaku_bold', True) else 0
     width_ratio = float(cfg.get('danmaku_width_ratio', 1.2) or 1.2)
     horizontal_gap = float(cfg.get('danmaku_horizontal_gap', 20) or 20)
     lane_size = int(float(cfg.get('danmaku_lane_size', 32) or 32))
-    float_percentage = float(cfg.get('danmaku_float_percentage', 0.8) or 0.8)
-    bottom_percentage = float(cfg.get('danmaku_bottom_percentage', 0.1) or 0.1)
+    float_percentage = float(cfg.get('danmaku_float_percentage', 0.5) or 0.5)
+    bottom_percentage = float(cfg.get('danmaku_bottom_percentage', 0.3) or 0.3)
     time_offset = float(cfg.get('danmaku_time_offset', 0) or 0)
     # 透明度 -> PrimaryColour alpha (ASS: 00=不透明, FF=透明)
-    alpha = int((1 - opacity) * 255)
+    alpha = _alpha
 
     float_lanes = max(1, int(float_percentage * height / max(1, lane_size)))
     block_lanes = max(1, int(bottom_percentage * height / max(1, lane_size)))

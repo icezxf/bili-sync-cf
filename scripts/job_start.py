@@ -57,10 +57,10 @@ pending = rows(d1("SELECT id FROM sync_jobs WHERE status='pending' ORDER BY id D
 if not pending and EVENT == 'schedule':
     kv = {r['key']: parse(r['value']) for r in rows(d1("SELECT key,value FROM settings WHERE key IN ('interval','last_sync_at')"))}
     try:
-        interval = int(float(kv.get('interval') or 21600))
+        interval = int(float(kv.get('interval') or 1200))
         last = float(kv.get('last_sync_at') or 0)
     except Exception:
-        interval, last = 21600, 0.0
+        interval, last = 1200, 0.0
     if last and time.time() - last < interval:
         print(f'未到同步间隔（interval={interval}s，距上次 {int(time.time() - last)}s），跳过本轮')
         write_out(True)

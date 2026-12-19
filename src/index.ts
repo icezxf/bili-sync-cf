@@ -451,6 +451,16 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     return json({ success: false, error: "该任务已结束" }, 400);
   }
 
+  // 待处理队列（删除/弹幕刷新）
+  if (path === "/api/queues" && method === "GET") {
+    try { await db.prepare("CREATE TABLE IF NOT EXISTS pending_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, video_key TEXT, title TEXT, created_at TEXT)").run(); } catch {}
+    try { await db.prepare("CREATE TABLE IF NOT EXISTS pending_danmaku_refresh (id INTEGER PRIMARY KEY AUTOINCREMENT, bvid TEXT, title TEXT, created_at TEXT)").run(); } catch {}
+    const [del, dm] = await Promise.all([
+      db.prepare("SELECT * FROM pending_deletions ORDER BY id DESC LIMIT 50").all(),
+      db.prepare("SELECT * FROM pending_danmaku_refresh ORDER BY id DESC LIMIT 50").all(),
+    ]);
+    return json({ success: true, data: { deletions: del.results || [], danmaku: dm.results || [] } });
+  }
   // 触发同步：往 D1 插一条 pending 任务，Actions 定时轮询并执行（无需 GitHub token）
   if (path === "/api/sync/trigger" && method === "POST") {
     await db.prepare("INSERT INTO sync_jobs(status,trigger,started_at) VALUES('pending','manual',?)").bind(now()).run();
@@ -535,6 +545,17 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       "SELECT i.*, s.name AS source_name, s.type AS source_type FROM synced_items i LEFT JOIN sources s ON i.source_id=s.id" + where + " ORDER BY i.id DESC LIMIT ? OFFSET ?"
     ).bind(...binds, pageSize, offset).all();
     return json({ success: true, data: results, total, page, page_size: pageSize, total_pages: totalPages });
+  }
+  // 重置某视频：加入云盘删除队列并删除同步记录（下次同步重新下载上传）
+  if (path.match(/^\/api\/videos\/[^/]+\/reset$/) && method === "POST") {
+    const id = path.split("/")[3];
+    const row = await db.prepare("SELECT item_key,title FROM synced_items WHERE id=?").bind(id).first<any>();
+    if (!row) return json({ success: false, error: "视频不存在" }, 404);
+    try { await db.prepare("CREATE TABLE IF NOT EXISTS pending_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, video_key TEXT, title TEXT, created_at TEXT)").run(); } catch {}
+    const vk = String(row.item_key || "").split(" ").pop() || "";
+    await db.prepare("INSERT INTO pending_deletions(video_key,title,created_at) VALUES(?,?,?)").bind(vk, row.title || "", now()).run();
+    await db.prepare("DELETE FROM synced_items WHERE id=?").bind(id).run();
+    return json({ success: true, message: "已重置：下次同步将重新下载并上传（旧云盘文件会先删除）" });
   }
   // 请求刷新某视频弹幕（加入队列，Actions 下次运行时重新抓取并替换云盘 ASS）
   if (path.match(/^\/api\/videos\/[^/]+\/danmaku$/) && method === "POST") {
@@ -905,7 +926,7 @@ const SETGROUPS=[
  {id:'quick_paths',ico:'📁',name:'快捷路径',fields:[['favorite_quick_path','收藏夹默认路径模板','text','/Downloads/收藏夹/{{name}}'],['collection_quick_path','合集默认路径模板','text','/Downloads/合集/{{name}}'],['submission_quick_path','投稿默认路径模板','text','/Downloads/{{upper_name}}/{{name}}'],['bangumi_quick_path','番剧默认路径模板','text','/Downloads/番剧/{{name}}'],['youtube_quick_path','YouTube默认路径模板','text','/Downloads/YouTube/{{name}}'],['douyin_quick_path','抖音默认路径模板','text','/Downloads/抖音/{{name}}']]},
  {id:'system',ico:'⚙️',name:'系统设置',fields:[['interval','扫描间隔(秒)','number','1200'],['admin_password','登录密码(改后立即生效)','password'],['bind_address','服务端口','text','0.0.0.0:12345'],['upper_path','UP主头像路径','text'],['ffmpeg_path','ffmpeg路径','text'],['cdn_sorting','启用CDN排序','bool'],['scan_deleted_videos','默认扫描已删除','bool'],['ai_subtitle_language','AI字幕语言','text','zh-CN']]},
 ];
-let loggedIn=false,current='dashboard',setGroup='naming',platformFilter='all',videoQ='',ST={},SETQ='',JOBS=[],FILES=[],SOURCES=[],VIDEOS=[],VIDEOTOTAL=0,VIDEOPAGE=1,VPAGES=1,VIDEOFILTER={q:'',platform:'all',source:'all',status:'all'},CURRENTVIDEO=null,VSEL=new Set(),SRC_SEARCH=[],DETAILPAGES=[],DETAILPAGE=1,LOGS=[],DBSTATS={},qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
+let loggedIn=false,current='dashboard',setGroup='naming',platformFilter='all',videoQ='',ST={},SETQ='',QUEUES={},JOBS=[],FILES=[],SOURCES=[],VIDEOS=[],VIDEOTOTAL=0,VIDEOPAGE=1,VPAGES=1,VIDEOFILTER={q:'',platform:'all',source:'all',status:'all'},CURRENTVIDEO=null,VSEL=new Set(),SRC_SEARCH=[],DETAILPAGES=[],DETAILPAGE=1,LOGS=[],DBSTATS={},qrToken='',qrTimer=null,qrImg='',biliQrToken='',biliQrTimer=null,biliQrImg='',biliQrMsg='';
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function themeMode(){return localStorage.getItem('theme_mode')||ST.theme||'auto'}
 function applyTheme(){const m=themeMode();let t=m;if(m==='auto')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t==='dark'?'dark':'';const b=document.getElementById('themeBtn');if(b){b.textContent=m==='auto'?'🌓':m==='dark'?'🌙':'☀️';b.title='主题：'+m}}
@@ -952,8 +973,9 @@ function toggleSidebar(){const sb=document.getElementById('sidebar');const mk=do
 function logout(){TOKEN='';localStorage.removeItem('bscf_token');loggedIn=false;showLogin('已退出登录')}
 function pageGroup(id){const g=NAV_GROUPS.find(x=>x.ids.includes(id));if(g)return g.title;if(id==='add-source')return '内容管理';if(NAV_SYSTEM.some(x=>x[0]===id))return '系统';return '其他'}
 function renderPage(){if(!loggedIn){showLogin();return}const p=PAGES.find(x=>x.id===current);document.getElementById('pages').innerHTML='<div class="crumb muted">首页 / '+pageGroup(current)+' / '+p.name+'</div><div class="page-head"><h1>'+pageTitle(p)+'</h1><p>'+pageDesc(p)+'</p></div>'+p.render();if(current==='sources'||current==='add-source')setTimeout(updateSrcHint,0);applyLang()}
+function syncInfoHtml(){const run=JOBS.find(j=>j.status==='running'||j.status==='pending');let lastTs=Number(ST.last_sync_at||0);if(!isFinite(lastTs)||lastTs>2e12)lastTs=Number(lastTs)/1000;const iv=Number(ST.interval||1200);let nextTxt='-';if(lastTs>0){const n=lastTs+iv;nextTxt=n*1000<=Date.now()?'已到期（等待Actions运行）':new Date(n*1000).toLocaleString()}const lastJob=JOBS[0];return '<div style="margin-top:12px;font-size:13px;line-height:1.9"><div><span class="muted">当前任务：</span>'+(run?('#'+run.id+' '+esc(run.status)):'无')+'</div><div><span class="muted">上次同步：</span>'+(lastJob?esc(lastJob.started_at||'-'):'-')+'</div><div><span class="muted">下次同步：</span>'+esc(nextTxt)+'（interval='+iv+'s）</div></div>'}
 function renderSync(){const last=JOBS[0];return '<div class="card"><h2>🚀 立即同步</h2><p class="muted">排队后由 GitHub Actions 执行：每小时检查一次，按设置里的 interval（默认 6 小时）判断是否同步；手动排队立即生效。</p><button onclick="triggerSync()">立即同步</button> <span id="syncMsg" class="muted"></span></div>'+
-'<div class="card"><h2>📊 概览</h2><div class="stat"><div class="box"><b>'+(DBSTATS.sources||0)+'</b><span>视频源</span></div><div class="box"><b>'+(DBSTATS.videos||0)+'</b><span>视频记录</span></div><div class="box"><b>'+(DBSTATS.files||0)+'</b><span>云盘文件</span></div><div class="box"><b>'+(last?esc(last.status):'-')+'</b><span>最近状态</span></div></div></div>'+
+'<div class="card"><h2>📊 概览</h2><div class="stat"><div class="box"><b>'+(DBSTATS.sources||0)+'</b><span>视频源</span></div><div class="box"><b>'+(DBSTATS.videos||0)+'</b><span>视频记录</span></div><div class="box"><b>'+(DBSTATS.files||0)+'</b><span>云盘文件</span></div><div class="box"><b>'+(last?esc(last.status):'-')+'</b><span>最近状态</span></div></div>'+syncInfoHtml()+'</div>'+
 '<div class="card"><h2>📋 最近任务</h2>'+(JOBS.length?'<table><tr><th>时间</th><th>状态</th><th>触发</th></tr>'+JOBS.slice(0,8).map(j=>'<tr><td>'+esc(j.started_at)+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
 function renderAddSource(){return '<div class="card"><h2>➕ 添加视频源</h2><div class="hint">填写 ID/链接 即可，名称留空会自动从B站获取；云盘目录留空按平台自动分。</div><div class="row"><select id="sType" onchange="updateSrcHint()"><option value="submission">B站-UP主投稿</option><option value="favorite">B站-收藏夹</option><option value="watch_later">B站-稍后再看</option><option value="collection">B站-合集</option><option value="bangumi">B站-番剧</option><option value="youtube">YouTube</option><option value="douyin">抖音</option><option value="tiktok">TikTok</option></select><input id="sId" placeholder="源ID/链接" oninput="updateSrcHint()"><input id="sName" placeholder="源名称（留空自动获取）"></div><div class="hint" id="srcHint"></div><div class="row"><input id="sCloudDir" placeholder="云盘目录（可选）"><div class="act"><button class="ghost" onclick="resolveNameBtn()">获取名称</button></div><div class="act"><button onclick="addSource()">添加</button></div></div></div>'+
 '<div class="card"><h2>🔍 搜索添加</h2><div class="row"><select id="srcSearchType"><option value="user">UP主</option><option value="favorite">收藏夹</option><option value="collection">合集</option><option value="bangumi">番剧</option></select><input id="srcSearchQ" placeholder="输入关键词搜索" onkeydown="if(event.key===\\'Enter\\')doSourceSearch()"><div class="act"><button onclick="doSourceSearch()">搜索</button></div></div><div id="srcSearchResults"></div></div>'+
@@ -982,8 +1004,10 @@ async function cancelJob(id){try{const d=await api('/api/jobs/'+id+'/cancel',{me
 async function showJobLogs(id){const box=document.getElementById('jobLogBox');if(!box)return;box.innerHTML='<div class="card"><p class="muted">日志加载中…</p></div>';try{const logs=await api('/api/logs?job_id='+id+'&limit=300');const arr=Array.isArray(logs)?logs:[];box.innerHTML='<div class="card"><h2>📄 任务 #'+id+' 日志（'+arr.length+'）</h2>'+(arr.length?'<div style="max-height:420px;overflow:auto;font-family:monospace;font-size:12px;line-height:1.7">'+arr.map(l=>'<div><span class="muted">'+esc(l.created_at||'')+'</span> '+(l.level&&l.level!=='info'?'<span class="badge '+(l.level==='error'?'bad':'')+'">'+esc(l.level)+'</span> ':'')+esc(l.message)+'</div>').join('')+'</div>':'<p class="muted">该任务暂无日志</p>')+'</div>'}catch(e){box.innerHTML='<div class="card"><p class="muted">日志加载失败：'+esc(String(e))+'</p></div>'}}
 function renderStatus(){return '<div class="card"><h2>📋 任务记录</h2>'+(JOBS.length?'<table><tr><th>ID</th><th>状态</th><th>触发</th><th>开始</th><th>结束</th><th>结果</th><th></th></tr>'+JOBS.map(j=>'<tr><td>'+j.id+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td><td>'+esc(j.started_at||'-')+'</td><td>'+esc(j.finished_at||'-')+'</td><td class="muted">'+esc(jobSummary(j))+'</td><td><button class="ghost" onclick="showJobLogs('+j.id+')">日志</button></td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
 '<div id="jobLogBox"></div>'+
+'<div class="card"><h2>🗑️ 待删除视频队列（'+((QUEUES.deletions||[]).length)+'）</h2>'+((QUEUES.deletions||[]).length?'<table><tr><th>标题</th><th>视频ID</th><th>加入时间</th></tr>'+QUEUES.deletions.map(q=>'<tr><td>'+esc(q.title||'-')+'</td><td class="muted">'+esc(q.video_key||'')+'</td><td class="muted">'+esc(q.created_at||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
+'<div class="card"><h2>💬 待刷新弹幕队列（'+((QUEUES.danmaku||[]).length)+'）</h2>'+((QUEUES.danmaku||[]).length?'<table><tr><th>标题</th><th>BVID</th><th>加入时间</th></tr>'+QUEUES.danmaku.map(q=>'<tr><td>'+esc(q.title||'-')+'</td><td class="muted">'+esc(q.bvid||'')+'</td><td class="muted">'+esc(q.created_at||'')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
 '<div class="card"><h2>☁️ 云盘文件（最近100）</h2>'+(FILES.length?'<table><tr><th>文件名</th><th>云盘目录</th><th>大小</th></tr>'+FILES.map(f=>'<tr><td>'+esc(f.file_name)+'</td><td>'+esc(f.remote_path)+'</td><td>'+(f.size?Math.round(f.size/1024/1024)+'MB':'-')+'</td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'}
-function renderVideos(){return '<div class="card"><div class="vhead"><h2 style="margin:0">🎞️ 已同步视频（'+VIDEOTOTAL+'）</h2><span class="grow"></span><span class="muted" id="vselInfo">已选 0</span><button class="ghost" onclick="batchRefreshDanmaku()">刷新弹幕</button><button class="ghost" onclick="batchDeleteVideos()">批量删除</button></div>'+
+function renderVideos(){return '<div class="card"><div class="vhead"><h2 style="margin:0">🎞️ 已同步视频（'+VIDEOTOTAL+'）</h2><span class="grow"></span><span class="muted" id="vselInfo">已选 0</span><button class="ghost" onclick="batchResetVideos()">重置</button><button class="ghost" onclick="batchRefreshDanmaku()">刷新弹幕</button><button class="ghost" onclick="batchDeleteVideos()">批量删除</button></div>'+
 '<div class="row">'+
 '<input id="vq" placeholder="搜索标题" value="'+esc(VIDEOFILTER.q)+'" onkeydown="if(event.key===\\'Enter\\')videoSearch(1)">'+
 '<select id="vplat" onchange="videoSearch(1)">'+['all','B站','YouTube','抖音','TikTok'].map(p=>'<option value="'+p+'"'+(VIDEOFILTER.platform===p?' selected':'')+'>'+(p==='all'?'全部平台':p)+'</option>').join('')+'</select>'+
@@ -994,6 +1018,8 @@ function renderVideos(){return '<div class="card"><div class="vhead"><h2 style="
 '<div class="pager">'+(VIDEOPAGE>1?'<button class="ghost" onclick="loadVideos('+(VIDEOPAGE-1)+').then(renderPage)">上一页</button>':'')+'<span class="muted">第 '+VIDEOPAGE+' / '+VPAGES+' 页 · 共 '+VIDEOTOTAL+' 条</span>'+(VIDEOPAGE<VPAGES?'<button class="ghost" onclick="loadVideos('+(VIDEOPAGE+1)+').then(renderPage)">下一页</button>':'')+'</div>'+
 '</div>'}
 function toggleVideoSel(id,on){if(on)VSEL.add(id);else VSEL.delete(id);const el=document.getElementById('vselInfo');if(el)el.textContent='已选 '+VSEL.size}
+async function batchResetVideos(){if(!VSEL.size){toast('请先勾选视频');return}if(!(await confirmDialog('重置 '+VSEL.size+' 个视频？将先删除云盘文件，并在下次同步时重新下载上传。')))return;let ok=0;for(const id of Array.from(VSEL)){try{const d=await api('/api/videos/'+id+'/reset',{method:'POST'});if(d&&d.success!==false)ok++}catch(e){}}VSEL.clear();toast('已重置 '+ok+' 个视频，等待下次同步');loadAll()}
+async function resetVideo(id){if(!(await confirmDialog('重置该视频？将先删除云盘文件，下次同步重新下载上传。')))return;try{const d=await api('/api/videos/'+id+'/reset',{method:'POST'});toast(d.message||'已重置');current='videos';CURRENTVIDEO=null;renderNav();loadAll()}catch(e){toast('重置失败：'+e,'bad')}}
 async function batchRefreshDanmaku(){if(!VSEL.size){toast('请先勾选视频');return}let ok=0,fail=0;for(const id of Array.from(VSEL)){const v=VIDEOS.find(x=>x.id===id);if(!v||!['submission','favorite','watch_later','collection','bangumi'].includes(v.source_type)){fail++;continue}try{const d=await api('/api/videos/'+id+'/danmaku',{method:'POST'});if(d&&d.success!==false)ok++;else fail++}catch(e){fail++}}toast('已加入弹幕刷新队列 '+ok+' 个'+(fail?'，跳过/失败 '+fail:''));VSEL.clear();renderPage()}
 async function batchDeleteVideos(){if(!VSEL.size){toast('请先勾选视频');return}if(!(await confirmDialog('批量删除 '+VSEL.size+' 个视频？（下次同步时删除云盘文件）')))return;let ok=0;for(const id of Array.from(VSEL)){try{await api('/api/videos/'+id,{method:'DELETE'});ok++}catch(e){} }VSEL.clear();toast('已加入删除队列 '+ok+' 个');loadAll()}
 function renderVideoDetail(){const v=CURRENTVIDEO;if(!v)return '<div class="card"><p class="muted">未选择视频</p></div>';
@@ -1014,7 +1040,7 @@ return '<div class="card"><h2><button class="ghost" onclick="go(\\'videos\\')">�
 pagesHtml+
 '<div class="row" style="align-items:stretch">'+(v.cover?'<div style="flex:0 0 220px"><img src="/api/cover?url='+encodeURIComponent(v.cover)+'" style="width:220px;border-radius:8px"></div>':'')+
 '<div style="flex:1;min-width:220px"><table><tr><th>来源</th><td>'+esc(v.source_name||'-')+'</td></tr><tr><th>视频ID</th><td>'+esc(vid)+'</td></tr><tr><th>状态</th><td>'+esc(v.status)+'</td></tr><tr><th>发布日期</th><td>'+esc(v.upload_date||'-')+'</td></tr><tr><th>时长</th><td>'+(v.duration?Math.round(v.duration/60)+' 分钟':'-')+'</td></tr><tr><th>同步时间</th><td>'+esc(v.created_at||'-')+'</td></tr></table>'+
-'<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">'+(orig?'<a class="btn-outline" target="_blank" rel="noreferrer" href="'+orig+'">打开原视频</a> ':'')+(isBili?'<button class="ghost" onclick="refreshDanmaku('+v.id+')">刷新弹幕</button> ':'')+'<button class="danger" onclick="delVideo('+v.id+')">删除视频</button></div></div></div></div>'}
+'<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">'+(orig?'<a class="btn-outline" target="_blank" rel="noreferrer" href="'+orig+'">打开原视频</a> ':'')+(isBili?'<button class="ghost" onclick="refreshDanmaku('+v.id+')">刷新弹幕</button> ':'')+'<button class="ghost" onclick="resetVideo('+v.id+')">重置同步</button> <button class="danger" onclick="delVideo('+v.id+')">删除视频</button></div></div></div></div>'}
 function renderChangelog(){const items=[
  ['2026-12-19','视频面板升级','封面图、服务端分页、按平台/源/状态筛选；视频详情页（B站/YouTube 内嵌播放、分P切换、刷新弹幕、打开原视频）'],
  ['2026-12-19','数据与任务','synced_items 增加封面/日期/时长；日志关联 job_id；任务队列显示结果摘要并可查看任务日志'],
@@ -1032,7 +1058,7 @@ async function delVideo(id){if(!(await confirmDialog('删除该视频？会删�
 async function cleanDB(code){const map={LOG:'logs',JOB:'jobs',ORPHAN:'orphan_files',ALL:'all'};const what=map[code];if(!what||!(await confirmDialog('确认清理？此操作不可撤销')))return;const d=await api('/api/db/clean',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({what:what})});toast(d.message||'完成');loadAll()}
 
 async function filterLogs(level){try{LOGS=(await api('/api/logs?limit=300'+(level?'&level='+encodeURIComponent(level):'')))||[];renderPage()}catch(e){toast('日志加载失败：'+e,'bad')}}
-async function loadAll(){const [s,j,f,src,l,ds]=await Promise.all([api('/api/settings'),api('/api/jobs'),api('/api/cloud-files'),api('/api/sources'),api('/api/logs'),api('/api/db/stats')]);ST=s||{};JOBS=j||[];FILES=f||[];SOURCES=src||[];LOGS=l||[];DBSTATS=ds||{};applyTheme();await loadVideos(VIDEOPAGE);renderPage()}
+async function loadAll(){const [s,j,f,src,l,ds,q]=await Promise.all([api('/api/settings'),api('/api/jobs'),api('/api/cloud-files'),api('/api/sources'),api('/api/logs'),api('/api/db/stats'),api('/api/queues')]);ST=s||{};JOBS=j||[];FILES=f||[];SOURCES=src||[];LOGS=l||[];DBSTATS=ds||{};QUEUES=q||{};applyTheme();await loadVideos(VIDEOPAGE);renderPage()}
 async function triggerSync(){document.getElementById('syncMsg').textContent='触发中...';const d=await api('/api/sync/trigger',{method:'POST'});document.getElementById('syncMsg').textContent=d.message||d.error||'';setTimeout(loadAll,800)}
 const SRC_HINTS={submission:'UP主投稿：填 UP主空间链接（space.bilibili.com/12345）或 mid 数字',favorite:'收藏夹：填收藏夹链接（.../favlist?fid=123）或 media_id 数字',watch_later:'稍后再看：无需填 ID，直接添加',collection:'合集：填含 mid 与 sid 的合集链接（space.bilibili.com/xxx/channel/collectiondetail?sid=yyy）',bangumi:'番剧：填 ss 号（如 ss12345）或番剧链接',youtube:'YouTube：填频道/播放列表/视频链接（自动取标题名称）',douyin:'抖音：填主页/视频链接',tiktok:'TikTok：填链接或用户名'};
 function updateSrcHint(){const t=document.getElementById('sType').value;const el=document.getElementById('srcHint');if(el)el.textContent=SRC_HINTS[t]||''}

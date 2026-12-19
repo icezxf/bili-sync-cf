@@ -151,3 +151,9 @@ CREATE TABLE IF NOT EXISTS submission_season_mapping (
   season_id INTEGER,
   updated_at TEXT
 );
+
+-- 面板删除源的云盘清理队列
+CREATE TABLE IF NOT EXISTS pending_source_deletions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER, name TEXT, type TEXT, rel_dir TEXT, created_at TEXT
+);

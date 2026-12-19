@@ -831,25 +831,34 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
     deleted = 0
     for row_id, key, title in to_delete:
         # 优先按 video_key 匹配，旧记录回退按 title 匹配
-        maps = d1_exec("SELECT id,remote_file_id,file_name,video_key FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?", (rel_dir, rel_dir + '/%')).get('result', [{}])[0].get('results', [])
+        maps = d1_exec("SELECT id,remote_file_id,file_name,remote_path,video_key FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?", (rel_dir, rel_dir + '/%')).get('result', [{}])[0].get('results', [])
         _vid = (key or '').split()[-1] if key else ''
         picked = [m for m in maps if m.get('video_key') and m.get('video_key') == _vid]
         if not picked:
             picked = [m for m in maps if not m.get('video_key') and title and title in (m.get('file_name') or '')]
-        fids = [m['remote_file_id'] for m in picked]
-        mapids = [m['id'] for m in picked]
-        if fids:
+        fids = [m.get('remote_file_id') for m in picked if m.get('remote_file_id')]
+        if picked:
             try:
-                cloud.remove(fids)
-                time.sleep(2)
-                for mid in mapids:
-                    d1_exec('DELETE FROM cloud_files WHERE id=?', (mid,))
+                if fids:
+                    cloud.remove(fids)
+                    time.sleep(2)
+                dirs = {m.get('remote_path') for m in picked if m.get('remote_path')}
+                for m in picked:
+                    d1_exec('DELETE FROM cloud_files WHERE id=?', (m.get('id'),))
+                    try:
+                        d1_exec('DELETE FROM danmaku_refresh WHERE item_key=?', (str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or ''),))
+                    except Exception:
+                        pass
+                for d in sorted(dirs, key=lambda x: len(str(x)), reverse=True):
+                    try:
+                        cloud.cleanup_empty_dirs(d)
+                    except Exception:
+                        pass
                 deleted += len(fids)
             except Exception as e:
                 log(f'删除源侧已下架视频失败 {title}: {e}')
         d1_exec('DELETE FROM synced_items WHERE id=?', (row_id,))
     if deleted:
-        cloud.cleanup_empty_dirs(rel_dir)
         log(f'源 {src["name"]} 扫描已删除：删除 {deleted} 个云盘文件')
         stats['deleted'] += deleted
 
@@ -2477,6 +2486,44 @@ def process_pending_danmaku(cloud):
             log(f'弹幕刷新失败 {bvid}: {e}')
 
 
+def process_pending_source_deletions(cloud):
+    """处理面板「删除视频源」：删除源目录下全部云盘文件（含 NFO/封面），清理空目录。"""
+    try:
+        d1_exec("CREATE TABLE IF NOT EXISTS pending_source_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, name TEXT, type TEXT, rel_dir TEXT, created_at TEXT)")
+        rows = (d1_exec('SELECT * FROM pending_source_deletions ORDER BY id').get('result') or [{}])[0].get('results') or []
+    except Exception as e:
+        log(f'读取源删除请求失败: {e}')
+        return 0
+    total = 0
+    for r in rows:
+        rel = (r.get('rel_dir') or '').strip()
+        try:
+            maps = []
+            if rel:
+                maps = (d1_exec('SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?', (rel, rel + '/%')).get('result') or [{}])[0].get('results') or []
+            fids = [m.get('remote_file_id') for m in maps if m.get('remote_file_id')]
+            if fids:
+                cloud.remove(fids)
+                time.sleep(1.5)
+            for m in maps:
+                d1_exec('DELETE FROM cloud_files WHERE id=?', (m.get('id'),))
+                try:
+                    d1_exec('DELETE FROM danmaku_refresh WHERE item_key=?', (str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or ''),))
+                except Exception:
+                    pass
+            if rel:
+                try:
+                    cloud.cleanup_empty_dirs(rel)
+                except Exception as e:
+                    log(f'清理源目录空目录失败 {rel}: {e}')
+            d1_exec('DELETE FROM pending_source_deletions WHERE id=?', (r.get('id'),))
+            total += len(fids)
+            log(f"源删除清理: {r.get('name') or rel} 删除云盘文件 {len(fids)} 个, 目录 {rel}")
+        except Exception as e:
+            log(f"源删除清理失败 {r.get('name') or rel}: {e}")
+    return total
+
+
 def process_pending_deletions(cloud):
     """处理面板「删除视频」请求：按 video_key（回退 title）删除云盘文件与映射。"""
     try:
@@ -2500,9 +2547,13 @@ def process_pending_deletions(cloud):
             if fids:
                 cloud.remove(fids)
                 time.sleep(1.5)
-                for m in maps:
-                    d1_exec('DELETE FROM cloud_files WHERE id=?', (m.get('id'),))
-            for d in dirs:
+            for m in maps:
+                d1_exec('DELETE FROM cloud_files WHERE id=?', (m.get('id'),))
+                try:
+                    d1_exec('DELETE FROM danmaku_refresh WHERE item_key=?', (str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or ''),))
+                except Exception:
+                    pass
+            for d in sorted([x for x in dirs if x], key=lambda x: len(str(x)), reverse=True):
                 try:
                     cloud.cleanup_empty_dirs(d)
                 except Exception:
@@ -2524,6 +2575,10 @@ def main():
     cloud = Cloud139(auth, proxy=(SETTINGS.get('network_proxy') or None))
     ensure_danmaku_refresh_table()
     stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
+    try:
+        stats['deleted'] += process_pending_source_deletions(cloud)
+    except Exception as _e:
+        log(f'处理源删除请求失败: {_e}')
     try:
         stats['deleted'] += process_pending_deletions(cloud)
     except Exception as _e:

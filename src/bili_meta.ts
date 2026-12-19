@@ -155,12 +155,15 @@ export async function searchBili(type: string, keyword: string, cookie = ''): Pr
       const qs2 = encWbi({ keyword, page: 1, page_size: 20 }, imgKey, subKey);
       const j2 = await biliApi('/x/web-interface/search/all/v2?' + qs2, cookie);
       const groups = j2?.data?.result || [];
-      const g = groups.find((x: any) => x && x.result_type === 'media_bangumi');
-      if (g && Array.isArray(g.data) && g.data.length) arr = g.data;
+      const merged: any[] = [];
+      for (const g of groups) {
+        if (g && (g.result_type === 'media_bangumi' || g.result_type === 'media_ft') && Array.isArray(g.data)) merged.push(...g.data);
+      }
+      if (merged.length) arr = merged;
     } catch {}
   }
   if (type === 'bangumi') {
-    return arr.map((x: any) => ({ ssid: x.season_id, name: String(x.title || '').replace(/<[^>]+>/g, ''), cover: x.cover || '', eps: x.ep_size || 0, desc: String(x.desc || '').slice(0, 120) }));
+    return arr.map((x: any) => ({ ssid: x.season_id || x.media_id, name: String(x.title || '').replace(/<[^>]+>/g, ''), cover: x.cover || '', eps: x.ep_size || 0, desc: String(x.desc || '').slice(0, 120) }));
   }
   return arr.map((x: any) => ({ mid: x.mid, name: x.uname || '', face: x.upic || '', fans: x.fans || 0, videos: x.videos || 0, sign: String(x.usign || '').slice(0, 80) }));
 }

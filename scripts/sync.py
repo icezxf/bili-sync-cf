@@ -302,9 +302,10 @@ def save_archive_to_d1(src_id, archive_path, titles=None):
 
 def fix_single_page_names(out):
     """单P视频的 yt-dlp 命名会得到 PNA.<title>（playlist_index=NA），
-    对齐 bili-sync-up：单P应该用 page_name 模板重命名。"""
+    对齐 bili-sync-up：单P应该用 page_name 模板重命名（含 time_format 日期格式）。"""
     import re
     tpl = (SETTINGS.get('page_name') or '{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}').strip()
+    time_fmt = SETTINGS.get('time_format') or '%Y-%m-%d'
     for jf in list(out.rglob('*.info.json')):
         try:
             info = json.loads(jf.read_text(encoding='utf-8'))
@@ -313,12 +314,22 @@ def fix_single_page_names(out):
         if info.get('playlist_index') not in (None, '', 'NA'):
             continue
         def repl(m):
-            base = m.group(1).strip().split('|')[0].strip()
+            raw = m.group(1).strip()
+            parts = raw.split('|', 1)
+            base = parts[0].strip()
+            fmt = parts[1].strip() if len(parts) > 1 and parts[1].strip() else None
+            if base in ('pubtime', 'fav_time'):
+                raw_date = str(info.get('upload_date') or '')
+                f = fmt or time_fmt
+                try:
+                    import datetime as _d
+                    return _d.datetime.strptime(raw_date, '%Y%m%d').strftime(f)
+                except Exception:
+                    return raw_date
             val = {
                 'upper_name': info.get('uploader') or info.get('channel') or '',
                 'title': info.get('title') or '',
                 'show_title': info.get('title') or '',
-                'pubtime': info.get('upload_date') or '',
                 'bvid': info.get('id') or '',
             }.get(base, '')
             return str(val)
@@ -334,6 +345,99 @@ def fix_single_page_names(out):
                     f.rename(f.with_name(new_base + suffix))
                 except Exception:
                     pass
+
+
+def ai_rename_videos(src, out):
+    """按 AI 重命名设置（ai_rename_enabled + 源 ai_rename）调用 OpenAI 兼容接口给视频改名。
+    简化对齐 bili-sync-up：返回 JSON 数组，取第一个名字重命名视频及附属文件。"""
+    if not SETTINGS.get('ai_rename_enabled') or not src.get('ai_rename'):
+        return
+    if requests is None:
+        return
+    provider = (SETTINGS.get('ai_provider') or 'deepseek').strip()
+    if provider == 'deepseek_web':
+        log('AI重命名跳过: deepseek_web 方式未实现，请用 deepseek/custom（OpenAI 兼容）')
+        return
+    api_key = (SETTINGS.get('ai_api_key') or '').strip()
+    if not api_key:
+        log('AI重命名跳过: 未配置 API Key')
+        return
+    base_url = (SETTINGS.get('ai_base_url') or 'https://api.deepseek.com/v1').rstrip('/')
+    model = (SETTINGS.get('ai_model') or 'deepseek-chat').strip()
+    try:
+        timeout = float(SETTINGS.get('ai_timeout') or 60)
+    except Exception:
+        timeout = 60
+    prompt_cfg = (src.get('ai_rename_prompt') or '').strip() or (SETTINGS.get('ai_video_prompt') or '').strip()
+    import re
+    for jf in list(out.rglob('*.info.json')):
+        try:
+            info = json.loads(jf.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        title = info.get('title') or ''
+        uploader = info.get('uploader') or info.get('channel') or ''
+        desc = (info.get('description') or '')[:800]
+        user = (prompt_cfg + '\n\n' if prompt_cfg else '') + (
+            f'视频标题：{title}\nUP主：{uploader}\n简介：{desc}\n\n'
+            '请生成一个新的视频文件名（不带扩展名），只返回 JSON 字符串数组，例如 ["新标题"]，不要解释。')
+        body = {
+            'model': model,
+            'messages': [
+                {'role': 'system', 'content': '你是文件命名助手，只返回 JSON 数组，不要解释。'},
+                {'role': 'user', 'content': user},
+            ],
+            'temperature': 0.1,
+            'max_tokens': 300,
+        }
+        try:
+            r = requests.post(base_url + '/chat/completions', json=body,
+                              headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
+                              timeout=timeout)
+            if r.status_code // 100 != 2:
+                log(f'AI重命名请求失败: HTTP {r.status_code} {r.text[:120]}')
+                continue
+            content = (((r.json() or {}).get('choices') or [{}])[0].get('message') or {}).get('content') or ''
+        except Exception as e:
+            log(f'AI重命名失败: {e}')
+            continue
+        names = []
+        try:
+            v = json.loads(content)
+            if isinstance(v, list) and v:
+                names = [str(x) for x in v]
+            elif isinstance(v, str):
+                names = [v]
+        except Exception:
+            m = re.search(r'\[.*?\]', content, re.S)
+            if m:
+                try:
+                    v = json.loads(m.group(0))
+                    if isinstance(v, list) and v:
+                        names = [str(x) for x in v]
+                except Exception:
+                    pass
+            if not names and content.strip():
+                names = [content.strip().splitlines()[0]]
+        if not names:
+            log('AI重命名失败: 无法解析返回')
+            continue
+        new_base = re.sub(r'[\\/:*?"<>|\r\n]+', '_', names[0]).strip().strip('.')[:150]
+        if not new_base:
+            continue
+        old_base = jf.name[:-len('.info.json')]
+        if new_base == old_base:
+            continue
+        info['title'] = new_base
+        try:
+            for f in list(jf.parent.iterdir()):
+                if f.name == old_base or f.name.startswith(old_base + '.'):
+                    f.rename(f.with_name(new_base + f.name[len(old_base):]))
+            # 重命名后写回 info.json
+            (jf.parent / (new_base + '.info.json')).write_text(json.dumps(info, ensure_ascii=False), encoding='utf-8')
+            log(f'AI重命名: {old_base[:30]} -> {new_base[:40]}')
+        except Exception as e:
+            log(f'AI重命名文件失败: {e}')
 
 
 def generate_nfo_and_covers(local_dir, src=None):
@@ -514,7 +618,7 @@ def src_credential(src, platform):
 
 def template_to_ytdlp(tpl):
     """把 bili-sync-up 的 {{变量}} 模板转成 yt-dlp 的 %(字段)s 输出模板。
-    支持的变量与 yt-dlp 元数据字段映射；不支持的保持文件名安全。"""
+    支持 {{pubtime|%Y-%m-%d}} 日期格式（未指定时用 time_format 设置）。"""
     if not tpl:
         return '%(title)s.%(ext)s'
     mapping = {
@@ -522,8 +626,6 @@ def template_to_ytdlp(tpl):
         'title': '%(title)s',
         'show_title': '%(title)s',
         'bvid': '%(id)s',
-        'pubtime': '%(upload_date)s',
-        'fav_time': '%(upload_date)s',
         'pid_pad': '%(playlist_index)02d',
         'ptitle': '%(title)s',
         'season_pad': '01',
@@ -532,14 +634,16 @@ def template_to_ytdlp(tpl):
     }
     import re
     def repl(m):
-        var = m.group(1).strip()
-        # 处理 {{pubtime|格式}}：yt-dlp 的 upload_date 已是 YYYYMMDD，
-        # 若格式含 %Y%m%d 直接用；%Y-%m-%d 等需后处理，这里简化用 upload_date
-        base = var.split('|')[0]
+        raw = m.group(1).strip()
+        parts = raw.split('|', 1)
+        base = parts[0].strip()
+        fmt = parts[1].strip() if len(parts) > 1 and parts[1].strip() else None
+        if base in ('pubtime', 'fav_time'):
+            f = fmt or (SETTINGS.get('time_format') or '%Y-%m-%d')
+            return f'%(upload_date>{f})s'
         return mapping.get(base, '')
     t = re.sub(r'\{\{([^}]+)\}\}', repl, tpl)
     t = t.replace('//', '/').strip('/')
-    # 清理路径非法字符由 yt-dlp --restrict-filenames 处理
     return t + '.%(ext)s'
 
 
@@ -616,6 +720,30 @@ def ytdlp_cmd(src, out, platform, fmt):
            '-f', fmt,
            '--download-archive', str(archive),
            '-o', str(out / out_tpl)]
+    # 风控/限速/并发/批量设置（对齐 bili-sync-up 配置）
+    _rl = str(SETTINGS.get('rate_limit') or '').strip()
+    if _rl:
+        cmd += ['--limit-rate', _rl]
+    if SETTINGS.get('parallel_download_enabled'):
+        try:
+            _thr = int(SETTINGS.get('parallel_download_threads') or 1)
+            if _thr > 1:
+                cmd += ['--concurrent-fragments', str(_thr)]
+        except Exception:
+            pass
+    try:
+        _brd = float(SETTINGS.get('base_request_delay') or 0) / 1000.0
+        if _brd > 0:
+            cmd += ['--sleep-requests', str(_brd)]
+    except Exception:
+        pass
+    if SETTINGS.get('enable_batch_processing'):
+        try:
+            _bs = int(SETTINGS.get('batch_size') or 0)
+            if _bs > 0:
+                cmd += ['--max-downloads', str(_bs)]
+        except Exception:
+            pass
     # 下载选项（对齐 bili-sync-up 的源级开关，B站/外源通用）
     sub_lang = (src.get('subtitle_language') or src.get('ai_subtitle_language') or '').strip()
     if src.get('download_subtitle', 1):
@@ -697,6 +825,140 @@ def ytdlp_cmd(src, out, platform, fmt):
     return cmd
 
 
+# ==================== 推送通知（对齐 bili-sync-up） ====================
+import datetime as _dt
+
+
+def _notify_post(url, *, json_body=None, data=None, headers=None, timeout=25):
+    if requests is None:
+        raise RuntimeError('requests 未安装')
+    last = None
+    for k in range(3):
+        try:
+            proxies = None
+            r = requests.post(url, json=json_body, data=data, headers=headers or {}, timeout=timeout, proxies=proxies)
+            if r.status_code // 100 == 2:
+                return r
+            last = RuntimeError(f'HTTP {r.status_code} {r.text[:150]}')
+        except Exception as e:
+            last = e
+        time.sleep(2 * (k + 1))
+    raise last
+
+
+def send_notification(title, content, event='cloud_changes'):
+    """按设置里的 notify_channel 发送通知；渠道/载荷对齐 bili-sync-up。"""
+    if requests is None:
+        return
+    channel = (SETTINGS.get('notify_channel') or 'none').strip()
+    if channel in ('', 'none'):
+        return
+    try:
+        if channel == 'serverchan':
+            key = (SETTINGS.get('serverchan_key') or '').strip()
+            if not key:
+                log('通知: Server酱未配置 SendKey'); return
+            r = _notify_post(f'https://sctapi.ftqq.com/{key}.send', json_body={'title': title, 'desp': content})
+            log('通知: Server酱发送成功' if r.status_code // 100 == 2 else '通知: Server酱失败')
+        elif channel == 'serverchan3':
+            uid = str(SETTINGS.get('serverchan3_uid') or '').strip()
+            sk = (SETTINGS.get('serverchan3_sendkey') or '').strip()
+            if not uid or not sk:
+                log('通知: Server酱3未配置 UID/SendKey'); return
+            r = _notify_post(f'https://{uid}.push.ft07.com/send/{sk}.send', json_body={'title': title, 'desp': content})
+            log('通知: Server酱3发送成功' if r.status_code // 100 == 2 else '通知: Server酱3失败')
+        elif channel == 'wecom':
+            url = (SETTINGS.get('wecom_webhook') or '').strip()
+            if not url:
+                log('通知: 企业微信未配置 Webhook'); return
+            mention_all = bool(SETTINGS.get('wecom_mention_all'))
+            ml = SETTINGS.get('wecom_mentioned_list') or ''
+            if isinstance(ml, str):
+                ml = [x.strip() for x in ml.split(',') if x.strip()]
+            elif not isinstance(ml, list):
+                ml = []
+            body = {}
+            msgtype = (SETTINGS.get('wecom_msgtype') or 'markdown').strip()
+            if msgtype == 'text':
+                body = {'msgtype': 'text', 'text': {'content': f'{title}\n\n{content}',
+                        'mentioned_list': ['@all'] if mention_all else ml}}
+            else:
+                body = {'msgtype': 'markdown', 'markdown': {'content': f'# {title}\n\n{content}'}}
+                if mention_all:
+                    body['markdown']['content'] += '\n<@all>'
+            r = _notify_post(url, json_body=body)
+            try:
+                j = r.json()
+                ok = j.get('errcode') == 0
+            except Exception:
+                ok = r.status_code // 100 == 2
+            log('通知: 企业微信发送成功' if ok else '通知: 企业微信失败')
+        elif channel == 'webhook':
+            url = (SETTINGS.get('webhook_url') or '').strip()
+            if not url:
+                log('通知: Webhook 未配置 URL'); return
+            headers = {'Content-Type': 'application/json'}
+            bearer = (SETTINGS.get('webhook_bearer') or '').strip()
+            if bearer:
+                headers['Authorization'] = f'Bearer {bearer}'
+            ch = SETTINGS.get('webhook_custom_headers') or ''
+            if isinstance(ch, str):
+                for line in ch.splitlines():
+                    if ':' in line:
+                        k, v = line.split(':', 1)
+                        headers[k.strip()] = v.strip()
+            sent_at = _dt.datetime.now().astimezone().isoformat(timespec='seconds')
+            payload = {'source': 'bili-sync', 'title': title, 'content': content,
+                       'channel': 'webhook', 'event': event, 'sent_at': sent_at}
+            body = None
+            cust = SETTINGS.get('webhook_body') or ''
+            if isinstance(cust, str) and cust.strip():
+                body = cust.replace('{{title}}', title).replace('{{content}}', content).replace('{{event}}', event)
+                r = _notify_post(url, data=body.encode('utf-8'), headers=headers)
+            else:
+                r = _notify_post(url, json_body=payload, headers=headers)
+            log('通知: Webhook 发送成功' if r.status_code // 100 == 2 else '通知: Webhook 失败')
+        elif channel == 'wecom_test' or channel == 'none':
+            pass
+    except Exception as e:
+        log(f'通知发送失败({channel}): {e}')
+
+
+def _format_scan_notification(stats, duration_sec, source_count, new_videos):
+    lines = [
+        '📊 **扫描摘要**',
+        f'- 扫描视频源: {source_count}个',
+        f'- 新增视频: {new_videos}个',
+        f'- 扫描耗时: {max(0.0, duration_sec)/60.0:.1f}分钟',
+    ]
+    if new_videos > 0:
+        lines.append('')
+        lines.append('📹 **新增视频详情**')
+        for v in (stats.get('video_titles') or [])[:30]:
+            lines.append(f'- {v}')
+        if len(stats.get('video_titles') or []) > 30:
+            lines.append(f'...还有 {len(stats["video_titles"]) - 30} 个')
+    return 'Bili Sync 扫描完成', '\n'.join(lines)
+
+
+def _format_cloud_changes_notification(stats):
+    lines = []
+    up = stats.get('uploaded', 0)
+    de = stats.get('deleted', 0)
+    if up:
+        lines.append(f'- 上传文件: {up} 个')
+    if de:
+        lines.append(f'- 删除云盘文件: {de} 个')
+    if stats.get('videos'):
+        lines.append('- 涉及视频源: ' + '、'.join(stats['videos'][:10]))
+    if stats.get('video_titles'):
+        lines.append('')
+        lines.append('📹 视频:')
+        for v in stats['video_titles'][:20]:
+            lines.append(f'- {v}')
+    return '☁️ 移动云盘变化', '\n'.join(lines)
+
+
 def main():
     auth = SETTINGS.get('mobile139_auth')
     enabled = SETTINGS.get('mobile139_enabled')
@@ -704,12 +966,24 @@ def main():
     if not enabled or not auth:
         log('云盘未启用或未配置凭据，跳过'); return
     cloud = Cloud139(auth, proxy=(SETTINGS.get('network_proxy') or None))
-    stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': []}
+    stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
 
+    _start_t = time.time()
+    _new_videos = 0
+    _first_source = True
     for src in SOURCES:
         url = src.get('source_id') or ''
         if not url:
             continue
+        if not _first_source:
+            try:
+                _dk = 'submission_source_delay' if src.get('type') == 'submission' else 'source_delay'
+                _delay = min(float(SETTINGS.get(_dk) or 0), 600.0)
+            except Exception:
+                _delay = 0.0
+            if _delay > 0:
+                time.sleep(_delay)
+        _first_source = False
         log(f"处理源: {src['name']} ({url})")
         platform = platform_of(src)
         # 扫描源侧已删除（对齐 bili-sync-up 的 scan_deleted_videos）
@@ -724,7 +998,21 @@ def main():
             log(f'质量格式: {fmt[:80]}')
             cmd = ytdlp_cmd(src, out, platform, fmt)
             log(f"yt-dlp: {' '.join(cmd[:6])}... ({len(cmd)} args)")
-            _r = subprocess.run(cmd, timeout=int(SETTINGS.get('timeout') or 1800), capture_output=True, text=True)
+            _attempts = 3 if SETTINGS.get('enable_auto_backoff') else 1
+            try:
+                _base = float(SETTINGS.get('auto_backoff_base_seconds') or 1)
+                _mult = float(SETTINGS.get('max_delay_multiplier') or 5)
+            except Exception:
+                _base, _mult = 1.0, 5.0
+            _r = None
+            for _att in range(1, _attempts + 1):
+                _r = subprocess.run(cmd, timeout=int(SETTINGS.get('timeout') or 1800), capture_output=True, text=True)
+                if _r.returncode == 0:
+                    break
+                if _att < _attempts:
+                    _wait = min(_base * (2 ** (_att - 1)), _base * max(1.0, _mult))
+                    log(f'yt-dlp 失败(第{_att}次)，{_wait:.0f}s 后重试')
+                    time.sleep(_wait)
             if _r.returncode != 0:
                 _err = (_r.stderr or '')[-3000:]
                 _out = (_r.stdout or '')[-500:]
@@ -742,10 +1030,14 @@ def main():
                     _info = json.loads(_jf.read_text(encoding='utf-8'))
                     if _info.get('id'):
                         archive_titles[str(_info['id'])] = _info.get('title') or ''
+                        stats['video_titles'].append(_info.get('title') or str(_info['id']))
                 except Exception:
                     pass
+            _new_videos += len(archive_titles)
             # 单P命名对齐 page_name 模板（yt-dlp 单P会得到 PNA.xxx）
             fix_single_page_names(out)
+            # AI重命名（源级 ai_rename + 全局 ai_rename_enabled）
+            ai_rename_videos(src, out)
             # 生成 NFO + 规范封面命名（对齐 bili-sync-up 的附属文件）
             generate_nfo_and_covers(out, src)
             # 下载B站弹幕并转ASS（对齐 bili-sync-up 的 danmaku 功能）
@@ -808,6 +1100,19 @@ def main():
     stats['logs'] = LOG_LINES
     json.dump(stats, open('sync_result.json', 'w'), ensure_ascii=False)
     log(f'完成: {stats}')
+
+    # ===== 推送通知：扫描完成（按开关+阈值）与云盘变化汇总（有变化就发）=====
+    try:
+        if SETTINGS.get('notify_channel_enabled') and (SETTINGS.get('notify_channel') or 'none') != 'none':
+            threshold = int(SETTINGS.get('notify_min_videos') or 1)
+            if _new_videos >= threshold:
+                title, content = _format_scan_notification(stats, time.time() - _start_t, len(SOURCES), _new_videos)
+                send_notification(title, content, 'scan_completion')
+        if stats.get('uploaded', 0) > 0 or stats.get('deleted', 0) > 0:
+            title, content = _format_cloud_changes_notification(stats)
+            send_notification(title, content, 'cloud_changes')
+    except Exception as e:
+        log(f'通知处理失败: {e}')
 
 
 if __name__ == '__main__':

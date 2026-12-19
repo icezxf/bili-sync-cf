@@ -579,11 +579,14 @@ def quality_to_format():
     vsel = '/'.join(vparts)
     # 音频选择器
     aparts = []
+    amin = SETTINGS.get('audio_min_quality') or '64k'
+    abmin = {'64k': 64, '128k': 128, '192k': 192, '320k': 320}.get(str(amin), 64)
     if not no_hires:
         aparts.append('bestaudio[acodec=flac]/bestaudio[acodec^=mp4a]')
     abitrate = {'hires': 0, '320k': 320, '192k': 192, '128k': 128, '64k': 64}.get(str(amax), 0)
     if abitrate:
-        aparts.append(f'bestaudio[abr<={abitrate}]')
+        aparts.append(f'bestaudio[abr<={abitrate}][abr>={abmin}]')
+    aparts.append(f'bestaudio[abr>={abmin}]')
     aparts.append('bestaudio')
     asel = '/'.join(dict.fromkeys(aparts))
     return f'{vsel}+{asel}/best'
@@ -616,6 +619,9 @@ def ytdlp_cmd(src, out, platform, fmt):
            '--download-archive', str(archive),
            '-o', str(out / out_tpl)]
     # 风控/限速/并发/批量设置（对齐 bili-sync-up 配置）
+    _ffp = str(SETTINGS.get('ffmpeg_path') or '').strip()
+    if _ffp:
+        cmd += ['--ffmpeg-location', _ffp]
     _rl = str(SETTINGS.get('rate_limit') or '').strip()
     if _rl:
         cmd += ['--limit-rate', _rl]
@@ -637,6 +643,9 @@ def ytdlp_cmd(src, out, platform, fmt):
             _bs = int(SETTINGS.get('batch_size') or 0)
             if _bs > 0:
                 cmd += ['--max-downloads', str(_bs)]
+            _bdelay = float(SETTINGS.get('batch_delay_seconds') or 0)
+            if _bdelay > 0:
+                cmd += ['--sleep-interval', str(_bdelay)]
         except Exception:
             pass
     if SETTINGS.get('parallel_download_use_aria2'):
@@ -676,6 +685,10 @@ def ytdlp_cmd(src, out, platform, fmt):
     blws = [k.strip() for k in bl.split(',') if k.strip()]
     if blws:
         filters += [f'title!?=~(?i){k}' for k in blws]
+    wl = (src.get('whitelist_keywords') or '').strip()
+    wlws = [k.strip() for k in wl.split(',') if k.strip()]
+    if wlws:
+        filters.append('title?=~(?i)(' + '|'.join(wlws) + ')')
     pa = (src.get('published_after') or '').strip()
     pb = (src.get('published_before') or '').strip()
     if pa:

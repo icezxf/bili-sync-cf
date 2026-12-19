@@ -3566,7 +3566,12 @@ def main():
     enabled = SETTINGS.get('mobile139_enabled')
     remote_root = SETTINGS.get('mobile139_remote_root') or ''
     if not enabled or not auth:
-        log('云盘未启用或未配置凭据，跳过'); return
+        log('云盘未启用或未配置凭据，跳过')
+        try:
+            send_notification('Bili Sync 跳过同步', '移动云盘未启用或未配置凭据，本轮未执行同步', 'workflow_end')
+        except Exception:
+            pass
+        return
     cloud = Cloud139(auth, proxy=(SETTINGS.get('network_proxy') or None))
     _set_job_progress('准备同步')
     ensure_danmaku_refresh_table()

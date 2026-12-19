@@ -44,3 +44,27 @@ for line in (result.get('logs') or []):
     d1("INSERT INTO sync_logs(level,job_id,message,created_at) VALUES(?,?,?,?)",
        ['info', jid, str(line)[:2000], time.strftime('%Y-%m-%d %H:%M:%S')])
 print('report done, logs:', len(result.get('logs') or []))
+
+# ===== 工作流结束通知（无论成功/失败/无任务，都发一次）=====
+try:
+    import sys as _sys
+    _sys.path.insert(0, 'scripts')
+    import sync as _sync
+    _sync.SETTINGS = {r['key']: _sync._parse(r['value']) for r in (d1("SELECT key,value FROM settings", []) or {}).get('result', [{}])[0].get('results', [])}
+    _ch = str(_sync.SETTINGS.get('notify_channel') or _sync.SETTINGS.get('active_channel') or 'none').strip()
+    if _ch and _ch != 'none':
+        _ok = status == 'success'
+        _title = ('✅ 同步完成' if _ok else '❌ 同步失败') + ' (Bili Sync CF)'
+        _lines = [
+            f"状态: {status}",
+            f"任务ID: {jid if jid is not None else '-'}",
+            f"上传: {result.get('uploaded', 0)}",
+            f"删除: {result.get('deleted', 0)}",
+            f"失败: {result.get('failed', 0)}",
+            f"日志: {len(result.get('logs') or [])} 行",
+        ]
+        if result.get('error'):
+            _lines.append(f"错误: {str(result.get('error'))[:300]}")
+        _sync.send_notification(_title, '\n'.join(_lines), 'workflow_end')
+except Exception as _e:
+    print('workflow end notification failed:', _e)

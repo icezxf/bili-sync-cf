@@ -1561,6 +1561,67 @@ def normalize_source_url(src):
     return url
 
 
+def _bangumi_preview_exclude_items(url):
+    """返回需要从 yt-dlp 番剧播放列表排除的 1-based 索引列表（预告 section_type=1）。
+    依赖 B站 API；失败返回 []，不影响正常下载。"""
+    import re as _re_b
+    m = _re_b.search(r'/ss(\d+)', str(url or ''))
+    if not m:
+        return []
+    sid = m.group(1)
+    try:
+        # yt-dlp 枚举顺序来源：pgc/web/season/section main_section.episodes
+        j = _bili_http_get(f'https://api.bilibili.com/pgc/web/season/section?season_id={sid}').json()
+        eps = (((j.get('result') or {}).get('main_section') or {}).get('episodes') or [])
+        if not eps:
+            return []
+        v = _bili_http_get(f'https://api.bilibili.com/pgc/view/web/season?season_id={sid}').json()
+        d = v.get('result') or v.get('data') or {}
+        pids = set()
+        def _scan(lst):
+            if not isinstance(lst, list):
+                return
+            for ep in lst:
+                if not isinstance(ep, dict):
+                    continue
+                try:
+                    if int(ep.get('section_type') or 0) == 1 and ep.get('id') is not None:
+                        pids.add(str(ep.get('id')))
+                except Exception:
+                    pass
+                for k in ('episodes', 'section'):
+                    if isinstance(ep.get(k), list):
+                        _scan(ep.get(k))
+        _scan(d.get('episodes'))
+        for sec in (d.get('section') or []):
+            if isinstance(sec, dict):
+                _scan(sec.get('episodes'))
+        ms = d.get('main_section')
+        if isinstance(ms, dict):
+            _scan(ms.get('episodes'))
+        if not pids:
+            return []
+        return [i + 1 for i, ep in enumerate(eps) if isinstance(ep, dict) and str(ep.get('id')) in pids]
+    except Exception:
+        return []
+
+
+def _compress_index_ranges(idxs, total):
+    keep = [i for i in range(1, total + 1) if i not in set(idxs)]
+    if not keep:
+        return ''
+    parts = []
+    start = prev = keep[0]
+    for x in keep[1:]:
+        if x == prev + 1:
+            prev = x
+            continue
+        parts.append(f'{start}-{prev}' if start != prev else str(start))
+        start = prev = x
+    parts.append(f'{start}-{prev}' if start != prev else str(start))
+    return ','.join(parts)
+
+
 def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     """构造 yt-dlp 命令，带凭证/增量/参数。"""
     url = normalize_source_url(src)
@@ -1816,6 +1877,31 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     if extra:
         cmd += extra.split()
     urls = [url]
+    _sel_prev_raw = src.get('selected_seasons')
+    _has_sel_prev = False
+    if _sel_prev_raw:
+        if isinstance(_sel_prev_raw, list):
+            _has_sel_prev = len(_sel_prev_raw) > 0
+        elif isinstance(_sel_prev_raw, str):
+            _has_sel_prev = _sel_prev_raw.strip() not in ('', '[]')
+    if (src.get('type') == 'bangumi' and SETTINGS.get('skip_bangumi_preview', True)
+            and not src.get('download_all_seasons') and not _has_sel_prev
+            and len(urls) == 1 and '/ss' in str(url or '')):
+        try:
+            _prev_idx = _bangumi_preview_exclude_items(url)
+            if _prev_idx:
+                _total = 1
+                _m_ss = __import__('re').search(r'/ss(\d+)', str(url or ''))
+                if _m_ss:
+                    _jsec = _bili_http_get(f'https://api.bilibili.com/pgc/web/season/section?season_id={_m_ss.group(1)}').json()
+                    _total = len((((_jsec.get('result') or {}).get('main_section') or {}).get('episodes') or []))
+                if _total and _total > 0:
+                    _items = _compress_index_ranges(_prev_idx, _total)
+                    if _items:
+                        cmd += ['--playlist-items', _items]
+                        log(f'番剧预告跳过(下载前): 排除索引 {_prev_idx}')
+        except Exception as _e_prev:
+            log(f'番剧预告索引计算失败(下载后仍会过滤): {_e_prev}')
     if src.get('type') == 'bangumi':
         import re as _re
         sel = []

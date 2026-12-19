@@ -557,6 +557,82 @@ def bili_cookie_str():
             parts.append(f'{name}={v}')
     return '; '.join(parts)
 
+_WBI_KEY_CACHE = {}
+_CHARGE_CACHE = {}
+
+
+def _bili_http_get(url, timeout=20):
+    """用当前 Cookie/代理请求 B站 API。"""
+    if requests is None:
+        raise RuntimeError('requests 未安装')
+    hd = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36',
+        'Referer': 'https://www.bilibili.com/',
+    }
+    ck = bili_cookie_str()
+    if ck:
+        hd['Cookie'] = ck
+    px = SETTINGS.get('network_proxy') or None
+    return requests.get(url, headers=hd, proxies={'http': px, 'https': px} if px else None, timeout=timeout)
+
+
+def _wbi_signed_url(path, params):
+    from urllib.parse import urlencode, quote
+    if 'key' not in _WBI_KEY_CACHE:
+        j = _bili_http_get('https://api.bilibili.com/x/web-interface/nav').json()
+        wi = (j.get('data') or {}).get('wbi_img') or {}
+        raw = (wi.get('img_url', '').rsplit('/', 1)[-1].split('.')[0]
+               + wi.get('sub_url', '').rsplit('/', 1)[-1].split('.')[0])
+        tab = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19,
+               29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+               22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52]
+        _WBI_KEY_CACHE['key'] = ''.join(raw[i] for i in tab if i < len(raw))[:32]
+    p = {k: v for k, v in params.items() if v is not None and v != ''}
+    p['wts'] = int(time.time())
+    q = urlencode(sorted(p.items()), quote_via=quote)
+    w_rid = md5(q + _WBI_KEY_CACHE['key'])
+    return f'https://api.bilibili.com{path}?{q}&w_rid={w_rid}'
+
+
+def fetch_dynamic_videos(mid, limit=100):
+    """通过 B站动态 API 枚举 UP主投稿视频 BVID（use_dynamic_api）。"""
+    out = []
+    seen = set()
+    offset = ''
+    for _page in range(8):
+        j = _bili_http_get(_wbi_signed_url('/x/polymer/web-dynamic/v1/feed/space',
+                                            {'host_mid': str(mid), 'offset': offset, 'type': 'video'})).json()
+        data = j.get('data') or {}
+        for it in (data.get('items') or []):
+            bvid = ((((it.get('modules') or {}).get('module_dynamic') or {}).get('major') or {})
+                    .get('archive') or {}).get('bvid')
+            if bvid and bvid not in seen:
+                seen.add(bvid)
+                out.append(bvid)
+        if len(out) >= limit:
+            break
+        offset = data.get('offset') or ''
+        if not data.get('has_more') or not offset:
+            break
+        time.sleep(0.4)
+    return out[:limit]
+
+
+def _is_charge_video(bvid):
+    """检查 B站视频是否为充电专享（is_upower_exclusive）。失败按非充电处理。"""
+    if bvid in _CHARGE_CACHE:
+        return _CHARGE_CACHE[bvid]
+    v = False
+    try:
+        j = _bili_http_get('https://api.bilibili.com/x/web-interface/view?bvid=' + bvid).json()
+        d = j.get('data') or {}
+        v = bool(d.get('is_upower_exclusive') or d.get('is_upower_play'))
+    except Exception:
+        v = False
+    _CHARGE_CACHE[bvid] = v
+    return v
+
+
 def src_credential(src, platform):
     """取该源专用凭证，没有则用全局设置。"""
     prop = src.get('property') or {}
@@ -742,6 +818,8 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
         page_tpl = SETTINGS['collection_unified_name'].strip()
     elif is_list and src.get('type') != 'watch_later':
         page_tpl = (SETTINGS.get('multi_page_name') or 'P{{pid_pad}}.{{ptitle}}').strip()
+    if src.get('collection_aggregate_enabled') and src.get('type') == 'collection' and not src.get('flat_folder'):
+        video_tpl = '{{upper_name}}/{{upper_name}}合集/{{title}}'
     out_tpl = template_to_ytdlp(f'{video_tpl}/{page_tpl}')
     cmd = ['yt-dlp', '--no-warnings', '--no-playlist' if not is_list else '--yes-playlist',
            '-f', fmt,
@@ -749,6 +827,13 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
            '-o', str(out / out_tpl)]
     if SETTINGS.get('enable_incremental_fetch', True) and is_list:
         cmd += ['--break-on-existing']
+    if is_list and platform == 'B站':
+        try:
+            _scan_batch = int(SETTINGS.get('submission_scan_batch_size') or 0)
+        except Exception:
+            _scan_batch = 0
+        if _scan_batch > 0:
+            cmd += ['--max-downloads', str(_scan_batch)]
     # 风控/限速/并发/批量设置（对齐 bili-sync-up 配置）
     _ffp = str(SETTINGS.get('ffmpeg_path') or '').strip()
     if _ffp:
@@ -1510,9 +1595,10 @@ def refresh_danmaku_due(cloud):
                 log(f'弹幕更新上传失败 {bvid} P{page}: {e}')
 
 
-def _parallel_download(cmd, archive_path, platform, conc, timeout):
+def _parallel_download(cmd, archive_path, platform, conc, timeout, src=None, entries_override=None):
     """按 concurrent_video 并发下载播放列表里的多个视频（B站/YouTube）。
-    返回 True 表示已在本函数内完成/枚举成功；False 回退普通单进程 yt-dlp。"""
+    返回 True 表示已在本函数内完成/枚举成功；False 回退普通单进程 yt-dlp。
+    src 用于充电视频过滤；entries_override 用于动态API枚举的条目。"""
     import re as _re
     from concurrent.futures import ThreadPoolExecutor as _TPE
     url = cmd[-1]
@@ -1538,32 +1624,52 @@ def _parallel_download(cmd, archive_path, platform, conc, timeout):
             continue
         enum.append(t)
         i += 1
-    enum += ['--print', '%(extractor_key)s\t%(id)s', url]
-    log('并发下载: 枚举播放列表...')
-    try:
-        r = subprocess.run(enum, capture_output=True, text=True, timeout=min(timeout, 900))
-    except Exception as e:
-        log(f'枚举失败，回退普通下载: {e}')
-        return (False, 0)
-    if r.returncode != 0:
-        log(f'枚举失败(exit {r.returncode})，回退普通下载: {(r.stderr or "")[-200:]}')
-        return (False, 0)
     entries = []
     seen = set()
-    for line in (r.stdout or '').splitlines():
-        parts = line.strip().split('\t')
-        if len(parts) != 2 or not parts[1] or parts[0] in ('', 'NA'):
-            continue
-        if parts[1] in seen:
-            continue
-        seen.add(parts[1])
-        entries.append((parts[0], parts[1]))
-    if not entries:
-        log('并发下载: 枚举无条目，回退普通下载')
-        return (False, 0)
-    if platform == 'B站' and not all(_re.match(r'^BV[0-9A-Za-z]{10}$', vid) for _, vid in entries):
-        log('并发下载: 检测到合集/分P条目，回退普通下载')
-        return (False, 0)
+    if entries_override:
+        for key, vid in entries_override:
+            if not vid or vid in seen:
+                continue
+            seen.add(vid)
+            entries.append((key, vid))
+        log(f'并发下载: 使用预定条目 {len(entries)}（动态API/定向）')
+    else:
+        enum += ['--print', '%(extractor_key)s\t%(id)s', url]
+        log('并发下载: 枚举播放列表...')
+        try:
+            r = subprocess.run(enum, capture_output=True, text=True, timeout=min(timeout, 900))
+        except Exception as e:
+            log(f'枚举失败，回退普通下载: {e}')
+            return (False, 0)
+        if r.returncode != 0:
+            log(f'枚举失败(exit {r.returncode})，回退普通下载: {(r.stderr or "")[-200:]}')
+            return (False, 0)
+        for line in (r.stdout or '').splitlines():
+            parts = line.strip().split('\t')
+            if len(parts) != 2 or not parts[1] or parts[0] in ('', 'NA'):
+                continue
+            if parts[1] in seen:
+                continue
+            seen.add(parts[1])
+            entries.append((parts[0], parts[1]))
+        if not entries:
+            log('并发下载: 枚举无条目，回退普通下载')
+            return (False, 0)
+        if platform == 'B站' and not all(_re.match(r'^BV[0-9A-Za-z]{10}$', vid) for _, vid in entries):
+            log('并发下载: 检测到合集/分P条目，回退普通下载')
+            return (False, 0)
+    # 充电专享视频过滤（download_charge_videos=false 时跳过）
+    if platform == 'B站' and src is not None and not src.get('download_charge_videos'):
+        kept = []
+        skipped = 0
+        for key, vid in entries:
+            if _re.match(r'^BV[0-9A-Za-z]{10}$', vid) and _is_charge_video(vid):
+                skipped += 1
+                continue
+            kept.append((key, vid))
+        if skipped:
+            log(f'跳过充电专享视频 {skipped} 个（download_charge_videos=false）')
+        entries = kept
     archived = set()
     try:
         for line in Path(archive_path).read_text(encoding='utf-8').splitlines():
@@ -1573,6 +1679,15 @@ def _parallel_download(cmd, archive_path, platform, conc, timeout):
     except Exception:
         pass
     todo = [(k, vid) for k, vid in entries if vid not in archived]
+    _max_dl = None
+    for _i, _t in enumerate(base):
+        if _t == '--max-downloads' and _i + 1 < len(base):
+            try:
+                _max_dl = int(base[_i + 1])
+            except Exception:
+                _max_dl = None
+    if _max_dl is not None and _max_dl > 0:
+        todo = todo[:_max_dl]
     log(f'并发下载: 枚举 {len(entries)}，待下载 {len(todo)}，并发 {conc}')
     if not todo:
         return (True, 0)
@@ -1838,6 +1953,20 @@ def main():
                     _th.Thread(target=_aria2_loop, daemon=True).start()
                 except Exception:
                     pass
+            # 动态API枚举投稿视频（use_dynamic_api）
+            _dyn_bvids = []
+            if platform == 'B站' and src.get('type') == 'submission' and src.get('use_dynamic_api'):
+                try:
+                    import re as _re_d
+                    _m_d = _re_d.search(r'(\d+)', str(src.get('source_id') or ''))
+                    if _m_d:
+                        _dyn_bvids = fetch_dynamic_videos(_m_d.group(1), limit=100)
+                        log(f'动态API: 获取到 {len(_dyn_bvids)} 个投稿视频')
+                        if not _dyn_bvids:
+                            log('动态API无结果，回退空间投稿扫描')
+                except Exception as _e_d:
+                    log(f'动态API获取失败，回退空间投稿扫描: {_e_d}')
+            _dyn_entries = [('BiliBili', _b) for _b in _dyn_bvids] if _dyn_bvids else None
             cmd = ytdlp_cmd(src, out, platform, fmt, large_active=_large_active)
             log(f"yt-dlp: {' '.join(cmd[:6])}... ({len(cmd)} args)")
             _attempts = 3 if (SETTINGS.get('enable_auto_backoff', True) or SETTINGS.get('risk_control_enabled', False)) else 1
@@ -1856,11 +1985,20 @@ def main():
                     _cv = max(_cv, int(SETTINGS.get('large_source_concurrent_video') or 1))
             except Exception:
                 _cv = 0
+            _parallel = False
             if (_cv > 1 and platform in ('B站', 'YouTube')
                     and src.get('type') in ('submission', 'favorite', 'watch_later', 'youtube', 'douyin')):
+                _parallel = True
+            # 需要过滤充电专享视频时也走显式条目路径（download_charge_videos=false）
+            if (platform == 'B站' and not src.get('download_charge_videos')
+                    and src.get('type') in ('submission', 'favorite', 'watch_later', 'collection')):
+                _parallel = True
+            if _dyn_entries:
+                _parallel = True
+            if _parallel:
                 _used_parallel, _pv_fail = _parallel_download(
-                    cmd, str(WORKDIR / f'archive_{src["id"]}.txt'), platform, _cv,
-                    int(SETTINGS.get('timeout') or 1800))
+                    cmd, str(WORKDIR / f'archive_{src["id"]}.txt'), platform, max(1, _cv),
+                    int(SETTINGS.get('timeout') or 1800), src=src, entries_override=_dyn_entries)
                 if _pv_fail:
                     lstats['failed'] += _pv_fail
             if _used_parallel:

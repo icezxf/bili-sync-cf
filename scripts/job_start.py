@@ -53,18 +53,59 @@ def write_out(skip):
 # 1) 面板排队任务
 pending = rows(d1("SELECT id FROM sync_jobs WHERE status='pending' ORDER BY id DESC LIMIT 1"))
 
-# 2) schedule 触发且无排队任务：按 interval 判断是否到期
+# 2) schedule 触发且无排队任务：按 interval / 自适应间隔判断是否到期
+kv = {}
+try:
+    kv = {r['key']: parse(r['value']) for r in rows(d1("SELECT key,value FROM settings WHERE key IN ('interval','last_sync_at','submission_adaptive_scan','submission_adaptive_max_hours','adaptive_next_interval')"))}
+except Exception:
+    kv = {}
+try:
+    interval = int(float(kv.get('interval') or 1200))
+except Exception:
+    interval = 1200
+try:
+    last = float(kv.get('last_sync_at') or 0)
+except Exception:
+    last = 0.0
+try:
+    adaptive = bool(kv.get('submission_adaptive_scan'))
+except Exception:
+    adaptive = False
+try:
+    adaptive_max_hours = float(kv.get('submission_adaptive_max_hours') or 24)
+except Exception:
+    adaptive_max_hours = 24.0
+try:
+    adaptive_next = int(float(kv.get('adaptive_next_interval') or 0))
+except Exception:
+    adaptive_next = 0
+if adaptive and adaptive_next > 0:
+    effective_interval = max(interval, min(int(adaptive_max_hours * 3600), adaptive_next))
+else:
+    effective_interval = interval
 if not pending and EVENT == 'schedule':
-    kv = {r['key']: parse(r['value']) for r in rows(d1("SELECT key,value FROM settings WHERE key IN ('interval','last_sync_at')"))}
-    try:
-        interval = int(float(kv.get('interval') or 1200))
-        last = float(kv.get('last_sync_at') or 0)
-    except Exception:
-        interval, last = 1200, 0.0
-    if last and time.time() - last < interval:
-        print(f'未到同步间隔（interval={interval}s，距上次 {int(time.time() - last)}s），跳过本轮')
+    if last and time.time() - last < effective_interval:
+        print(f'未到同步间隔（interval={effective_interval}s，距上次 {int(time.time() - last)}s），跳过本轮')
         write_out(True)
         raise SystemExit(0)
+
+# 2.5) 自适应扫描：根据上一轮是否有新增视频，调整下一轮间隔
+if adaptive and not pending:
+    try:
+        new_count = 1
+        if last and last > 0:
+            prev_str = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(last))
+            crow = rows(d1("SELECT COUNT(*) AS c FROM synced_items WHERE created_at >= ?", (prev_str,)))
+            new_count = int(crow[0].get('c') or 0) if crow else 0
+        cur = adaptive_next if adaptive_next > 0 else interval
+        cap = max(interval, int(adaptive_max_hours * 3600))
+        nxt = interval if new_count > 0 else max(interval, min(cap, cur * 2))
+        d1("INSERT INTO settings(key,value,updated_at) VALUES('adaptive_next_interval',?,?) "
+           "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+           (json.dumps(str(int(nxt))), NOW))
+        print(f'自适应扫描：上一轮新增 {new_count}，下一轮间隔 {nxt}s（上限 {cap}s）')
+    except Exception as e:
+        print(f'自适应扫描计算失败: {e}')
 
 # 3) 开始任务
 if pending:

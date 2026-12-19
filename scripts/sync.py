@@ -1141,12 +1141,13 @@ def generate_nfo_and_covers(local_dir, src=None):
     if _stype == 'bangumi':
         _series = True
     elif _stype == 'collection':
-        _series = bool(SETTINGS.get('collection_use_season_structure') or src.get('collection_aggregate_enabled')
+        _series = bool(src.get('season_structure') or SETTINGS.get('collection_use_season_structure') or src.get('collection_aggregate_enabled')
                        or str(SETTINGS.get('collection_folder_mode') or '') in ('unified', 'up_seasonal'))
     else:
         _has_mp = any('_p' in str(i.get('id') or '') for _, i in infos)
         _has_ugc = any(isinstance(i.get('ugc_season'), dict) and i['ugc_season'].get('id') for _, i in infos)
-        _series = bool((SETTINGS.get('multi_page_use_season_structure') and _has_mp)
+        _series = bool(src.get('season_structure')
+                       or (SETTINGS.get('multi_page_use_season_structure') and _has_mp)
                        or (_stype == 'submission' and str(SETTINGS.get('collection_folder_mode') or '') == 'up_seasonal'
                            and (_has_mp or _has_ugc)))
     series = _series
@@ -2014,6 +2015,14 @@ def _compress_index_ranges(idxs, total):
         start = prev = x
     parts.append(f'{start}-{prev}' if start != prev else str(start))
     return ','.join(parts)
+
+
+def _image_post_note(src, platform):
+    if platform in ('抖音', 'TikTok'):
+        if src.get('generate_image_post_video'):
+            log(f'{platform}图文作品：generate_image_post_video 已开启，yt-dlp 将下载图集；幻灯片合成需外部工具')
+        else:
+            log(f'{platform}图文作品：generate_image_post_video 关闭，仅保留图集原图')
 
 
 def ytdlp_cmd(src, out, platform, fmt, large_active=False):

@@ -337,7 +337,8 @@ def write_series_nfos(series_root, src, infos, cfg=None):
     cfg = cfg or {}
     src_type = src.get('type')
     use_season = bool(
-        (src_type == 'bangumi' and cfg.get('bangumi_use_season_structure'))
+        src.get('season_structure')
+        or (src_type == 'bangumi' and cfg.get('bangumi_use_season_structure'))
         or (src_type == 'collection' and cfg.get('collection_use_season_structure'))
         or (src_type in ('favorite', 'submission', 'multi_page') and cfg.get('multi_page_use_season_structure') and len(infos) > 1)
         or any(re.search(r'Season\s*\d+', str(jf.parent)) for jf, _ in infos)

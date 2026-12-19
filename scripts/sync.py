@@ -870,6 +870,79 @@ def filter_charge_videos(out, src):
     return removed
 
 
+def upload_upper_assets(cloud, uploaders):
+    """上传 UP主缓存：upper_face/<首字母>/<UP名>/person.nfo + folder.jpg。"""
+    if not uploaders:
+        return 0
+    import re as _re_u
+    import html as _html_u
+    root = _upper_root_rel()
+    if not root:
+        return 0
+    tmpdir = WORKDIR / 'upper_assets'
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for mid, meta in uploaders.items():
+        name = str(meta.get('name') or '').strip()
+        if not name:
+            continue
+        safe = _re_u.sub(r'[\\/:*?"<>|]', '_', name).strip() or ('UP_' + str(mid))
+        bucket = (safe[0].lower() if safe else '_')
+        target = f'{root}/{bucket}/{safe}'
+        pub = str(meta.get('pubtime') or '')
+        esc_name = _html_u.escape(name, quote=False)
+        person = ('<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
+                  '<person>\n  <plot/>\n  <outline/>\n  <lockdata>false</lockdata>\n'
+                  + (f'  <dateadded>{pub}</dateadded>\n' if pub else '')
+                  + f'  <title>{esc_name}</title>\n  <sorttitle>{esc_name}</sorttitle>\n'
+                  + f'  <uniqueid type="bilibili_uid" default="true">{mid}</uniqueid>\n</person>\n')
+        files = []
+        f1 = tmpdir / 'person.nfo'
+        f1.write_text(person, encoding='utf-8')
+        files.append(('person.nfo', f1))
+        face = str(meta.get('face') or '')
+        if face.startswith('http'):
+            try:
+                r = _bili_http_get(face, timeout=30)
+                data = getattr(r, 'content', b'') or b''
+                if data:
+                    f2 = tmpdir / 'folder.jpg'
+                    f2.write_bytes(data)
+                    files.append(('folder.jpg', f2))
+            except Exception:
+                pass
+        try:
+            did = cloud.ensure_dir(target)
+            for fname, fp in files:
+                try:
+                    oldmaps = (d1_exec('SELECT id,remote_file_id FROM cloud_files WHERE remote_path=? AND file_name=? AND video_key IS NULL', (target, fname)).get('result') or [{}])[0].get('results') or []
+                    for om in oldmaps:
+                        if om.get('remote_file_id'):
+                            try:
+                                cloud.remove([str(om.get('remote_file_id'))])
+                            except Exception:
+                                pass
+                        try:
+                            d1_exec('DELETE FROM cloud_files WHERE id=?', (om.get('id'),))
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+                fid = cloud.upload(did, str(fp))
+                d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key) VALUES(?,?,?,?,?,?,?)',
+                        (str(fp), target, fid, fname, fp.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), None))
+                n += 1
+        except Exception as e:
+            log(f'上传UP主缓存失败 {name}: {e}')
+        finally:
+            for _, fp in files:
+                try:
+                    fp.unlink()
+                except Exception:
+                    pass
+    return n
+
+
 def generate_nfo_and_covers(local_dir, src=None):
     """下载后处理：把 yt-dlp 产物对齐 bili-sync-up 的附属文件结构。
     - info.json -> NFO（普通视频 movie.nfo；合集/番剧 tvshow.nfo+season.nfo+episode.nfo）
@@ -2954,6 +3027,24 @@ def _all_source_rel_dirs():
     return out
 
 
+
+def _source_rel_overlaps(rel):
+    """返回与 rel 重叠的其他源（同目录 / 嵌套）及其 synced_items 数量。"""
+    try:
+        rows = (d1_exec("SELECT s.id,s.name,s.type,s.cloud_dir,(SELECT COUNT(*) FROM synced_items i WHERE i.source_id=s.id) AS vids FROM sources s").get('result') or [{}])[0].get('results') or []
+    except Exception:
+        rows = []
+    rr = str(SETTINGS.get('mobile139_remote_root') or '').strip()
+    out = []
+    for s0 in rows:
+        sub = (s0.get('cloud_dir') or '').strip() or f"{platform_of(s0)}/{s0.get('name') or ''}"
+        orel = '/'.join([p for p in [rr, sub] if p])
+        if not orel:
+            continue
+        if orel == rel or orel.startswith(rel + '/') or rel.startswith(orel + '/'):
+            out.append({'id': s0.get('id'), 'rel': orel, 'vids': int(s0.get('vids') or 0)})
+    return out
+
 def _paused_platforms():
     raw = SETTINGS.get('paused_scan_platforms') or []
     if isinstance(raw, str):
@@ -2970,6 +3061,19 @@ def _paused_platforms():
         if s0:
             out.add(alias.get(s0.lower(), s0))
     return out
+
+
+def _upper_root_rel():
+    """UP主缓存云端目录：remote_root + upper_path（默认 upper_face）。"""
+    rr = str(SETTINGS.get('mobile139_remote_root') or '').strip()
+    raw = str(SETTINGS.get('upper_path') or '').strip().replace('\\', '/')
+    if not raw:
+        up = 'upper_face'
+    elif raw.startswith('/') or (raw.split('/')[0] and ':' in raw.split('/')[0]):
+        up = raw.rstrip('/').split('/')[-1] or 'upper_face'
+    else:
+        up = '/'.join([x for x in raw.split('/') if x and x not in ('.', '..')]) or 'upper_face'
+    return '/'.join([x for x in [rr, up] if x])
 
 
 def _protected_source_rel_dirs():
@@ -2996,6 +3100,12 @@ def _protected_source_rel_dirs():
                     v = (m.get(k) or '').strip()
                     if v:
                         dirs.add(v)
+    except Exception:
+        pass
+    try:
+        _ur = _upper_root_rel()
+        if _ur:
+            dirs.add(_ur)
     except Exception:
         pass
     return sorted(dirs, key=len, reverse=True)
@@ -3166,12 +3276,17 @@ def process_pending_source_deletions(cloud):
             maps = []
             _nested_others = []
             if rel:
-                _others = [x for x in _all_source_rel_dirs() if x and (x == rel or x.startswith(rel + '/') or rel.startswith(x + '/'))]
-                if any(x == rel for x in _others) or any(rel.startswith(x + '/') for x in _others):
-                    log(f'源删除清理跳过整目录(完全共享/本源在其它源目录内): {r.get("name") or rel} {rel} <-> {_others[:3]}；单视频删除队列仍会处理')
+                _ov = _source_rel_overlaps(rel)
+                if any(rel.startswith(o['rel'] + '/') for o in _ov):
+                    log(f'源删除清理跳过整目录(本源在其它源目录内): {r.get("name") or rel} {rel}；单视频删除队列仍会处理')
                     d1_exec('DELETE FROM pending_source_deletions WHERE id=?', (r.get('id'),))
                     continue
-                _nested_others = [x for x in _others if x.startswith(rel + '/')]
+                _exact = [o for o in _ov if o['rel'] == rel]
+                if _exact and any(o.get('vids', 0) > 0 for o in _ov):
+                    log(f'源删除清理保留共享目录源级文件(共享的其他源仍有视频): {r.get("name") or rel} {rel}；单视频删除队列仍会处理')
+                    d1_exec('DELETE FROM pending_source_deletions WHERE id=?', (r.get('id'),))
+                    continue
+                _nested_others = [] if _exact else [o['rel'] for o in _ov if o['rel'].startswith(rel + '/')]
                 maps = (d1_exec('SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?', (rel, rel + '/%')).get('result') or [{}])[0].get('results') or []
                 if _nested_others:
                     maps = [m for m in maps if not any((str(m.get('remote_path') or '') == p or str(m.get('remote_path') or '').startswith(p + '/')) for p in _nested_others)]
@@ -3531,6 +3646,7 @@ def main():
             _ass_rows = []
             _name_to_vid = {}
             _dir_vids = {}
+            _uploaders = {}
             for _jf2 in out.rglob('*.info.json'):
                 try:
                     _inf2 = json.loads(_jf2.read_text(encoding='utf-8'))
@@ -3540,6 +3656,13 @@ def main():
                     _vid2 = str(_inf2['id'])
                     _name_to_vid[_jf2.name[:-len('.info.json')]] = _vid2
                     _dir_vids.setdefault(str(_jf2.parent), set()).add(_vid2)
+                _mid2 = str(_inf2.get('uploader_id') or '')
+                if _mid2.isdigit():
+                    _ud2 = str(_inf2.get('upload_date') or '')
+                    _pub2 = f'{_ud2[:4]}-{_ud2[4:6]}-{_ud2[6:8]} 00:00:00' if len(_ud2) >= 8 else ''
+                    _uploaders.setdefault(_mid2, {'name': _inf2.get('uploader') or _inf2.get('channel') or '',
+                                                  'face': _inf2.get('uploader_face') or '',
+                                                  'pubtime': _pub2})
             # 上传该源所有文件（视频 + 元数据 sidecar），保留相对目录层级（对齐 bili-sync-up），传完即删
             # 视频优先上传；单文件失败进入重试列表（收尾再试 2 轮）；最终失败的视频不写 archive
             _MEDIA_EXT = {'.mp4', '.mkv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.aac', '.ogg'}
@@ -3683,6 +3806,12 @@ def main():
                 finish_download_tasks(src, _task_vids, _failed_vids, _cancelled_vids)
             except Exception as _e:
                 log(f'更新下载任务状态失败: {_e}')
+            try:
+                _n_upper = upload_upper_assets(cloud_obj, _uploaders)
+                if _n_upper:
+                    lstats['uploaded'] += _n_upper
+            except Exception as _e:
+                log(f'上传UP主缓存失败: {_e}')
             for _m, _td, _fn, _fid in _ass_rows:
                 try:
                     _key = _td + '/' + _fn

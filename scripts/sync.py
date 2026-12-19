@@ -642,6 +642,8 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     archive = load_archive_from_d1(src['id'])
     # 命名模板对齐 bili-sync-up：文件夹=video_name，文件名=page_name
     video_tpl = (SETTINGS.get('video_name') or '{{upper_name}}/{{title}}').strip()
+    if src.get('flat_folder'):
+        video_tpl = ''
     page_tpl = (SETTINGS.get('page_name') or '{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}').strip()
     if src.get('type') == 'bangumi':
         page_tpl = (SETTINGS.get('bangumi_name') or 'S{{season_pad}}E{{pid_pad}}').strip()
@@ -1420,6 +1422,8 @@ def main():
                     break
                 _risk_hit = any(k in _stderr_low for k in ('风控', 'risk', '412', '429', 'captcha', 'precondition failed'))
                 if _risk_hit and SETTINGS.get('risk_control_enabled'):
+                    if SETTINGS.get('auto_solve_api_key'):
+                        log('检测到风控；auto_solve 打码服务在 Actions 环境不可用，跳过自动验证')
                     try:
                         _wt = min(float(SETTINGS.get('risk_control_timeout') or 30), 600.0)
                     except Exception:

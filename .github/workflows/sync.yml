@@ -52,6 +52,7 @@ jobs:
         run: python3 scripts/job_start.py
 
       - name: Sync videos to cloud
+        id: syncstep
         if: steps.job.outputs.skip != '1'
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -59,4 +60,6 @@ jobs:
 
       - name: Report status
         if: always() && steps.job.outputs.skip != '1'
+        env:
+          SYNC_OUTCOME: ${{ steps.syncstep.outcome }}
         run: python3 scripts/report.py

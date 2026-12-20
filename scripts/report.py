@@ -2,8 +2,14 @@
 """把同步结果直接回写 D1（不经过 Worker API）。"""
 import json, os, urllib.request, time
 
-result = json.load(open('sync_result.json')) if os.path.exists('sync_result.json') else {'uploaded': 0, 'failed': 0, 'error': '', 'message': '本轮无启用的源或云盘未启用', 'logs': []}
-status = 'failed' if result.get('failed') else 'success'
+_outcome = os.environ.get('SYNC_OUTCOME', 'success')
+# sync 步骤被取消/失败时，即使有旧 sync_result.json 也强制 failed
+if _outcome not in ('success', ''):
+    result = {'uploaded': 0, 'failed': 1, 'error': f'sync步骤{_outcome}', 'message': '同步未完成', 'logs': []}
+    status = 'failed'
+else:
+    result = json.load(open('sync_result.json')) if os.path.exists('sync_result.json') else {'uploaded': 0, 'failed': 0, 'error': '', 'message': '本轮无启用的源或云盘未启用', 'logs': []}
+    status = 'failed' if result.get('failed') else 'success'
 acct = os.environ['CF_ACCOUNT_ID']; token = os.environ['CF_API_TOKEN']; dbid = os.environ['CF_D1_ID']
 
 

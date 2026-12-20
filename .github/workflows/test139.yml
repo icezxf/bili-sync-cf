@@ -18,5 +18,7 @@ jobs:
           python-version: '3.12'
       - name: Install deps
         run: pip install requests pycryptodome
+      - name: Read settings
+        run: python3 scripts/d1.py "SELECT key,value FROM settings" > settings.json
       - name: Test 139 direct upload
         run: python3 scripts/test139_direct.py

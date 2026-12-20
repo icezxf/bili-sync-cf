@@ -3456,6 +3456,45 @@ def _clean_legacy_intermediate_cloud_files(cloud):
     return len(rows)
 
 
+def _clean_legacy_extra_covers(cloud):
+    """清理历史错误产生的多余封面：
+    - 普通视频目录里的 xxx-poster.jpg（原版只在 Season 结构生成 -poster）
+    - 源根目录里误生成的 Season01-thumb/poster/fanart.jpg（series 判定错误时期）
+    """
+    try:
+        rows = (d1_exec("SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE lower(file_name) LIKE '%-poster.jpg' OR lower(file_name) LIKE 'season%thumb.jpg' OR lower(file_name) LIKE 'season%poster.jpg' OR lower(file_name) LIKE 'season%fanart.jpg'").get('result') or [{}])[0].get('results') or []
+    except Exception:
+        return 0
+    if not rows:
+        return 0
+    import re as _sre
+    to_remove = []
+    for r in rows:
+        name = str(r.get('file_name') or '').lower()
+        rp = str(r.get('remote_path') or '')
+        # SeasonXX 图：只在非 Season 目录（源根目录）才删；真正 Season 目录里的保留
+        if name.startswith('season') and (name.endswith('-thumb.jpg') or name.endswith('-poster.jpg') or name.endswith('-fanart.jpg')):
+            if _sre.search(r'Season\s*\d+', rp, _sre.I):
+                continue  # 真正的季目录，保留
+        to_remove.append(r)
+    if not to_remove:
+        return 0
+    fids = [str(r.get('remote_file_id')) for r in to_remove if r.get('remote_file_id')]
+    try:
+        if fids:
+            cloud.remove(fids)
+            time.sleep(1.5)
+    except Exception as e:
+        log(f'清理多余封面失败: {e}')
+    for r in to_remove:
+        try:
+            d1_exec('DELETE FROM cloud_files WHERE id=?', (r.get('id'),))
+        except Exception:
+            pass
+    log(f'清理历史多余封面 {len(to_remove)} 个(-poster/源根目录误生成的SeasonXX图)')
+    return len(to_remove)
+
+
 def process_orphan_cloud_files(cloud):
     """清理历史已删源的孤立云盘文件（不在任何现有源目录下、也不在待迁移目录下）。"""
     protected = _protected_source_rel_dirs()
@@ -3777,6 +3816,10 @@ def main():
         _clean_legacy_intermediate_cloud_files(cloud)
     except Exception as _e:
         log(f'清理历史中间产物失败: {_e}')
+    try:
+        _clean_legacy_extra_covers(cloud)
+    except Exception as _e:
+        log(f'清理多余封面失败: {_e}')
     try:
         process_pending_file_uploads(cloud)
     except Exception as _e:

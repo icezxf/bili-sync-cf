@@ -80,7 +80,7 @@ function goEscape(s: string): string {
 }
 function sign139(body: string, ts: string, rnd: string): string {
   const chars = Array.from(goEscape(body)).sort().join('');
-  const b64 = btoa(unescape(encodeURIComponent(chars)));
+  const b64 = btoa(chars);
   return md5(md5(b64) + md5(ts + ':' + rnd)).toUpperCase();
 }
 async function sha256hex(data: Uint8Array): Promise<string> {

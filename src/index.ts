@@ -588,16 +588,18 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       } else if (!/\.cmecloud\.cn$/i.test(u.hostname)) {
         return json({ success: false, error: "target host not allowed" }, 400);
       }
-      const body = await request.arrayBuffer();
-      if (body.byteLength === 0 || body.byteLength > 90 * 1024 * 1024) {
-        return json({ success: false, error: "bad body size" }, 400);
-      }
+      // 流式转发：直接把请求 body 管道到 139，避免 arrayBuffer 一次性读入内存
+      const contentLength = request.headers.get("Content-Length") || "";
       const r = await fetch(target, {
         method: "PUT",
-        headers: { "Content-Type": "application/octet-stream", "Content-Length": String(body.byteLength) },
-        body,
-      });
-      return json({ success: r.ok, status: r.status, size: body.byteLength });
+        headers: {
+          "Content-Type": "application/octet-stream",
+          ...(contentLength ? { "Content-Length": contentLength } : {}),
+        },
+        body: request.body,
+        duplex: 'half',
+      } as RequestInit);
+      return json({ success: r.ok, status: r.status, stream: true });
     } catch (e) {
       return json({ success: false, error: String(e) }, 500);
     }

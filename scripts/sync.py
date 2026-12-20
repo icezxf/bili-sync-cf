@@ -211,6 +211,9 @@ class Cloud139:
         if not parts:
             parts = [{'partNumber': 1, 'partSize': 0, 'parallelHashCtx': {'partOffset': 0}}]
 
+        # 复用 HTTP 连接：所有分片传给同一个 Worker，keep-alive 省去每片 TLS 握手
+        _session = requests.Session() if requests is not None else None
+
         def put_part(url, chunk, idx, timeout=None):
             if requests is None:
                 raise RuntimeError('requests 未安装')
@@ -226,7 +229,7 @@ class Cloud139:
                     if _relay and SETTINGS.get('cloud_upload_relay', True):
                         try:
                             _target = _relay_url(_relay, 'put', url=url, token=_pwd)
-                            r = requests.put(_target, data=chunk, headers={'Content-Type': 'application/octet-stream'}, timeout=timeout)
+                            r = _session.put(_target, data=chunk, headers={'Content-Type': 'application/octet-stream'}, timeout=timeout)
                             _rj = r.json()
                             if r.status_code // 100 == 2 and _rj.get('success'):
                                 return
@@ -234,9 +237,9 @@ class Cloud139:
                         except Exception as _re:
                             log(f'Worker中转异常(片{idx+1} 第{_patt}次), 回退直连: {str(_re)[:100]}')
                     # 回退：runner 直连预签名 URL（不使用代理）
-                    r = requests.put(url, data=chunk, headers={
+                    r = _session.put(url, data=chunk, headers={
                         'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))},
-                        proxies=self.proxies, timeout=timeout)
+                        timeout=timeout)
                     if r.status_code // 100 == 2:
                         return
                     last = RuntimeError(f'PUT 失败 {r.status_code} {r.text[:150]}')
@@ -259,6 +262,9 @@ class Cloud139:
                 if created.get('rapidUpload'):
                     try: data.close(); _data_fh.close()
                     except Exception: pass
+                    try:
+                        if _session: _session.close()
+                    except Exception: pass
                     return created['fileId']
                 upload_id = created.get('uploadId') or ''
                 part_infos = created.get('partInfos') or []
@@ -266,6 +272,9 @@ class Cloud139:
                     if created.get('fileId'):
                         print(f'[sync] 云盘已存在同文件，跳过: {name}', flush=True)
                         try: data.close(); _data_fh.close()
+                        except Exception: pass
+                        try:
+                            if _session: _session.close()
                         except Exception: pass
                         return created['fileId']
                     raise RuntimeError(f'无 partInfos/uploadUrl: {name}')
@@ -303,12 +312,18 @@ class Cloud139:
                                              'contentHash': digest, 'contentHashAlgorithm': 'SHA256', 'size': size}, dir_id)
                 try: data.close(); _data_fh.close()
                 except Exception: pass
+                try:
+                    if _session: _session.close()
+                except Exception: pass
                 return created['fileId']
             except Exception as e:
                 last_err = e
                 print(f'[sync] 上传失败(第{attempt}次): {name} - {e}', flush=True)
                 time.sleep(3)
         try: data.close(); _data_fh.close()
+        except Exception: pass
+        try:
+            if _session: _session.close()
         except Exception: pass
         raise last_err
 

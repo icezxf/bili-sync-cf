@@ -1144,6 +1144,37 @@ def upload_upper_assets(cloud, uploaders):
     return n
 
 
+def _clean_intermediate_sidecars(local_dir, keep_info=False):
+    """删除 yt-dlp 中间产物，只保留原版也有的最终文件。
+    - info.json/description：已用于生成 NFO，上传前删除
+    - danmaku.xml：yt-dlp 弹幕插件产物，原版用 .ass 字幕，删除
+    保留：mp4/mkv 等媒体、.nfo、.ass、.srt、poster/folder/thumb/fanart 图片
+    """
+    removed = 0
+    for f in list(local_dir.rglob('*')):
+        if not f.is_file():
+            continue
+        name = f.name.lower()
+        if name.endswith('.info.json') and not keep_info:
+            try:
+                f.unlink(); removed += 1
+            except Exception:
+                pass
+        elif name.endswith('.description'):
+            try:
+                f.unlink(); removed += 1
+            except Exception:
+                pass
+        elif name.endswith('.danmaku.xml') or name.endswith('.cmt.xml'):
+            try:
+                f.unlink(); removed += 1
+            except Exception:
+                pass
+    if removed:
+        log(f'清理yt-dlp中间产物 {removed} 个(info.json/description/danmaku.xml)')
+    return removed
+
+
 def generate_nfo_and_covers(local_dir, src=None):
     """下载后处理：把 yt-dlp 产物对齐 bili-sync-up 的附属文件结构。
     - info.json -> NFO（普通视频 movie.nfo；合集/番剧 tvshow.nfo+season.nfo+episode.nfo）
@@ -3397,6 +3428,30 @@ def _clean_wrong_series_metadata(cloud):
     return removed
 
 
+def _clean_legacy_intermediate_cloud_files(cloud):
+    """清理云盘上历史上传的 yt-dlp 中间产物（info.json/description/danmaku.xml），对齐原版只保留最终文件。"""
+    try:
+        rows = (d1_exec("SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE lower(file_name) LIKE '%.info.json' OR lower(file_name) LIKE '%.description' OR lower(file_name) LIKE '%.danmaku.xml' OR lower(file_name) LIKE '%.cmt.xml'").get('result') or [{}])[0].get('results') or []
+    except Exception:
+        return 0
+    if not rows:
+        return 0
+    fids = [str(r.get('remote_file_id')) for r in rows if r.get('remote_file_id')]
+    try:
+        if fids:
+            cloud.remove(fids)
+            time.sleep(1.5)
+    except Exception as e:
+        log(f'清理历史中间产物失败: {e}')
+    for r in rows:
+        try:
+            d1_exec('DELETE FROM cloud_files WHERE id=?', (r.get('id'),))
+        except Exception:
+            pass
+    log(f'清理历史中间产物云盘文件 {len(rows)} 个(info.json/description/danmaku.xml)')
+    return len(rows)
+
+
 def process_orphan_cloud_files(cloud):
     """清理历史已删源的孤立云盘文件（不在任何现有源目录下、也不在待迁移目录下）。"""
     protected = _protected_source_rel_dirs()
@@ -3715,6 +3770,10 @@ def main():
     except Exception as _e:
         log(f'清理错误季级NFO失败: {_e}')
     try:
+        _clean_legacy_intermediate_cloud_files(cloud)
+    except Exception as _e:
+        log(f'清理历史中间产物失败: {_e}')
+    try:
         process_pending_file_uploads(cloud)
     except Exception as _e:
         log(f'重传待上传文件失败: {_e}')
@@ -3934,6 +3993,7 @@ def main():
             ai_rename_videos(src, out)
             # 生成 NFO + 规范封面命名（对齐 bili-sync-up 的附属文件）
             generate_nfo_and_covers(out, src)
+            # 下载B站弹幕并转ASS（依赖 info.json，必须在清理中间产物之前）
             # 下载B站弹幕并转ASS（对齐 bili-sync-up 的 danmaku 功能）
             if platform == 'B站' and src.get('download_danmaku', 1):
                 try:
@@ -3954,7 +4014,6 @@ def main():
                             log(f'弹幕: {title[:20]} P{page} {data["count"]}条')
                 except Exception as e:
                     log(f'弹幕下载失败: {e}')
-            downloaded = [f for f in out.rglob('*') if f.is_file()]  # 重新收集（含新生成的 NFO/poster/弹幕）
             # 云盘目录：优先用源单独设置的 cloud_dir，否则按平台/源名自动分（4平台分开）
             custom_dir = (src.get('cloud_dir') or '').strip()
             sub_dir = custom_dir if custom_dir else f'{platform}/{src["name"]}'
@@ -3995,6 +4054,9 @@ def main():
                     _uploaders.setdefault(_mid2, {'name': _inf2.get('uploader') or _inf2.get('channel') or '',
                                                   'face': _inf2.get('uploader_face') or '',
                                                   'pubtime': _pub2})
+            # 所有 info.json 读取完毕，清理 yt-dlp 中间产物（对齐原版只上传最终文件）
+            _clean_intermediate_sidecars(out)
+            downloaded = [f for f in out.rglob('*') if f.is_file()]  # 重新收集最终文件
             try:
                 _set_job_progress(f'上传: {src.get("name") or ""}')
             except Exception:

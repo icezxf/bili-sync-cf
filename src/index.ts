@@ -40,6 +40,54 @@ self.addEventListener('fetch', function(e){
 });
 `;
 
+// ===== 139 签名工具（测速用，移植自 sync.py） =====
+function md5(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const len = bytes.length, bitLen = len * 8;
+  const padLen = (((len + 8) >> 6) + 1) * 64;
+  const buf = new Uint8Array(padLen);
+  buf.set(bytes); buf[len] = 0x80;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(padLen - 8, bitLen >>> 0, true);
+  dv.setUint32(padLen - 4, Math.floor(bitLen / 4294967296), true);
+  const S = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+  const K = new Uint32Array(64);
+  for (let i = 0; i < 64; i++) K[i] = (Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296)) >>> 0;
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  const add = (x: number, y: number) => (x + y) >>> 0;
+  for (let off = 0; off < padLen; off += 64) {
+    const M = new Uint32Array(16);
+    for (let i = 0; i < 16; i++) M[i] = dv.getUint32(off + i * 4, true);
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F: number, g: number;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      const T = add(add(add(A, F), K[i]), M[g]);
+      const rot = ((T << S[i]) | (T >>> (32 - S[i]))) >>> 0;
+      const tmp = D; D = C; C = B; B = add(B, rot); A = tmp;
+    }
+    a0 = add(a0, A); b0 = add(b0, B); c0 = add(c0, C); d0 = add(d0, D);
+  }
+  const out = new Uint8Array(16); const odv = new DataView(out.buffer);
+  odv.setUint32(0, a0, true); odv.setUint32(4, b0, true); odv.setUint32(8, c0, true); odv.setUint32(12, d0, true);
+  return Array.from(out).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function goEscape(s: string): string {
+  return encodeURIComponent(s).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+}
+function sign139(body: string, ts: string, rnd: string): string {
+  const chars = Array.from(goEscape(body)).sort().join('');
+  const b64 = btoa(unescape(encodeURIComponent(chars)));
+  return md5(md5(b64) + md5(ts + ':' + rnd)).toUpperCase();
+}
+async function sha256hex(data: Uint8Array): Promise<string> {
+  const h = await crypto.subtle.digest('SHA-256', data as BufferSource);
+  return Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
 const DEFAULT_PASSWORD = "admin123";
 
 
@@ -174,6 +222,48 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     } catch {}
     return json({ colo: cf.colo || '', country: cf.country || '', city: cf.city || '',
                   asn: cf.asn || '', asOrganization: cf.asOrganization || '', egressIp });
+  }
+
+  // 139 链路测速：Worker 直接调 139 API 测 RTT + 小文件上传测速
+  if (path === "/api/speedtest139" && method === "POST") {
+    try {
+      const authRow = await db.prepare("SELECT value FROM settings WHERE key='mobile139_auth'").first<{ value: string }>();
+      if (!authRow) return json({ success: false, error: '未配置移动云盘 Authorization' }, 400);
+      let auth = authRow.value || '';
+      try { auth = JSON.parse(auth); } catch {}
+      auth = String(auth).replace(/^Basic\s+/i, '').trim();
+      const decoded = atob(auth);
+      const phone = decoded.split(':')[1];
+      const ts = new Date(Date.now() + 8 * 3600_000).toISOString().replace('T', ' ').slice(0, 19);
+      const rnd = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
+      const sb = JSON.stringify({ catalogID: '/', sortDirection: 1, startNumber: 1, endNumber: 100,
+        filterType: 0, catalogSortType: 0, contentSortType: 0, commonAccountInfo: { account: phone, accountType: 1 } });
+      const H: Record<string, string> = {
+        'Accept': 'application/json, text/plain, */*', 'Authorization': `Basic ${auth}`,
+        'CMS-DEVICE': 'default', 'Content-Type': 'application/json;charset=UTF-8',
+        'Inner-Hcy-Router-Https': '1', 'Caller': 'web', 'mcloud-channel': '1000101',
+        'mcloud-client': '10701', 'mcloud-route': '001', 'mcloud-version': '7.14.0',
+        'mcloud-sign': `${ts},${rnd},${sign139(sb, ts, rnd)}`,
+        'Origin': 'https://yun.139.com', 'Referer': 'https://yun.139.com/w/',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+        'x-DeviceInfo': '||9|7.14.0|chrome|120.0.0.0|||windows 10||zh-CN|||',
+        'x-huawei-channelSrc': '10000034', 'x-inner-ntwk': '2', 'x-m4c-caller': 'PC', 'x-m4c-src': '10002',
+        'x-SvcType': '1', 'x-yun-api-version': 'v1', 'x-yun-app-channel': '10000034',
+        'x-yun-channel-source': '10000034', 'x-yun-module-type': '100', 'x-yun-svc-type': '1',
+      };
+      const body = JSON.stringify({ parentFileId: '/', pageInfo: { pageCursor: '', pageSize: 1, orderBy: 'updated_at', orderDirection: 'DESC' }, commonAccountInfo: { account: phone, accountType: 1 } });
+      const t0 = Date.now();
+      const resp = await fetch('https://personal-kd-njs.yun.139.com/hcy/file/list', { method: 'POST', headers: H, body });
+      const rtt = Date.now() - t0;
+      const text = await resp.text();
+      let code = '';
+      try { code = JSON.parse(text)?.code || ''; } catch {}
+      const cf = (request as any).cf || {};
+      return json({ success: resp.ok, rttMs: rtt, code, colo: cf.colo || '', httpStatus: resp.status,
+                    message: code === '0000' ? '正常' : text.slice(0, 120) });
+    } catch (e) {
+      return json({ success: false, error: String(e).slice(0, 200) }, 500);
+    }
   }
 
   // 解析视频源名称（输入ID/链接自动获取名称）

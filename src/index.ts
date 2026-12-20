@@ -266,7 +266,13 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       };
 
       const MB = 2; // 测试 2MB
-      const testBytes = crypto.getRandomValues(new Uint8Array(MB * 1024 * 1024));
+      const testBytes = new Uint8Array(MB * 1024 * 1024);
+      // getRandomValues 单次上限 64KB，分块填充
+      const rndChunk = new Uint8Array(64 * 1024);
+      for (let off = 0; off < testBytes.length; off += rndChunk.length) {
+        crypto.getRandomValues(rndChunk);
+        testBytes.set(rndChunk.subarray(0, Math.min(rndChunk.length, testBytes.length - off)), off);
+      }
       const digest = await sha256hex(testBytes);
       // 找/建测试目录
       let parent = '/';

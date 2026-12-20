@@ -1330,13 +1330,21 @@ def generate_nfo_and_covers(local_dir, src=None):
                     _thumb_src = _tp
             except Exception:
                 pass
-        _write_jpg(_thumb_src, _jf.parent / (_base + '-thumb.jpg'))
         _write_jpg(_src, _jf.parent / (_base + '-fanart.jpg'))
-        # 对齐原版：单视频目录不生成 -poster.jpg；目录级 poster/folder 由下方统一处理
-        _write_jpg(_src, _jf.parent / 'poster.jpg', '400:600')
+        # 只有 thumb 源与 fanart 源不同(如番剧竖版封面)时才生成 -thumb.jpg，相同则跳过(冗余)
+        try:
+            _same = (_thumb_src.resolve() == _src.resolve())
+        except Exception:
+            _same = False
+        if not _same:
+            _write_jpg(_thumb_src, _jf.parent / (_base + '-thumb.jpg'))
+        # 竖版 poster.jpg：横版 fanart 左右压缩成 2:3(不裁切不变形)，Emby 识别为海报
+        _fanart = _jf.parent / (_base + '-fanart.jpg')
+        if _fanart.exists():
+            _write_jpg(_fanart, _jf.parent / 'poster.jpg', 'scale=400:600:force_original_aspect_ratio=decrease,pad=400:600:(ow-iw)/2:(oh-ih)/2')
         _write_jpg(_src, _jf.parent / 'folder.jpg')
-        # 清理重复的原图（仅当转换产物已生成）
-        if (_jf.parent / (_base + '-thumb.jpg')).exists() and (_jf.parent / (_base + '-fanart.jpg')).exists():
+        # 清理重复的原图（fanart 已生成即可，thumb 可能跳过）
+        if (_jf.parent / (_base + '-fanart.jpg')).exists():
             for _c in _imgs:
                 try:
                     _c.unlink()

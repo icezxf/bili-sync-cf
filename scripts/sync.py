@@ -233,9 +233,9 @@ class Cloud139:
                 # 分片并发上传（默认4，可通过 upload_concurrent_parts 调整）
                 # 默认串行（上次成功运行即串行）；并发为可选优化，遇到问题可保持默认
                 try:
-                    _upc = max(1, min(16, int(SETTINGS.get('upload_concurrent_parts') or 1)))
+                    _upc = max(1, min(16, int(SETTINGS.get('upload_concurrent_parts') or 4)))
                 except Exception:
-                    _upc = 1
+                    _upc = 4
                 from concurrent.futures import ThreadPoolExecutor as _UPE
                 def _do_part(i_pi):
                     i, pi = i_pi

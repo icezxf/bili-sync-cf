@@ -3388,6 +3388,11 @@ def _clean_wrong_series_metadata(cloud):
         return 0
     if not rows:
         return 0
+    # 判断哪些源是真正的剧集源（bangumi/collection），其余源的 tvshow/season NFO 都是错误产物
+    try:
+        _series_srcs = {int(x['id']) for x in ((d1_exec("SELECT id FROM sources WHERE type IN ('bangumi','collection')").get('result') or [{}])[0].get('results') or [])}
+    except Exception:
+        _series_srcs = set()
     # 每个 remote_path 下是否有视频文件（mp4/mkv/flv/webm/m4a）
     media_suffix = ('.mp4', '.mkv', '.flv', '.webm', '.m4a', '.ts')
     removed = 0
@@ -3395,17 +3400,22 @@ def _clean_wrong_series_metadata(cloud):
         rp = str(r.get('remote_path') or '')
         if not rp:
             continue
+        # 真正的季目录名含 Season\d+，跳过
+        import re as _sre
+        if _sre.search(r'Season\s*\d+', rp, _sre.I):
+            continue
+        # 属于剧集源的保留
+        sid = r.get('source_id')
+        if sid is not None and int(sid) in _series_srcs:
+            continue
         try:
             siblings = (d1_exec("SELECT file_name FROM cloud_files WHERE remote_path=?", (rp,)).get('result') or [{}])[0].get('results') or []
         except Exception:
             siblings = []
         has_media = any(str(x.get('file_name') or '').lower().endswith(media_suffix) for x in siblings)
-        # 真正的季目录名含 Season\d+，跳过
-        import re as _sre
-        if _sre.search(r'Season\s*\d+', rp, _sre.I):
-            continue
-        # 单视频目录（含媒体文件）里的 season.nfo/tvshow.nfo 是错误产物
-        if has_media:
+        # 单视频目录（含媒体文件）里的 season/tvshow NFO 是错误产物；
+        # 或源根目录（如测试-1080p/bb）的剧集 NFO：非剧集源一律清
+        if has_media or sid is None or sid not in _series_srcs:
             fid = r.get('remote_file_id')
             try:
                 if fid:

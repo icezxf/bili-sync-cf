@@ -3501,6 +3501,60 @@ def _clean_legacy_intermediate_cloud_files(cloud):
     return len(rows)
 
 
+def _clean_empty_video_dirs(cloud):
+    """清理视频子目录里残留的孤立封面（视频已删但 folder/poster 还在）。
+    判断：源根目录下的子目录，若其中没有任何 video_key 文件，则整目录残留删除。
+    保护：源根目录本身的 poster/folder/tvshow 不删；真正的 Season 目录不删。
+    """
+    import re as _sre
+    try:
+        rows = (d1_exec("SELECT id,remote_file_id,remote_path,file_name,video_key FROM cloud_files").get('result') or [{}])[0].get('results') or []
+    except Exception:
+        return 0
+    # 源根目录集合（保护）
+    protected_roots = set(_protected_source_rel_dirs() or [])
+    # 按目录分组
+    by_dir = {}
+    for r in rows:
+        rp = str(r.get('remote_path') or '')
+        if rp:
+            by_dir.setdefault(rp, []).append(r)
+    removed = 0
+    for rp, files in by_dir.items():
+        # 跳过源根目录本身
+        if any(rp == p for p in protected_roots):
+            continue
+        # 跳过真正的 Season 目录
+        if _sre.search(r'Season\s*\d+', rp, _sre.I):
+            continue
+        # 必须是某个源根目录的子目录
+        if not any(rp.startswith(p + '/') for p in protected_roots):
+            continue
+        # 若该目录没有任何 video_key 文件 → 全是残留封面，整目录删
+        has_video = any(f.get('video_key') for f in files)
+        if has_video:
+            continue
+        fids = [str(f.get('remote_file_id')) for f in files if f.get('remote_file_id')]
+        try:
+            if fids:
+                cloud.remove(fids)
+                time.sleep(1)
+        except Exception:
+            pass
+        for f in files:
+            try:
+                d1_exec('DELETE FROM cloud_files WHERE id=?', (f.get('id'),))
+            except Exception:
+                pass
+        try:
+            cloud.cleanup_empty_dirs(rp)
+        except Exception:
+            pass
+        log(f'清理空壳视频目录残留 {len(files)} 个文件: {rp}')
+        removed += len(files)
+    return removed
+
+
 def _clean_legacy_extra_covers(cloud):
     """清理历史错误产生的多余封面：
     - 普通视频目录里的 xxx-poster.jpg（原版只在 Season 结构生成 -poster）
@@ -3886,6 +3940,10 @@ def main():
         _clean_wrong_series_metadata(cloud)
     except Exception as _e:
         log(f'清理错误季级NFO失败: {_e}')
+    try:
+        _clean_empty_video_dirs(cloud)
+    except Exception as _e:
+        log(f'清理空壳视频目录失败: {_e}')
     try:
         _clean_legacy_intermediate_cloud_files(cloud)
     except Exception as _e:

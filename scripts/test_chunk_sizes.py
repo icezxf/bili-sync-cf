@@ -23,12 +23,13 @@ test_dir=c.ensure_dir(root+'/_chunksize_'+time.strftime('%H%M%S'))
 print(f'[chunk] dir={test_dir}',flush=True)
 
 DATA_MB=60
-data=os.urandom(DATA_MB*1024*1024)
-digest=hashlib.sha256(data).hexdigest()
+# 每种分片用不同数据，避免139秒传导致测不出速度
 
 def upload_with_part_size(name, part_mb):
     """手动实现上传，用指定分片大小"""
     import requests, urllib.parse, math
+    data=os.urandom(DATA_MB*1024*1024)  # 每次不同数据
+    digest=hashlib.sha256(data).hexdigest()
     part_size=part_mb*1024*1024
     parts=[]; off=0
     while off < len(data):

@@ -56,6 +56,23 @@ def sign(body, ts, rnd):
     return md5(md5(b64) + md5(f'{ts}:{rnd}')).upper()
 
 
+def _relay_url(base, kind, **params):
+    """构造中转 URL。CF Worker 用 /api/cloud/relay-*，EdgeOne 用 /relay139?api= 或 ?url=。"""
+    import urllib.parse as _up
+    base = str(base or '').strip().rstrip('/')
+    provider = str(SETTINGS.get('relay_provider') or 'cf').lower()
+    if provider == 'edgeone':
+        # EdgeOne: /relay139?url=<预签名>&token=  (PUT) 或 ?api=<path>&token= (POST)
+        target = '/relay139'
+        if kind == 'api' and 'path' in params:
+            params = dict(params)
+            params['api'] = params.pop('path')
+    else:
+        target = '/api/cloud/relay-put' if kind == 'put' else '/api/cloud/relay-api'
+    q = '&'.join(f'{k}={_up.quote(str(v), safe="")}' for k, v in params.items())
+    return base + target + ('?' + q if q else '')
+
+
 class Cloud139:
     def __init__(self, auth, proxy=None):
         self.auth = auth.replace('Basic ', '').strip()
@@ -92,7 +109,7 @@ class Cloud139:
         if _relay and SETTINGS.get('cloud_upload_relay', True):
             try:
                 import urllib.parse as _up
-                _target = _relay + '/api/cloud/relay-api?path=' + _up.quote(path, safe='') + '&token=' + _up.quote(_pwd, safe='')
+                _target = _relay_url(_relay, 'api', path=path, token=_pwd)
                 rr = requests.post(_target, data=raw.encode(), headers=headers, timeout=90)
                 rr.raise_for_status()
                 res = rr.json()
@@ -195,7 +212,7 @@ class Cloud139:
             if _relay and SETTINGS.get('cloud_upload_relay', True):
                 try:
                     import urllib.parse as _up
-                    _target = _relay + '/api/cloud/relay-put?mode=139&url=' + _up.quote(url, safe='') + '&token=' + _up.quote(_pwd, safe='')
+                    _target = _relay_url(_relay, 'put', url=url, token=_pwd)
                     r = requests.put(_target, data=chunk, headers={'Content-Type': 'application/octet-stream'}, timeout=timeout)
                     _rj = r.json()
                     if r.status_code // 100 == 2 and _rj.get('success'):
@@ -233,9 +250,9 @@ class Cloud139:
                 # 分片并发上传（默认4，可通过 upload_concurrent_parts 调整）
                 # 默认串行（上次成功运行即串行）；并发为可选优化，遇到问题可保持默认
                 try:
-                    _upc = max(1, min(16, int(SETTINGS.get('upload_concurrent_parts') or 4)))
+                    _upc = 1  # 139 分片必须顺序上传，并发会 InvalidPartOrder
                 except Exception:
-                    _upc = 4
+                    _upc = 1
                 from concurrent.futures import ThreadPoolExecutor as _UPE
                 def _do_part(i_pi):
                     i, pi = i_pi

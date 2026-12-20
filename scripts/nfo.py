@@ -145,7 +145,6 @@ def movie_nfo(info, cfg=None):
         '  <lockdata>true</lockdata>',
         f'  <dateadded>{_date(uploaded)}</dateadded>',
         f'  <uniqueid type="bilibili" default="true">{_x(bvid)}</uniqueid>',
-        f'  <id>{_x(bvid)}</id>',
     ]
     _tagline = _clean(info.get('tagline') or '').strip()
     if _tagline:
@@ -172,9 +171,6 @@ def movie_nfo(info, cfg=None):
     _mpaa = _clean(cfg.get('nfo_default_mpaa') or '')
     if _mpaa:
         lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
-    _uid = str(info.get('uploader_id') or '')
-    if _uid.isdigit():
-        lines.append(f'  <uniqueid type="bilibili_uid">{_x(_uid)}</uniqueid>')
     if thumb:
         lines.append(f'  <thumb>{_x(thumb)}</thumb>')
         lines.append(f'  <fanart>{_x(thumb)}</fanart>')
@@ -223,9 +219,6 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
         '  <lockdata>true</lockdata>',
         f'  <uniqueid type="bilibili" default="true">{_x(bvid)}</uniqueid>',
     ]
-    _uid = str(info.get('uploader_id') or '')
-    if _uid.isdigit():
-        lines.append(f'  <uniqueid type="bilibili_uid">{_x(_uid)}</uniqueid>')
     if thumb:
         lines.append(f'  <thumb>{_x(thumb)}</thumb>')
     _tagline = _clean(info.get('tagline') or '').strip()
@@ -285,8 +278,6 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
         lines.append(f'  <totalseasons>{_x(total_seasons)}</totalseasons>')
     if total_episodes not in (None, '', 0):
         lines.append(f'  <totalepisodes>{_x(total_episodes)}</totalepisodes>')
-    if str(uploader_id or '').isdigit():
-        lines.append(f'  <uniqueid type="bilibili_uid">{_x(str(uploader_id))}</uniqueid>')
     if rating not in (None, '', 0):
         lines.append(f'  <userrating>{_x(rating)}</userrating>')
     if cfg.get('nfo_include_bilibili_info', True):

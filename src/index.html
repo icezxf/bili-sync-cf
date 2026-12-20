@@ -250,6 +250,18 @@ button.ghost:hover{box-shadow:none}
  .vhead h2{font-size:14px!important}
  .vhead .badge{font-size:10px;padding:1px 5px}
 }
+/* 紧凑表单：编辑源/设置通用 */
+.field{display:flex;flex-direction:column;gap:3px;margin:6px 0;min-width:0}
+.field>label{font-size:12px;color:var(--muted-foreground);margin:0}
+.field-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:8px}
+.chk{display:inline-flex;align-items:center;gap:5px;margin:3px 8px 3px 0;font-size:13px;cursor:pointer;white-space:nowrap}
+.chk input{width:auto;min-height:0;margin:0;accent-color:var(--primary)}
+.chk-grid{display:flex;flex-wrap:wrap;gap:2px 0}
+@media(max-width:768px){
+ .field-row{grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:6px}
+ .chk{font-size:12px;margin:2px 10px 2px 0}
+ .chk input{width:16px;height:16px}
+}
 </style></head><body>
 <div id="toastWrap" class="toast-wrap"></div>
 <div id="modalRoot"></div>
@@ -527,25 +539,25 @@ async function addSelectedSearchResults(){const checks=Array.from(document.query
 async function bulkAddSources(){const el=document.getElementById('bulkSrc');const lines=(el?el.value:'').split(/\n/).map(x=>x.trim()).filter(Boolean);let ok=0,fail=0;for(const line of lines){const parts=line.split(/[,\t]/).map(x=>x.trim());const type=parts[0];const sid=parts[1]||'';let name=parts[2]||'';if(!type)continue;if(!name&&type!=='watch_later'){try{const d=await apiFull('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name)name=d.name}catch(e){}}if(!name&&type==='watch_later')name='稍后再看';if(!name){fail++;continue}const cd=quickPathFor(type,name);try{const d=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,name:name,source_id:sid,cloud_dir:cd,enabled:true})});if(d&&d.success===false)fail++;else ok++}catch(e){fail++}}toast('批量添加完成：成功 '+ok+'，失败 '+fail, fail?'bad':'');loadAll()}
 async function delSource(id){if(!(await confirmDialog('删除该视频源？关联视频会在下次同步时清理云盘文件。')))return;await fetch('/api/sources/'+id,{method:'DELETE'});loadAll()}
 function editSource(id){const s=SOURCES.find(x=>x.id===id);if(!s)return;let p={};try{p=JSON.parse(s.property||'{}')}catch{}
-const cb=(k,label)=>'<label class="row" style="margin:8px 0"><input type="checkbox" id="e_'+k+'" '+(s[k]?'checked':'')+' style="width:auto"> '+label+'</label>';
-const tx=(k,label,val)=>'<label>'+label+'</label><input id="e_'+k+'" value="'+esc(val??'')+'">';
+const cb=(k,label)=>'<label class="chk"><input type="checkbox" id="e_'+k+'" '+(s[k]?'checked':'')+'> '+esc(label)+'</label>';
+const tx=(k,label,val)=>'<div class="field"><label>'+esc(label)+'</label><input id="e_'+k+'" value="'+esc(val??'')+'"></div>';
 document.getElementById('editBox').innerHTML='<div class="card"><h2>✏️ 编辑：'+esc(s.name)+'</h2>'+
 '<h3 style="font-size:14px;color:var(--muted);margin:14px 0 6px">基础</h3>'+
-tx('name','源名称',s.name)+tx('source_id','源ID/链接',s.source_id)+tx('cloud_dir','云盘目录（留空按平台自动）',s.cloud_dir)+cb('enabled','启用')+
+'<div class="field-row">'+tx('name','源名称',s.name)+tx('source_id','源ID/链接',s.source_id)+tx('cloud_dir','云盘目录（留空按平台自动）',s.cloud_dir)+'</div>'+cb('enabled','启用')+
 '<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">扫描已删除</h3>'+
 cb('scan_deleted_videos','扫描源侧已删除视频（删除本地+云盘）')+cb('scan_deleted_once','仅下次扫描执行一次')+
 '<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">过滤</h3>'+
-tx('keyword_filters','关键词过滤（逗号分隔）',s.keyword_filters)+tx('blacklist_keywords','黑名单关键词',s.blacklist_keywords)+tx('whitelist_keywords','白名单关键词',s.whitelist_keywords)+
+'<div class="field-row">'+tx('keyword_filters','关键词过滤（逗号分隔）',s.keyword_filters)+tx('blacklist_keywords','黑名单关键词',s.blacklist_keywords)+tx('whitelist_keywords','白名单关键词',s.whitelist_keywords)+'</div>'+
 '<div class="row">'+tx('min_duration','最短时长(秒)',s.min_duration)+tx('max_duration','最长时长(秒)',s.max_duration)+'</div>'+
 '<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">下载选项（B站/外源通用）</h3>'+
-cb('download_subtitle','下载字幕')+cb('download_danmaku','下载弹幕')+cb('audio_only','仅音频')+cb('audio_only_m4a_only','仅音频仅M4A')+cb('flat_folder','平铺目录')+cb('season_structure','分季结构(番剧/合集/多P)')+cb('generate_image_post_video','生成图片帖子视频')+cb('download_ai_subtitle','下载AI字幕')+cb('download_charge_videos','下载充电专享视频')+cb('split_chapters_after_download','下载后按章节切分')+cb('use_dynamic_api','使用动态API获取投稿')+cb('collection_aggregate_enabled','启用合集聚合')+cb('download_all_seasons','下载全部季度')+
+'<div class="chk-grid">'+cb('download_subtitle','下载字幕')+cb('download_danmaku','下载弹幕')+cb('audio_only','仅音频')+cb('audio_only_m4a_only','仅音频仅M4A')+cb('flat_folder','平铺目录')+cb('season_structure','分季结构(番剧/合集/多P)')+cb('generate_image_post_video','生成图片帖子视频')+cb('download_ai_subtitle','下载AI字幕')+cb('download_charge_videos','下载充电专享视频')+cb('split_chapters_after_download','下载后按章节切分')+cb('use_dynamic_api','使用动态API获取投稿')+cb('collection_aggregate_enabled','启用合集聚合')+cb('download_all_seasons','下载全部季度')+'</div>'+
 '<div class="row">'+tx('ai_subtitle_language','AI字幕语言',s.ai_subtitle_language||'zh-CN')+tx('subtitle_language','字幕语言',s.subtitle_language)+'</div>'+
 '<div class="row">'+tx('published_after','发布时间起',s.published_after)+tx('published_before','发布时间止',s.published_before)+'</div>'+
 '<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">AI 重命名</h3>'+
-cb('ai_rename','启用AI重命名')+cb('ai_rename_enable_multi_page','多P视频启用AI重命名')+cb('ai_rename_enable_collection','合集启用AI重命名')+cb('ai_rename_enable_bangumi','番剧启用AI重命名')+cb('ai_rename_rename_parent_dir','AI重命名上级目录')+tx('ai_rename_prompt','命名提示词(通用)',s.ai_rename_prompt)+tx('ai_rename_video_prompt','视频AI提示词',s.ai_rename_video_prompt)+tx('ai_rename_audio_prompt','音频AI提示词',s.ai_rename_audio_prompt)+
+'<div class="chk-grid">'+cb('ai_rename','启用AI重命名')+cb('ai_rename_enable_multi_page','多P视频启用AI重命名')+cb('ai_rename_enable_collection','合集启用AI重命名')+cb('ai_rename_enable_bangumi','番剧启用AI重命名')+cb('ai_rename_rename_parent_dir','AI重命名上级目录')+'</div>'+'<div class="field-row">'+tx('ai_rename_prompt','命名提示词(通用)',s.ai_rename_prompt)+tx('ai_rename_video_prompt','视频AI提示词',s.ai_rename_video_prompt)+tx('ai_rename_audio_prompt','音频AI提示词',s.ai_rename_audio_prompt)+'</div>'+
 '<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">凭证 / 参数</h3>'+
-'<label>该源专用 Cookie</label><input id="e_cred" type="password" value="'+esc(p.credential||'')+'">'+
-tx('ytdlp_args','yt-dlp 额外参数',p.ytdlp_args)+tx('collection_type','合集类型(season/series)',s.collection_type)+tx('cover','封面URL',s.cover)+tx('filter_option','源级filter_option(JSON)',s.filter_option)+'<button class="ghost" style="margin-bottom:8px" onclick="openFilterOptionDialog('+s.id+')">可视化编辑 filter_option</button>'+tx('selected_seasons','选中季度(JSON)',s.selected_seasons)+'<button class="ghost" style="margin-bottom:8px" onclick="openSeasonsDialog('+s.id+')">选择季度</button>'+tx('selected_videos','选中投稿BVID(JSON)',s.selected_videos)+'<button class="ghost" style="margin-bottom:8px" onclick="openSelectedVideosDialog('+s.id+')">选择投稿视频</button>'+
+'<div class="field-row"><div class="field"><label>该源专用 Cookie</label><input id="e_cred" type="password" value="'+esc(p.credential||'')+'"></div>'+
+tx('ytdlp_args','yt-dlp 额外参数',p.ytdlp_args)+tx('collection_type','合集类型(season/series)',s.collection_type)+tx('cover','封面URL',s.cover)+'</div>'+tx('filter_option','源级filter_option(JSON)',s.filter_option)+'<button class="ghost" style="margin-bottom:8px" onclick="openFilterOptionDialog('+s.id+')">可视化编辑 filter_option</button>'+tx('selected_seasons','选中季度(JSON)',s.selected_seasons)+'<button class="ghost" style="margin-bottom:8px" onclick="openSeasonsDialog('+s.id+')">选择季度</button>'+tx('selected_videos','选中投稿BVID(JSON)',s.selected_videos)+'<button class="ghost" style="margin-bottom:8px" onclick="openSelectedVideosDialog('+s.id+')">选择投稿视频</button>'+
 '<div style="margin-top:16px"><button onclick="saveSource('+id+')">保存</button> <button class="ghost" onclick="document.getElementById(\'editBox\').innerHTML=\''+''+'\'">取消</button></div></div>'}
 async function saveSource(id){const s=SOURCES.find(x=>x.id===id);let p={};try{p=JSON.parse(s.property||'{}')}catch{}
 p.credential=document.getElementById('e_cred').value;p.ytdlp_args=document.getElementById('e_ytdlp_args').value;

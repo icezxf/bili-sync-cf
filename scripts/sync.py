@@ -203,32 +203,44 @@ class Cloud139:
         if not parts:
             parts = [{'partNumber': 1, 'partSize': 0, 'parallelHashCtx': {'partOffset': 0}}]
 
-        def put_part(url, chunk, idx, timeout=300):
+        def put_part(url, chunk, idx, timeout=None):
             if requests is None:
                 raise RuntimeError('requests 未安装')
-            # 优先通过 CF Worker 中转（CF 网络直连139，速度远快于境外runner）
+            if timeout is None:
+                # 按 20KB/s 最慢链路估算，最低 300s，封顶 900s
+                timeout = min(900, max(300, int(len(chunk) / 1024 / 20)))
             _relay = str(SETTINGS.get('worker_url') or '').strip().rstrip('/')
             _pwd = str(SETTINGS.get('admin_password') or 'admin123').strip()
-            if _relay and SETTINGS.get('cloud_upload_relay', True):
+            # 单片内部重试 3 次（只重传这一片，不重建整个 upload 会话）
+            last = None
+            for _patt in range(1, 4):
                 try:
-                    import urllib.parse as _up
-                    _target = _relay_url(_relay, 'put', url=url, token=_pwd)
-                    r = requests.put(_target, data=chunk, headers={'Content-Type': 'application/octet-stream'}, timeout=timeout)
-                    _rj = r.json()
-                    if r.status_code // 100 == 2 and _rj.get('success'):
+                    if _relay and SETTINGS.get('cloud_upload_relay', True):
+                        try:
+                            _target = _relay_url(_relay, 'put', url=url, token=_pwd)
+                            r = requests.put(_target, data=chunk, headers={'Content-Type': 'application/octet-stream'}, timeout=timeout)
+                            _rj = r.json()
+                            if r.status_code // 100 == 2 and _rj.get('success'):
+                                return
+                            log(f'Worker中转失败(片{idx+1} 第{_patt}次), 回退直连: HTTP {r.status_code} {str(_rj)[:100]}')
+                        except Exception as _re:
+                            log(f'Worker中转异常(片{idx+1} 第{_patt}次), 回退直连: {str(_re)[:100]}')
+                    # 回退：runner 直连预签名 URL（不使用代理）
+                    r = requests.put(url, data=chunk, headers={
+                        'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))},
+                        proxies=self.proxies, timeout=timeout)
+                    if r.status_code // 100 == 2:
                         return
-                    log(f'Worker中转失败(片{idx+1}), 回退直连: HTTP {r.status_code} {str(_rj)[:120]}')
-                except Exception as _re:
-                    log(f'Worker中转异常(片{idx+1}), 回退直连: {_re}')
-            # 回退：runner 直连预签名 URL（不使用代理）
-            r = requests.put(url, data=chunk, headers={
-                'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))},
-                proxies=self.proxies, timeout=timeout)
-            if r.status_code // 100 != 2:
-                raise RuntimeError(f'PUT 失败 {r.status_code} {r.text[:200]}')
+                    last = RuntimeError(f'PUT 失败 {r.status_code} {r.text[:150]}')
+                except Exception as _e:
+                    last = _e
+                if _patt < 3:
+                    time.sleep(2 * _patt)
+            raise last or RuntimeError(f'PUT 失败(片{idx+1})')
 
         last_err = None
-        for attempt in range(1, 4):
+        _max_attempts = 2 if size > 500 * 1024 * 1024 else 3  # 超大文件减少重建会话轮数
+        for attempt in range(1, _max_attempts + 1):
             try:
                 created = self.call('/file/create', {
                     'parentFileId': dir_id, 'name': name, 'type': 'file', 'contentHash': digest,

@@ -5,16 +5,45 @@
 """
 import json, urllib.request, urllib.parse, time, re
 
+_BILI_COOKIE = ''
+
+
+def set_bili_cookie(cfg=None):
+    """从 settings 组装 B站 cookie（SESSDATA/buvid3 等），缓解 412 风控。"""
+    global _BILI_COOKIE
+    cfg = cfg or {}
+    parts = []
+    for key, name in [('sessdata','SESSDATA'), ('bili_jct','bili_jct'), ('buvid3','buvid3'),
+                      ('buvid4','buvid4'), ('dedeuserid','DedeUserID'), ('dedeuserid_ck_md5','DedeUserID__ckMd5')]:
+        v = cfg.get(key)
+        if v:
+            parts.append(f'{name}={v}')
+    _BILI_COOKIE = '; '.join(parts)
+    return _BILI_COOKIE
+
 
 def _http_get(url, referer='https://www.bilibili.com/'):
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
-        'Referer': referer, 'Accept': '*/*',
+        'Referer': referer, 'Accept': 'application/json, text/plain, */*',
     }
+    if _BILI_COOKIE:
+        headers['Cookie'] = _BILI_COOKIE
     import requests
-    r = requests.get(url, headers=headers, timeout=30)
-    r.raise_for_status()
-    return r.content
+    last = None
+    for attempt in range(3):
+        try:
+            r = requests.get(url, headers=headers, timeout=30)
+            if r.status_code == 412:
+                last = RuntimeError('412 Precondition Failed')
+                time.sleep(2 * (attempt + 1))
+                continue
+            r.raise_for_status()
+            return r.content
+        except Exception as e:
+            last = e
+            time.sleep(2 * (attempt + 1))
+    raise last
 
 
 def bvid_to_cids(bvid):
@@ -234,6 +263,7 @@ def elems_to_ass(elems, title, width=1920, height=1080, cfg=None):
 
 def download_danmaku_for_video(bvid, title, cfg=None, aid=0):
     """给一个 B站视频下载弹幕并返回 ASS 文本。bvid 从 info.json 的 id 取。"""
+    set_bili_cookie(cfg)
     pages = bvid_to_cids(bvid)
     if not pages:
         return {}

@@ -3343,12 +3343,6 @@ def _protected_source_rel_dirs():
                         dirs.add(v)
     except Exception:
         pass
-    try:
-        _ur = _upper_root_rel()
-        if _ur:
-            dirs.add(_ur)
-    except Exception:
-        pass
     return sorted(dirs, key=len, reverse=True)
 
 
@@ -4037,7 +4031,6 @@ def main():
             _ass_rows = []
             _name_to_vid = {}
             _dir_vids = {}
-            _uploaders = {}
             for _jf2 in out.rglob('*.info.json'):
                 try:
                     _inf2 = json.loads(_jf2.read_text(encoding='utf-8'))
@@ -4047,13 +4040,6 @@ def main():
                     _vid2 = str(_inf2['id'])
                     _name_to_vid[_jf2.name[:-len('.info.json')]] = _vid2
                     _dir_vids.setdefault(str(_jf2.parent), set()).add(_vid2)
-                _mid2 = str(_inf2.get('uploader_id') or '')
-                if _mid2.isdigit():
-                    _ud2 = str(_inf2.get('upload_date') or '')
-                    _pub2 = f'{_ud2[:4]}-{_ud2[4:6]}-{_ud2[6:8]} 00:00:00' if len(_ud2) >= 8 else ''
-                    _uploaders.setdefault(_mid2, {'name': _inf2.get('uploader') or _inf2.get('channel') or '',
-                                                  'face': _inf2.get('uploader_face') or '',
-                                                  'pubtime': _pub2})
             # 所有 info.json 读取完毕，清理 yt-dlp 中间产物（对齐原版只上传最终文件）
             _clean_intermediate_sidecars(out)
             downloaded = [f for f in out.rglob('*') if f.is_file()]  # 重新收集最终文件
@@ -4232,12 +4218,6 @@ def main():
                 finish_download_tasks(src, _task_vids, _failed_vids, _cancelled_vids)
             except Exception as _e:
                 log(f'更新下载任务状态失败: {_e}')
-            try:
-                _n_upper = upload_upper_assets(cloud_obj, _uploaders)
-                if _n_upper:
-                    lstats['uploaded'] += _n_upper
-            except Exception as _e:
-                log(f'上传UP主缓存失败: {_e}')
             for _m, _td, _fn, _fid in _ass_rows:
                 try:
                     _key = _td + '/' + _fn

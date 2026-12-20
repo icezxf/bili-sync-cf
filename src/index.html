@@ -12,7 +12,8 @@
   --primary-foreground:oklch(0.984 0.003 247.858);
   --secondary:oklch(0.968 0.007 247.896);
   --muted:oklch(0.968 0.007 247.896);
-  --muted-foreground:oklch(0.554 0.046 257.417);
+  --muted-foreground:oklch(0.48 0.045 257.417);
+  --secondary-foreground:oklch(0.208 0.042 265.755);
   --accent:oklch(0.968 0.007 247.896);
   --accent-foreground:oklch(0.208 0.042 265.755);
   --destructive:oklch(0.577 0.245 27.325);
@@ -33,7 +34,8 @@
   --primary-foreground:oklch(0.208 0.042 265.755);
   --secondary:oklch(0.279 0.041 260.031);
   --muted:oklch(0.279 0.041 260.031);
-  --muted-foreground:oklch(0.704 0.04 256.788);
+  --muted-foreground:oklch(0.8 0.03 256.788);
+  --secondary-foreground:oklch(0.984 0.003 247.858);
   --accent:oklch(0.279 0.041 260.031);
   --accent-foreground:oklch(0.984 0.003 247.858);
   --destructive:oklch(0.704 0.191 22.216);
@@ -45,7 +47,7 @@
   --sidebar-accent:oklch(0.279 0.041 260.031);
   --sidebar-border:oklch(1 0 0 / 10%);
 }
-*{box-sizing:border-box}html,body{margin:0;padding:0;max-width:100%;overflow-x:hidden}:root{--tabbar-h:56px}body{background:var(--background);color:var(--foreground);font:14px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+*{box-sizing:border-box}html,body{margin:0;padding:0;max-width:100%;overflow-x:hidden}:root{--tabbar-h:56px}body{background:var(--background);color:var(--foreground);font:14px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased;line-height:1.5}
 .app{display:flex;min-height:100vh}
 .sidebar{width:240px;flex-shrink:0;background:var(--sidebar);border-right:1px solid var(--sidebar-border);display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
 .brand{height:73px;display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--sidebar-border);flex-shrink:0}
@@ -56,7 +58,7 @@
 .brand-sub{font-size:12px;color:var(--muted-foreground);white-space:nowrap}
 .nav{flex:1;padding:12px 8px;overflow-y:auto;display:flex;flex-direction:column;gap:22px}
 .nav-group{display:flex;flex-direction:column;gap:2px}
-.nav-sec{padding:0 12px 6px;font-size:12px;font-weight:500;letter-spacing:.04em;text-transform:uppercase;color:var(--muted-foreground)}
+.nav-sec{padding:0 12px 6px;font-size:13px;font-weight:500;letter-spacing:.04em;text-transform:uppercase;color:var(--muted-foreground)}
 .nav-item{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:8px;cursor:pointer;color:var(--foreground);font-size:14px;font-weight:500;transition:background .15s;user-select:none}
 .nav-item:hover{background:var(--sidebar-accent)}
 .nav-item.active{background:var(--sidebar-accent);color:var(--foreground);font-weight:600}
@@ -66,15 +68,15 @@
 .main{flex:1;min-width:0;padding:24px 28px;max-width:1200px}
 .topbar{display:none}
 .page-head{margin-bottom:20px}.page-head h1{font-size:24px;font-weight:700;margin:0 0 4px;letter-spacing:-.01em}
-.page-head p{color:var(--muted-foreground);margin:0;font-size:13px}
-.card{background:var(--card);color:var(--card-foreground);border:1px solid var(--border);border-radius:10px;padding:18px;margin-bottom:16px}
+.page-head p{color:var(--muted-foreground);margin:0;font-size:14px}
+.card{background:var(--card);color:var(--card-foreground);border:1px solid var(--border);border-radius:10px;padding:18px;margin-bottom:12px}
 .card h2{font-size:15px;font-weight:600;margin:0 0 14px;display:flex;align-items:center;gap:8px}
-label{display:block;margin:12px 0 5px;color:var(--muted-foreground);font-size:13px}
+label{display:block;margin:8px 0 4px;color:var(--foreground);font-size:13px;font-weight:500}
 input,select,textarea{width:100%;padding:8px 11px;border:1px solid var(--input);border-radius:8px;background:var(--background);color:var(--foreground);font-size:14px;outline:none;font-family:inherit}
 input:focus,select:focus,textarea:focus{border-color:var(--ring);box-shadow:0 0 0 2px color-mix(in oklch,var(--ring) 35%,transparent)}
 textarea{min-height:80px;resize:vertical}
 input[type=checkbox]{width:auto;accent-color:var(--primary)}
-button{padding:8px 14px;border:0;border-radius:8px;background:var(--primary);color:var(--primary-foreground);cursor:pointer;font-size:13px;font-weight:500;line-height:1.3}
+button{padding:8px 14px;border:0;border-radius:8px;background:var(--primary);color:var(--primary-foreground);cursor:pointer;font-size:14px;font-weight:500;line-height:1.3}
 button:hover{opacity:.9}button:disabled{opacity:.5;cursor:not-allowed}
 button.danger{background:var(--destructive);color:#fff}
 button.ghost{background:transparent;color:var(--foreground);border:1px solid var(--border)}
@@ -88,16 +90,16 @@ th{color:var(--muted-foreground);font-weight:500}tr:last-child td{border-bottom:
 [data-theme=dark] .badge.ok{background:oklch(0.35 0.06 155 / 0.6);color:oklch(0.85 0.1 155)}
 [data-theme=dark] .badge.bad{background:oklch(0.35 0.08 25 / 0.6);color:oklch(0.85 0.1 25)}
 .stat{display:flex;gap:16px;flex-wrap:wrap}.stat .box{flex:1;min-width:110px;background:var(--muted);border-radius:10px;padding:14px;text-align:center}
-.stat .box b{display:block;font-size:22px;margin-bottom:2px}.stat .box span{color:var(--muted-foreground);font-size:12px}
-.muted{color:var(--muted-foreground);font-size:12px}
-.hint{background:var(--muted);border-radius:8px;padding:10px 12px;margin:10px 0;font-size:12px;color:var(--muted-foreground)}
+.stat .box b{display:block;font-size:22px;margin-bottom:2px}.stat .box span{color:var(--muted-foreground);font-size:13px}
+.muted{color:var(--muted-foreground);font-size:13px}
+.hint{background:var(--muted);border-radius:8px;padding:10px 12px;margin:10px 0;font-size:13px;color:var(--muted-foreground)}
 .qrbox{text-align:center;padding:16px}.qrbox img{max-width:220px;border:1px solid var(--border);border-radius:8px}
 .tabbar{display:none}
 
 /* ==== 对齐 bili-sync-up (shadcn/tailwind tokens) ==== */
 .sidebar{width:256px;background:var(--background);border-right:1px solid var(--border)}
 .nav{padding:12px 8px;gap:24px}
-.nav-sec{padding:0 12px;margin-bottom:8px;font-size:12px;font-weight:500}
+.nav-sec{padding:0 12px;margin-bottom:8px;font-size:13px;font-weight:500}
 .nav-item{padding:10px 12px;border-radius:8px;font-size:14px;font-weight:500;gap:12px;transition:background .15s}
 .nav-item:hover{background:color-mix(in oklch,var(--accent) 50%,transparent)}
 .nav-item.active{background:var(--accent);font-weight:500}
@@ -114,15 +116,15 @@ th{color:var(--muted-foreground);font-weight:500}tr:last-child td{border-bottom:
 .btn-outline{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 14px;font-size:13px;
   background:transparent;color:var(--foreground);border:1px solid var(--border);border-radius:8px;text-decoration:none;cursor:pointer;flex:0 0 auto}
 .btn-outline:hover{background:var(--accent)}
-.content{padding:24px}
-.card{border-radius:12px;padding:20px 24px;box-shadow:0 1px 2px 0 rgb(0 0 0 / .05)}
-.card h2{font-size:16px;font-weight:600;margin-bottom:16px}
+.content{padding:20px}
+.card{border-radius:12px;padding:16px 20px;box-shadow:0 1px 2px 0 rgb(0 0 0 / .05)}
+.card h2{font-size:16px;font-weight:600;margin-bottom:12px}
 button{height:36px;padding:0 16px;font-size:14px;border-radius:8px}
 button.ghost{border:1px solid var(--border)}
-label{color:var(--foreground);font-size:13px;font-weight:500;margin:12px 0 6px}
+label{color:var(--foreground);font-size:13px;font-weight:500;margin:8px 0 4px}
 input,select{height:36px;padding:8px 12px;font-size:14px;border-radius:8px}
 textarea{padding:8px 12px;font-size:14px;border-radius:8px}
-.page-head{margin-bottom:24px}
+.page-head{margin-bottom:16px}
 .page-head h1{font-size:24px;font-weight:600;margin-bottom:6px}
 .page-head p{font-size:14px}
 .sidebar-mask{display:none}
@@ -137,7 +139,7 @@ textarea{padding:8px 12px;font-size:14px;border-radius:8px}
 .vmeta{padding:12px 14px;display:flex;flex-direction:column;gap:8px}
 .vtitle{font-weight:600;font-size:14px;line-height:1.4;cursor:pointer;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .vrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.vrow button{height:30px;padding:0 10px;font-size:12px}
+.vrow button{height:32px;padding:0 10px;font-size:13px}
 .vrow .badge{margin-right:auto}
 .badge.warn{background:oklch(0.94 0.05 75/.5);color:oklch(0.45 0.12 75)}
 .badge.info{background:oklch(0.94 0.04 250/.5);color:oklch(0.42 0.1 250)}
@@ -153,7 +155,7 @@ textarea{padding:8px 12px;font-size:14px;border-radius:8px}
 .vhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .vhead .grow{flex:1}
 .vcheck{width:16px;height:16px}
-.crumb{font-size:12px;margin-bottom:8px}
+.crumb{font-size:13px;margin-bottom:8px}
 
 .modal-mask{position:fixed;inset:0;background:rgb(0 0 0/.45);z-index:90;display:flex;align-items:center;justify-content:center;padding:16px}
 .modal{background:var(--card);color:var(--card-foreground);border:1px solid var(--border);border-radius:12px;max-width:640px;width:100%;max-height:85vh;display:flex;flex-direction:column;box-shadow:0 20px 50px rgb(0 0 0/.25)}
@@ -161,7 +163,7 @@ textarea{padding:8px 12px;font-size:14px;border-radius:8px}
 .modal-body{padding:16px 20px;overflow:auto;flex:1}
 .modal-foot{padding:12px 20px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px}
 .modal-body .row{align-items:flex-start}
-.glossary-tip{position:fixed;z-index:120;max-width:300px;background:var(--popover,var(--card));color:var(--card-foreground);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;line-height:1.6;box-shadow:0 8px 24px rgb(0 0 0/.16)}
+.glossary-tip{position:fixed;z-index:120;max-width:300px;background:var(--popover,var(--card));color:var(--card-foreground);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.6;box-shadow:0 8px 24px rgb(0 0 0/.16)}
 .has-glossary{cursor:help;text-decoration:underline dotted var(--muted-foreground)}
 
 /* ==== UI 精致化 ==== */
@@ -180,16 +182,16 @@ button.ghost:hover{box-shadow:none}
 .vcover{aspect-ratio:16/9;background:var(--muted);display:flex;align-items:center;justify-content:center;overflow:hidden}
 .vcover img{width:100%;height:100%;object-fit:cover;display:block}
 .vmeta{padding:10px}
-.vtitle{font-weight:600;font-size:13px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:36px}
+.vtitle{font-weight:600;font-size:14px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:38px}
 .srcbadges{max-width:100%}
-.srcbadges .badge{font-size:10px;padding:1px 6px}
+.srcbadges .badge{font-size:12px;padding:1px 6px}
 .stat .box{transition:transform .15s}
 .stat .box:hover{transform:translateY(-2px)}
 .skeleton{background:linear-gradient(90deg,var(--muted) 25%,var(--accent) 50%,var(--muted) 75%);background-size:200% 100%;animation:shimmer 1.4s infinite;border-radius:6px}
 @keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
 .progress-bar{height:8px;background:var(--muted);border-radius:4px;overflow:hidden}
 .progress-bar>i{display:block;height:100%;background:linear-gradient(90deg,var(--primary),color-mix(in oklch,var(--primary) 60%,var(--ring)));border-radius:4px;transition:width .3s}
-.empty{padding:28px 12px;text-align:center;color:var(--muted-foreground);font-size:13px}
+.empty{padding:28px 12px;text-align:center;color:var(--muted-foreground);font-size:14px}
 .empty .ico{font-size:28px;display:block;margin-bottom:8px;opacity:.6}
 .toast-wrap{position:fixed;right:20px;bottom:20px;z-index:200;display:flex;flex-direction:column;gap:8px;pointer-events:none}
 .toast{background:var(--card);color:var(--card-foreground);border:1px solid var(--border);border-radius:10px;padding:10px 14px;box-shadow:0 8px 30px rgb(0 0 0/.18);font-size:13px;animation:toastIn .2s ease-out;max-width:340px}
@@ -229,7 +231,7 @@ button.ghost:hover{box-shadow:none}
  .setnav .nav-item{flex:0 1 auto;white-space:nowrap;padding:8px 12px;min-height:40px;margin:0}
  /* 表格：自适应列宽+自动换行，不横滑 */
  .card table{display:table;width:100%;table-layout:auto;overflow:visible;white-space:normal}
- th,td{padding:8px 6px;font-size:12px;word-break:break-word;overflow-wrap:anywhere}
+  th,td{padding:8px 6px;font-size:13px;word-break:break-word;overflow-wrap:anywhere}
  /* 统计卡片：一行多个 */
  .stat{gap:8px}
  .stat .box{flex:1 1 calc(33% - 6px);min-width:0;padding:10px 6px}
@@ -237,7 +239,7 @@ button.ghost:hover{box-shadow:none}
  /* 视频网格：窄屏2列 */
  .vgrid{grid-template-columns:repeat(auto-fill,minmax(min(45%,150px),1fr));gap:8px}
  .vmeta{padding:8px}
- .vtitle{font-size:12px}
+  .vtitle{font-size:13px}
  .vcard:hover{transform:none}
  .card:hover{border-color:var(--border)}
  /* 弹窗/Toast */
@@ -248,19 +250,30 @@ button.ghost:hover{box-shadow:none}
  /* vhead 一行 */
  .vhead{gap:6px}
  .vhead h2{font-size:14px!important}
- .vhead .badge{font-size:10px;padding:1px 5px}
+  .vhead .badge{font-size:11px;padding:1px 5px}
 }
 /* 紧凑表单：编辑源/设置通用 */
 .field{display:flex;flex-direction:column;gap:3px;margin:6px 0;min-width:0}
-.field>label{font-size:12px;color:var(--muted-foreground);margin:0}
+.field>label{font-size:13px;color:var(--foreground);font-weight:500;margin:0}
 .field-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:8px}
 .chk{display:inline-flex;align-items:center;gap:5px;margin:3px 8px 3px 0;font-size:13px;cursor:pointer;white-space:nowrap}
 .chk input{width:auto;min-height:0;margin:0;accent-color:var(--primary)}
 .chk-grid{display:flex;flex-wrap:wrap;gap:2px 0}
+/* 设置页：label + 控件并排，减少纵向堆叠 */
+.settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:8px 16px;margin-top:4px}
+.settings-grid .set-field{display:flex;align-items:center;gap:8px;min-width:0}
+.settings-grid .set-field>label{margin:0;flex:0 0 38%;font-size:13px;color:var(--foreground);line-height:1.35}
+.settings-grid .set-field>input,.settings-grid .set-field>select,.settings-grid .set-field>textarea{flex:1;min-width:0;height:auto;min-height:36px}
+.settings-grid .set-field>textarea{min-height:70px}
+.settings-grid .set-field.chk-field{display:flex;align-items:center}
+.settings-grid .set-field.chk-field>label{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.settings-grid .set-field.chk-field>input[type=checkbox]{flex:0 0 auto;width:16px;height:16px;margin:0}
 @media(max-width:768px){
- .field-row{grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:6px}
- .chk{font-size:12px;margin:2px 10px 2px 0}
- .chk input{width:16px;height:16px}
+  .field-row{grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:6px}
+  .chk{font-size:13px;margin:2px 10px 2px 0}
+  .chk input{width:16px;height:16px}
+  .settings-grid{grid-template-columns:1fr;gap:6px}
+  .settings-grid .set-field>label,.settings-grid .set-field.chk-field>label{white-space:normal;flex:0 0 40%}
 }
 </style></head><body>
 <div id="toastWrap" class="toast-wrap"></div>
@@ -442,7 +455,7 @@ function srcBadges(s){const b=[];const add=(t,c)=>b.push('<span class="badge '+(
 function renderSources(){return '<div class="card"><div class="vhead"><h2 style="margin:0">📺 视频源列表</h2><span class="grow"></span><span class="badge info">每轮扫描数量: '+(ST.submission_scan_batch_size||0)+'</span><span class="badge info">自适应扫描: '+(ST.submission_adaptive_scan?'开':'关')+'（最大 '+(ST.submission_adaptive_max_hours||24)+'h）</span><button onclick="go(\'add-source\')">➕ 添加视频源</button></div>'+(SOURCES.length?'<table style="margin-top:12px"><tr><th>平台/类型</th><th>名称</th><th>云盘目录</th><th>状态</th><th>操作</th></tr>'+SOURCES.map(s=>'<tr><td>'+esc(s.type)+'</td><td><div style="display:flex;align-items:center;gap:8px">'+(s.cover?'<img src="/api/cover?url='+encodeURIComponent(s.cover)+'" alt="" style="width:40px;height:40px;border-radius:6px;object-fit:cover;flex-shrink:0" loading="lazy">':'')+'<div>'+esc(s.name)+'<div class="srcbadges">'+srcBadges(s)+'</div></div></div></td><td class="muted">'+esc(s.cloud_dir||(platformName(s.type)+' / '+s.name))+'</td><td>'+(s.enabled?'<span class="badge ok">启用</span>':'<span class="badge">停用</span>')+'</td><td><button class="ghost" onclick="editSource('+s.id+')">编辑</button> <button class="danger" onclick="delSource('+s.id+')">删</button></td></tr>').join('')+'</table>':'<p class="muted" style="margin-top:12px">还没有视频源</p>')+'</div><div id="editBox"></div>'}
 function platformName(t){return ['submission','favorite','watch_later','collection','bangumi'].includes(t)?'B站':t==='youtube'?'YouTube':t==='douyin'?'抖音':t==='tiktok'?'TikTok':t==='manga'?'B站漫画':t==='pugv'?'B站课程':t}
 function renderSettings(){const g=SETGROUPS.find(x=>x.id===setGroup)||SETGROUPS[0];const q=String(SETQ||'').trim().toLowerCase();const fields=g.fields.filter(f=>!q||String(f[0]).toLowerCase().includes(q)||String(f[1]).toLowerCase().includes(q));return '<div class="setlayout"><div class="setnav">'+SETGROUPS.map(x=>'<div class="nav-item '+(x.id===setGroup?'active':'')+'" onclick="setGroup=\''+x.id+'\';SETQ=\'\';renderPage()"><span class="ico">'+x.ico+'</span>'+groupName(x)+'</div>').join('')+'</div>'+
-'<div style="flex:1;min-width:0"><div class="card"><h2>'+g.ico+' '+groupName(g)+'</h2><div style="display:flex;gap:8px;align-items:center"><input id="setSearch" placeholder="搜索当前分组设置项…" value="'+esc(SETQ||'')+'" oninput="filterSettings(this.value)">'+(SETQ?'<button class="ghost" style="flex:0 0 auto" onclick="SETQ=\'\';renderPage()">清空清空</button>':'')+'</div>'+(fields.length?fields.map(f=>fieldHtml(f[0],f[1],f[2],f[3])).join(''):(q?'<p class="muted" style="margin-top:12px">无匹配设置项</p>':''))+(g.fields.length?'<button style="margin-top:16px" onclick="saveGroup()">'+tr('保存')+groupName(g)+'</button>':'')+(g.id==='ai_rename'?'<div style="display:flex;gap:8px;margin-top:12px"><button class="ghost" onclick="openAiPromptDialog()">AI 提示词</button><button class="ghost" onclick="openAiHistoryDialog()">命名历史</button></div>':'')+(g.id==='database'?'<div style="margin-top:16px">'+renderDatabase()+'</div>':'')+'</div></div></div>'}
+'<div style="flex:1;min-width:0"><div class="card"><h2>'+g.ico+' '+groupName(g)+'</h2><div style="display:flex;gap:8px;align-items:center"><input id="setSearch" placeholder="搜索当前分组设置项…" value="'+esc(SETQ||'')+'" oninput="filterSettings(this.value)">'+(SETQ?'<button class="ghost" style="flex:0 0 auto" onclick="SETQ=\'\';renderPage()">清空</button>':'')+'</div>'+(fields.length?'<div class="settings-grid">'+fields.map(f=>fieldHtml(f[0],f[1],f[2],f[3])).join('')+'</div>':(q?'<p class="muted" style="margin-top:12px">无匹配设置项</p>':''))+(g.fields.length?'<button style="margin-top:16px" onclick="saveGroup()">'+tr('保存')+groupName(g)+'</button>':'')+(g.id==='ai_rename'?'<div style="display:flex;gap:8px;margin-top:12px"><button class="ghost" onclick="openAiPromptDialog()">AI 提示词</button><button class="ghost" onclick="openAiHistoryDialog()">命名历史</button></div>':'')+(g.id==='database'?'<div style="margin-top:16px">'+renderDatabase()+'</div>':'')+'</div></div></div>'}
 function filterSettings(v){SETQ=v;const pos=(document.getElementById('setSearch')||{}).selectionStart||0;renderPage();const el=document.getElementById('setSearch');if(el){el.focus();try{el.setSelectionRange(pos,pos)}catch(e){}}}
 function openFilterOptionDialog(sourceId){const s=SOURCES.find(x=>x.id===sourceId)||{};let fo={};try{const raw=s.filter_option;fo=raw?JSON.parse(raw):{}}catch(e){}const mk=(id,label,opts,cur)=>'<label>'+label+'</label><select id="'+id+'"><option value="">继承全局</option>'+opts.map(o=>'<option value="'+o+'"'+(String(cur||'')===o?' selected':'')+'>'+o+'</option>').join('')+'</select>';const body='<div class="row"><div>'+mk('fo_max','视频最高质量',['8k','4k','1080p','720p','480p','360p'],fo.max_quality)+'</div><div>'+mk('fo_min','视频最低质量',['360p','480p','720p','1080p','4k'],fo.min_quality)+'</div></div><div class="row"><div>'+mk('fo_amax','音频最高质量',['hires','320k','192k','128k','64k'],fo.audio_max_quality)+'</div><div>'+mk('fo_amin','音频最低质量',['64k','128k','192k','320k'],fo.audio_min_quality)+'</div></div>'+mk('fo_codecs','编码优先级',['avc_hev_av1','av1_hev_avc','hev_avc_av1','avc_only'],fo.codecs)+'<label class="row" style="margin:10px 0"><input type="checkbox" id="fo_nohdr" style="width:auto" '+(fo.no_hdr?'checked':'')+'> 禁用HDR</label><label class="row" style="margin:10px 0"><input type="checkbox" id="fo_nodolby" style="width:auto" '+(fo.no_dolby?'checked':'')+'> 禁用杜比</label><label class="row" style="margin:10px 0"><input type="checkbox" id="fo_nohires" style="width:auto" '+(fo.no_hires?'checked':'')+'> 禁用Hi-Res</label>';openModal({title:'源级流过滤 filter_option',bodyHtml:body,actions:[{label:'取消'},{label:'保存',onclick:()=>{const obj={};const g=id=>{const el=document.getElementById(id);return el?el.value:''};if(g('fo_max'))obj.max_quality=g('fo_max');if(g('fo_min'))obj.min_quality=g('fo_min');if(g('fo_amax'))obj.audio_max_quality=g('fo_amax');if(g('fo_amin'))obj.audio_min_quality=g('fo_amin');if(g('fo_codecs'))obj.codecs=g('fo_codecs');if(document.getElementById('fo_nohdr')&&document.getElementById('fo_nohdr').checked)obj.no_hdr=true;if(document.getElementById('fo_nodolby')&&document.getElementById('fo_nodolby').checked)obj.no_dolby=true;if(document.getElementById('fo_nohires')&&document.getElementById('fo_nohires').checked)obj.no_hires=true;const el=document.getElementById('e_filter_option');if(el)el.value=Object.keys(obj).length?JSON.stringify(obj):'';toast('已写入 filter_option，点击保存源生效')}}]})}
 async function loadSpaceVideos(mid){const box=document.getElementById('sv_list');if(box)box.innerHTML='<p class="muted">加载中…</p>';const q=(document.getElementById('sv_q')&&document.getElementById('sv_q').value||'').trim();try{const d=await apiFull('/api/bili/space?mid='+encodeURIComponent(mid)+'&q='+encodeURIComponent(q));if(!d.success)throw new Error(d.error||'加载失败');const list=d.data||[];const sel=window.__sv_selected||new Set();if(box)box.innerHTML=list.length?'<table><tr><th></th><th>标题</th><th>BVID</th></tr>'+list.map(v=>'<tr><td><input type="checkbox" class="svcheck" value="'+esc(v.bvid)+'" '+(sel.has(v.bvid)?'checked':'')+' onchange="if(this.checked)window.__sv_selected.add(this.value);else window.__sv_selected.delete(this.value)"></td><td>'+esc(v.title)+'</td><td class="muted">'+esc(v.bvid)+'</td></tr>').join('')+'</table>':'<p class="muted">无视频/无结果</p>'}catch(e){if(box)box.innerHTML='<p class="muted">加载失败：'+esc(String(e))+'</p>'}}
@@ -452,16 +465,16 @@ function openSelectedVideosDialog(sourceId){const s=SOURCES.find(x=>x.id===sourc
 
 const SETTING_GLOSSARY={skip_bangumi_preview:'番剧预告',webhook_format:'推送通知',notification_timeout:'推送通知',notification_retry_count:'推送通知',youtube_proxy:'网络代理',paused_scan_platforms:'暂停扫描',collection_folder_mode:'合集文件夹模式',collection_use_season_structure:'分季结构',multi_page_use_season_structure:'分季结构',bangumi_use_season_structure:'分季结构',submission_scan_batch_size:'每轮扫描数量',submission_adaptive_scan:'自适应扫描频率',submission_adaptive_max_hours:'自适应扫描频率',nfo_enabled:'NFO',nfo_time_type:'NFO',nfo_include_genre:'NFO',nfo_include_bilibili_info:'NFO',nfo_include_actor_info:'NFO',nfo_default_country:'NFO',nfo_default_studio:'NFO',nfo_default_tvshow_status:'NFO',nfo_empty_upper_strategy:'NFO',nfo_empty_upper_placeholder:'NFO',nfo_empty_upper_default_name:'元数据',concurrent_sources:'并发源',concurrent_video:'并发视频',concurrent_page:'并发分页',enable_incremental_fetch:'增量获取',video_max_quality:'视频质量',codec_priority:'编码优先级',no_hdr:'HDR',parallel_download_use_aria2:'Aria2',ai_rename_enabled:'AI 重命名',notify_channel:'推送通知',network_proxy:'网络代理',danmaku_update_enabled:'弹幕刷新',large_source_download_threshold:'大源',mobile139_auth:'扫码登录',cloud_upload_relay:'139传输方式',worker_url:'139传输方式'};
 function fieldHtml(key,label,type,def){const v=ST[key]??def??'';const lbl=curLang()==='en'?key.replace(/_/g,' '):label;const gk=SETTING_GLOSSARY[key];const ga=gk?' data-glossary-term="'+esc(gk)+'"':'';
-if(type==='bool')return '<label'+ga+' class="row" style="margin:10px 0"><input type="checkbox" id="f_'+key+'" '+(v?'checked':'')+' style="width:auto"> '+esc(lbl)+'</label>';
-if(type.startsWith('select'))return '<label'+ga+'>'+esc(lbl)+'</label><select id="f_'+key+'">'+type.slice(7).split(',').map(o=>'<option value="'+o+'" '+(v===o?'selected':'')+'>'+o+'</option>').join('')+'</select>';
-if(type==='textarea')return '<label'+ga+'>'+esc(lbl)+'</label><textarea id="f_'+key+'" placeholder="'+esc(lbl)+'">'+esc(v)+'</textarea>';
-return '<label'+ga+'>'+esc(lbl)+'</label><input id="f_'+key+'" type="'+(type==='password'?'password':type==='number'?'number':'text')+'" value="'+esc(v)+'" placeholder="'+esc(lbl)+'">'}
+ if(type==='bool')return '<div class="set-field chk-field"'+ga+'><input type="checkbox" id="f_'+key+'" '+(v?'checked':'')+'><label for="f_'+key+'">'+esc(lbl)+'</label></div>';
+ if(type.startsWith('select'))return '<div class="set-field"'+ga+'><label for="f_'+key+'">'+esc(lbl)+'</label><select id="f_'+key+'">'+type.slice(7).split(',').map(o=>'<option value="'+o+'" '+(v===o?'selected':'')+'>'+o+'</option>').join('')+'</select></div>';
+ if(type==='textarea')return '<div class="set-field"'+ga+'><label for="f_'+key+'">'+esc(lbl)+'</label><textarea id="f_'+key+'" placeholder="'+esc(lbl)+'">'+esc(v)+'</textarea></div>';
+ return '<div class="set-field"'+ga+'><label for="f_'+key+'">'+esc(lbl)+'</label><input id="f_'+key+'" type="'+(type==='password'?'password':type==='number'?'number':'text')+'" value="'+esc(v)+'" placeholder="'+esc(lbl)+'"></div>'}
 function renderQr(){return '<div class="card"><h2>☁️ 移动云盘扫码登录</h2><p class="muted">用「中国移动云盘」App 扫码，成功后自动填入 Authorization。</p><div class="qrbox"><div id="qrArea">'+(qrImg?'<img src="'+qrImg+'" alt="二维码">':'')+'</div><p id="qrStatus" class="muted">'+esc(qrMsg)+'</p><button onclick="startQr()">'+(qrImg?'重新生成':'生成二维码')+'</button></div></div>'+
 '<div class="card"><h2>📺 B站扫码登录</h2><p class="muted">用「哔哩哔哩」App 扫码，成功后自动填入 SESSDATA / bili_jct / buvid3 / DedeUserID。</p><div class="qrbox"><div id="biliQrArea">'+(biliQrImg?'<img src="'+biliQrImg+'" alt="二维码">':'')+'</div><p class="muted">'+esc(biliQrMsg)+'</p><button onclick="startBiliQr()">'+(biliQrImg?'重新生成':'生成二维码')+'</button></div></div>'}
 let qrMsg='';
 function jobSummary(j){try{const s=typeof j.summary==='string'?JSON.parse(j.summary||'{}'):(j.summary||{});const parts=[];if(s.uploaded)parts.push('上传'+s.uploaded);if(s.deleted)parts.push('删除'+s.deleted);if(s.failed)parts.push('失败'+s.failed);if(s.videos&&s.videos.length)parts.push(s.videos.join('、'));return parts.join(' · ')||'-'}catch(e){return '-'}}
 async function cancelJob(id){try{const d=await api('/api/jobs/'+id+'/cancel',{method:'POST'});toast(d.message||'完成',d.success===false?'bad':'');loadAll()}catch(e){toast('取消失败：'+e,'bad')}}
-async function showJobLogs(id){const box=document.getElementById('jobLogBox');if(!box)return;box.innerHTML='<div class="card"><p class="muted">日志加载中…</p></div>';try{const logs=await api('/api/logs?job_id='+id+'&limit=300');const arr=Array.isArray(logs)?logs:[];box.innerHTML='<div class="card"><h2>📄 任务 #'+id+' 日志（'+arr.length+'）</h2>'+(arr.length?'<div style="max-height:420px;overflow:auto;font-family:monospace;font-size:12px;line-height:1.7">'+arr.map(l=>'<div><span class="muted">'+esc(l.created_at||'')+'</span> '+(l.level&&l.level!=='info'?'<span class="badge '+(l.level==='error'?'bad':'')+'">'+esc(l.level)+'</span> ':'')+esc(l.message)+'</div>').join('')+'</div>':'<p class="muted">该任务暂无日志</p>')+'</div>'}catch(e){box.innerHTML='<div class="card"><p class="muted">日志加载失败：'+esc(String(e))+'</p></div>'}}
+async function showJobLogs(id){const box=document.getElementById('jobLogBox');if(!box)return;box.innerHTML='<div class="card"><p class="muted">日志加载中…</p></div>';try{const logs=await api('/api/logs?job_id='+id+'&limit=300');const arr=Array.isArray(logs)?logs:[];box.innerHTML='<div class="card"><h2>📄 任务 #'+id+' 日志（'+arr.length+'）</h2>'+(arr.length?'<div style="max-height:420px;overflow:auto;font-family:monospace;font-size:13px;line-height:1.7">'+arr.map(l=>'<div><span class="muted">'+esc(l.created_at||'')+'</span> '+(l.level&&l.level!=='info'?'<span class="badge '+(l.level==='error'?'bad':'')+'">'+esc(l.level)+'</span> ':'')+esc(l.message)+'</div>').join('')+'</div>':'<p class="muted">该任务暂无日志</p>')+'</div>'}catch(e){box.innerHTML='<div class="card"><p class="muted">日志加载失败：'+esc(String(e))+'</p></div>'}}
 function jobProgressHtml(){const run=JOBS.find(j=>j.status==='running'||j.status==='pending')||JOBS[0];if(!run)return '';const cur=Number(run.progress_current||0),tot=Number(run.progress_total||0);const pct=tot>0?Math.max(0,Math.min(100,Math.round(cur*100/tot))):0;return '<div class="card"><h2>⏳ 任务进度</h2><div><span class="badge '+(run.status==='success'?'ok':run.status==='failed'?'bad':'')+'">'+esc(run.status)+'</span> <span>'+esc(run.progress_text||'')+'</span>'+(tot>0?' <span class="muted">'+cur+' / '+tot+'</span>':'')+'</div>'+(tot>0?'<div style="height:8px;background:var(--secondary);border-radius:4px;overflow:hidden;margin-top:8px"><div style="height:100%;width:'+pct+'%;background:var(--primary)"></div></div>':'')+'</div>'}
 function renderStatus(){return jobProgressHtml()+'<div class="card"><h2>📋 任务记录</h2>'+(JOBS.length?'<table><tr><th>ID</th><th>状态</th><th>触发</th><th>开始</th><th>结束</th><th>结果</th><th></th></tr>'+JOBS.map(j=>'<tr><td>'+j.id+'</td><td><span class="badge '+(j.status==='success'?'ok':j.status==='failed'?'bad':'')+'">'+esc(j.status)+'</span></td><td>'+esc(j.trigger)+'</td><td>'+esc(j.started_at||'-')+'</td><td>'+esc(j.finished_at||'-')+'</td><td class="muted">'+esc(jobSummary(j))+'</td><td><button class="ghost" onclick="showJobLogs('+j.id+')">日志</button></td></tr>').join('')+'</table>':'<p class="muted">暂无</p>')+'</div>'+
 '<div id="jobLogBox"></div>'+
@@ -513,7 +526,7 @@ function renderChangelog(){const items=[
  ['2026-12-19','登录与安全','B站/移动云盘扫码；登录 token；封面代理域名白名单'],
 ];
 return '<div class="card"><h2>📜 更新记录</h2>'+items.map(([d,t,c])=>'<div style="padding:12px 0;border-bottom:1px solid var(--border)"><div style="font-weight:600">'+t+' <span class="muted">'+d+'</span></div><div class="muted" style="font-size:13px;line-height:1.7">'+c+'</div></div>').join('')+'</div>'}
-function renderLogs(){return '<div class="card"><div class="vhead"><h2 style="margin:0">📄 同步日志（'+LOGS.length+'）</h2><span class="grow"></span><select id="logLevel" style="width:auto;min-width:100px;flex:0 0 auto" onchange="filterLogs(this.value)"><option value="">全部级别</option><option value="info">info</option><option value="warn">warn</option><option value="error">error</option></select><button class="ghost" onclick="loadAll()">刷新</button></div><div style="margin-top:12px;max-height:600px;overflow:auto;font-family:monospace;font-size:12px;line-height:1.7">'+LOGS.map(l=>'<div><span class="muted">'+esc(l.created_at||'')+'</span> '+esc(l.message)+'</div>').join('')+'</div>'+(LOGS.length?'':'<p class="muted">暂无日志，跑一次同步后会有</p>')+'</div>'}
+function renderLogs(){return '<div class="card"><div class="vhead"><h2 style="margin:0">📄 同步日志（'+LOGS.length+'）</h2><span class="grow"></span><select id="logLevel" style="width:auto;min-width:100px;flex:0 0 auto" onchange="filterLogs(this.value)"><option value="">全部级别</option><option value="info">info</option><option value="warn">warn</option><option value="error">error</option></select><button class="ghost" onclick="loadAll()">刷新</button></div><div style="margin-top:12px;max-height:600px;overflow:auto;font-family:monospace;font-size:13px;line-height:1.7">'+LOGS.map(l=>'<div><span class="muted">'+esc(l.created_at||'')+'</span> '+esc(l.message)+'</div>').join('')+'</div>'+(LOGS.length?'':'<p class="muted">暂无日志，跑一次同步后会有</p>')+'</div>'}
 function renderDatabase(){const d=DBSTATS||{};return '<div class="card"><h2>🗄️ 数据统计</h2><div class="stat"><div class="box"><b>'+(d.sources||0)+'</b><span>视频源</span></div><div class="box"><b>'+(d.videos||0)+'</b><span>视频记录</span></div><div class="box"><b>'+(d.files||0)+'</b><span>云盘映射</span></div><div class="box"><b>'+(d.jobs||0)+'</b><span>任务记录</span></div><div class="box"><b>'+(d.logs||0)+'</b><span>日志</span></div></div></div>'+
 '<div class="card"><h2>🧹 清理</h2><p class="muted">清理只删本项目的记录，不动云盘文件。</p><button class="ghost" onclick="cleanDB(LOG)">清理日志</button> <button class="ghost" onclick="cleanDB(JOB)">清理任务记录</button> <button class="ghost" onclick="cleanDB(QHIST)">清理历史任务</button> <button class="ghost" onclick="cleanDB(AIHIST)">清理AI历史</button> <button class="ghost" onclick="cleanDB(ORPHAN)">清理孤立视频记录</button> <button class="ghost" onclick="cleanDB(VACUUM)">优化数据库</button> <button class="danger" onclick="cleanDB(ALL)">全部清理</button></div>'}
 async function searchVideos(){videoQ=document.getElementById('vq').value;platformFilter=document.getElementById('vplat').value;const v=await api('/api/videos?q='+encodeURIComponent(videoQ));VIDEOS=v||[];renderPage()}
@@ -542,22 +555,22 @@ function editSource(id){const s=SOURCES.find(x=>x.id===id);if(!s)return;let p={}
 const cb=(k,label)=>'<label class="chk"><input type="checkbox" id="e_'+k+'" '+(s[k]?'checked':'')+'> '+esc(label)+'</label>';
 const tx=(k,label,val)=>'<div class="field"><label>'+esc(label)+'</label><input id="e_'+k+'" value="'+esc(val??'')+'"></div>';
 document.getElementById('editBox').innerHTML='<div class="card"><h2>✏️ 编辑：'+esc(s.name)+'</h2>'+
-'<h3 style="font-size:14px;color:var(--muted);margin:14px 0 6px">基础</h3>'+
+'<h3 style="font-size:14px;color:var(--foreground);margin:14px 0 6px">基础</h3>'+
 '<div class="field-row">'+tx('name','源名称',s.name)+tx('source_id','源ID/链接',s.source_id)+tx('cloud_dir','云盘目录（留空按平台自动）',s.cloud_dir)+'</div>'+cb('enabled','启用')+
-'<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">扫描已删除</h3>'+
+'<h3 style="font-size:14px;color:var(--foreground);margin:18px 0 6px">扫描已删除</h3>'+
 cb('scan_deleted_videos','扫描源侧已删除视频（删除本地+云盘）')+cb('scan_deleted_once','仅下次扫描执行一次')+
-'<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">过滤</h3>'+
+'<h3 style="font-size:14px;color:var(--foreground);margin:18px 0 6px">过滤</h3>'+
 '<div class="field-row">'+tx('keyword_filters','关键词过滤（逗号分隔）',s.keyword_filters)+tx('blacklist_keywords','黑名单关键词',s.blacklist_keywords)+tx('whitelist_keywords','白名单关键词',s.whitelist_keywords)+'</div>'+
 '<div class="row">'+tx('min_duration','最短时长(秒)',s.min_duration)+tx('max_duration','最长时长(秒)',s.max_duration)+'</div>'+
-'<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">下载选项（B站/外源通用）</h3>'+
+'<h3 style="font-size:14px;color:var(--foreground);margin:18px 0 6px">下载选项（B站/外源通用）</h3>'+
 '<div class="chk-grid">'+cb('download_subtitle','下载字幕')+cb('download_danmaku','下载弹幕')+cb('audio_only','仅音频')+cb('audio_only_m4a_only','仅音频仅M4A')+cb('flat_folder','平铺目录')+cb('season_structure','分季结构(番剧/合集/多P)')+cb('generate_image_post_video','生成图片帖子视频')+cb('download_ai_subtitle','下载AI字幕')+cb('download_charge_videos','下载充电专享视频')+cb('split_chapters_after_download','下载后按章节切分')+cb('use_dynamic_api','使用动态API获取投稿')+cb('collection_aggregate_enabled','启用合集聚合')+cb('download_all_seasons','下载全部季度')+'</div>'+
 '<div class="row">'+tx('ai_subtitle_language','AI字幕语言',s.ai_subtitle_language||'zh-CN')+tx('subtitle_language','字幕语言',s.subtitle_language)+'</div>'+
 '<div class="row">'+tx('published_after','发布时间起',s.published_after)+tx('published_before','发布时间止',s.published_before)+'</div>'+
-'<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">AI 重命名</h3>'+
+'<h3 style="font-size:14px;color:var(--foreground);margin:18px 0 6px">AI 重命名</h3>'+
 '<div class="chk-grid">'+cb('ai_rename','启用AI重命名')+cb('ai_rename_enable_multi_page','多P视频启用AI重命名')+cb('ai_rename_enable_collection','合集启用AI重命名')+cb('ai_rename_enable_bangumi','番剧启用AI重命名')+cb('ai_rename_rename_parent_dir','AI重命名上级目录')+'</div>'+'<div class="field-row">'+tx('ai_rename_prompt','命名提示词(通用)',s.ai_rename_prompt)+tx('ai_rename_video_prompt','视频AI提示词',s.ai_rename_video_prompt)+tx('ai_rename_audio_prompt','音频AI提示词',s.ai_rename_audio_prompt)+'</div>'+
-'<h3 style="font-size:14px;color:var(--muted);margin:18px 0 6px">凭证 / 参数</h3>'+
-'<div class="field-row"><div class="field"><label>该源专用 Cookie</label><input id="e_cred" type="password" value="'+esc(p.credential||'')+'"></div>'+
-tx('ytdlp_args','yt-dlp 额外参数',p.ytdlp_args)+tx('collection_type','合集类型(season/series)',s.collection_type)+tx('cover','封面URL',s.cover)+'</div>'+tx('filter_option','源级filter_option(JSON)',s.filter_option)+'<button class="ghost" style="margin-bottom:8px" onclick="openFilterOptionDialog('+s.id+')">可视化编辑 filter_option</button>'+tx('selected_seasons','选中季度(JSON)',s.selected_seasons)+'<button class="ghost" style="margin-bottom:8px" onclick="openSeasonsDialog('+s.id+')">选择季度</button>'+tx('selected_videos','选中投稿BVID(JSON)',s.selected_videos)+'<button class="ghost" style="margin-bottom:8px" onclick="openSelectedVideosDialog('+s.id+')">选择投稿视频</button>'+
+'<h3 style="font-size:14px;color:var(--foreground);margin:18px 0 6px">凭证 / 参数</h3>'+
+'<div class="field-row"><div class="field"><label>该源专用 Cookie</label><input id="e_cred" type="password" value="'+esc(p.credential||'')+'"></div>'+tx('ytdlp_args','yt-dlp 额外参数',p.ytdlp_args)+tx('collection_type','合集类型(season/series)',s.collection_type)+tx('cover','封面URL',s.cover)+'</div>'+
+'<div class="field-row">'+tx('filter_option','源级filter_option(JSON)',s.filter_option)+'<button class="ghost" style="margin:6px 8px 8px 0;align-self:center" onclick="openFilterOptionDialog('+s.id+')">可视化编辑 filter_option</button>'+tx('selected_seasons','选中季度(JSON)',s.selected_seasons)+'<button class="ghost" style="margin:6px 8px 8px 0;align-self:center" onclick="openSeasonsDialog('+s.id+')">选择季度</button>'+tx('selected_videos','选中投稿BVID(JSON)',s.selected_videos)+'<button class="ghost" style="margin:6px 8px 8px 0;align-self:center" onclick="openSelectedVideosDialog('+s.id+')">选择投稿视频</button></div>'+
 '<div style="margin-top:16px"><button onclick="saveSource('+id+')">保存</button> <button class="ghost" onclick="document.getElementById(\'editBox\').innerHTML=\''+''+'\'">取消</button></div></div>'}
 async function saveSource(id){const s=SOURCES.find(x=>x.id===id);let p={};try{p=JSON.parse(s.property||'{}')}catch{}
 p.credential=document.getElementById('e_cred').value;p.ytdlp_args=document.getElementById('e_ytdlp_args').value;

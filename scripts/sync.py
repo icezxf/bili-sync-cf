@@ -183,10 +183,18 @@ class Cloud139:
         """上传文件：5MB 分片（对齐 bili-sync-up 分片协议；分片更小适配慢网络），
         并发 4 线程上传分片、单片失败重试，整体失败重建会话重试3次。"""
         import concurrent.futures
-        data = Path(file_path).read_bytes()
+        import mmap as _mmap
         name = Path(file_path).name
-        size = len(data)
-        digest = hashlib.sha256(data).hexdigest()
+        size = Path(file_path).stat().st_size
+        # 流式计算 SHA256（避免大文件全量入内存）
+        _h = hashlib.sha256()
+        with open(file_path, 'rb') as _fh:
+            for _chunk in iter(lambda: _fh.read(4 * 1024 * 1024), b''):
+                _h.update(_chunk)
+        digest = _h.hexdigest()
+        # 用 mmap 按需读取分片（1GB+ 文件不会 OOM）
+        _data_fh = open(file_path, 'rb')
+        data = _mmap.mmap(_data_fh.fileno(), 0, access=_mmap.ACCESS_READ)
         # 5MB 分片：之前实测适配 Actions 慢网络（commit be4f948）
         # 大文件超过 100 片时自动增大分片，避免单片过多
         part_size = 5 * 1024 * 1024
@@ -249,12 +257,16 @@ class Cloud139:
                     'partInfos': parts[:100],
                 }, dir_id)
                 if created.get('rapidUpload'):
+                    try: data.close(); _data_fh.close()
+                    except Exception: pass
                     return created['fileId']
                 upload_id = created.get('uploadId') or ''
                 part_infos = created.get('partInfos') or []
                 if not part_infos:
                     if created.get('fileId'):
                         print(f'[sync] 云盘已存在同文件，跳过: {name}', flush=True)
+                        try: data.close(); _data_fh.close()
+                        except Exception: pass
                         return created['fileId']
                     raise RuntimeError(f'无 partInfos/uploadUrl: {name}')
                 print(f'[sync] 上传中: {name} ({size/1048576:.1f}MB, {len(part_infos)}片, 第{attempt}次)', flush=True)
@@ -289,11 +301,15 @@ class Cloud139:
                     pass
                 self.call('/file/complete', {'fileId': created['fileId'], 'uploadId': upload_id,
                                              'contentHash': digest, 'contentHashAlgorithm': 'SHA256', 'size': size}, dir_id)
+                try: data.close(); _data_fh.close()
+                except Exception: pass
                 return created['fileId']
             except Exception as e:
                 last_err = e
                 print(f'[sync] 上传失败(第{attempt}次): {name} - {e}', flush=True)
                 time.sleep(3)
+        try: data.close(); _data_fh.close()
+        except Exception: pass
         raise last_err
 
     def wait_task(self, task_id):

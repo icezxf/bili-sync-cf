@@ -224,45 +224,85 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
                   asn: cf.asn || '', asOrganization: cf.asOrganization || '', egressIp });
   }
 
-  // 139 链路测速：Worker 直接调 139 API 测 RTT + 小文件上传测速
+  // 139 真实上传测速：Worker 上传一个随机块到 139 并删除，返回吞吐速度
   if (path === "/api/speedtest139" && method === "POST") {
     try {
       const authRow = await db.prepare("SELECT value FROM settings WHERE key='mobile139_auth'").first<{ value: string }>();
+      const rootRow = await db.prepare("SELECT value FROM settings WHERE key='mobile139_remote_root'").first<{ value: string }>();
       if (!authRow) return json({ success: false, error: '未配置移动云盘 Authorization' }, 400);
       let auth = authRow.value || '';
       try { auth = JSON.parse(auth); } catch {}
       auth = String(auth).replace(/^Basic\s+/i, '').trim();
-      const decoded = atob(auth);
-      const phone = decoded.split(':')[1];
-      const ts = new Date(Date.now() + 8 * 3600_000).toISOString().replace('T', ' ').slice(0, 19);
-      const rnd = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
-      const sb = JSON.stringify({ catalogID: '/', sortDirection: 1, startNumber: 1, endNumber: 100,
-        filterType: 0, catalogSortType: 0, contentSortType: 0, commonAccountInfo: { account: phone, accountType: 1 } });
-      const H: Record<string, string> = {
-        'Accept': 'application/json, text/plain, */*', 'Authorization': `Basic ${auth}`,
-        'CMS-DEVICE': 'default', 'Content-Type': 'application/json;charset=UTF-8',
-        'Inner-Hcy-Router-Https': '1', 'Caller': 'web', 'mcloud-channel': '1000101',
-        'mcloud-client': '10701', 'mcloud-route': '001', 'mcloud-version': '7.14.0',
-        'mcloud-sign': `${ts},${rnd},${sign139(sb, ts, rnd)}`,
-        'Origin': 'https://yun.139.com', 'Referer': 'https://yun.139.com/w/',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
-        'x-DeviceInfo': '||9|7.14.0|chrome|120.0.0.0|||windows 10||zh-CN|||',
-        'x-huawei-channelSrc': '10000034', 'x-inner-ntwk': '2', 'x-m4c-caller': 'PC', 'x-m4c-src': '10002',
-        'x-SvcType': '1', 'x-yun-api-version': 'v1', 'x-yun-app-channel': '10000034',
-        'x-yun-channel-source': '10000034',
-        'x-yun-client-info': '||9|7.14.0|chrome|120.0.0.0|||windows 10||zh-CN|||dW5kZWZpbmVk||',
-        'x-yun-module-type': '100', 'x-yun-svc-type': '1',
+      const phone = atob(auth).split(':')[1];
+      let remoteRoot = rootRow ? rootRow.value : '';
+      try { remoteRoot = JSON.parse(remoteRoot); } catch {}
+      remoteRoot = String(remoteRoot || '').trim().replace(/^\/+|\/+$/g, '');
+
+      const call139 = async (p: string, body: any, catalog = '/'): Promise<any> => {
+        const ts = new Date(Date.now() + 8 * 3600_000).toISOString().replace('T', ' ').slice(0, 19);
+        const rnd = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
+        const sb = JSON.stringify({ catalogID: catalog, sortDirection: 1, startNumber: 1, endNumber: 100,
+          filterType: 0, catalogSortType: 0, contentSortType: 0, commonAccountInfo: { account: phone, accountType: 1 } });
+        const H: Record<string, string> = {
+          'Accept': 'application/json, text/plain, */*', 'Authorization': `Basic ${auth}`,
+          'CMS-DEVICE': 'default', 'Content-Type': 'application/json;charset=UTF-8',
+          'Inner-Hcy-Router-Https': '1', 'Caller': 'web', 'mcloud-channel': '1000101',
+          'mcloud-client': '10701', 'mcloud-route': '001', 'mcloud-version': '7.14.0',
+          'mcloud-sign': `${ts},${rnd},${sign139(sb, ts, rnd)}`,
+          'Origin': 'https://yun.139.com', 'Referer': 'https://yun.139.com/w/',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+          'x-DeviceInfo': '||9|7.14.0|chrome|120.0.0.0|||windows 10||zh-CN|||',
+          'x-huawei-channelSrc': '10000034', 'x-inner-ntwk': '2', 'x-m4c-caller': 'PC', 'x-m4c-src': '10002',
+          'x-SvcType': '1', 'x-yun-api-version': 'v1', 'x-yun-app-channel': '10000034',
+          'x-yun-channel-source': '10000034',
+          'x-yun-client-info': '||9|7.14.0|chrome|120.0.0.0|||windows 10||zh-CN|||dW5kZWZpbmVk||',
+          'x-yun-module-type': '100', 'x-yun-svc-type': '1',
+        };
+        const raw = JSON.stringify(body);
+        const resp = await fetch('https://personal-kd-njs.yun.139.com/hcy' + p, { method: 'POST', headers: H, body: raw });
+        const j = await resp.json() as any;
+        if (String(j.code) !== '0000') throw new Error(`${p}: ${j.code} ${j.desc || j.message || ''}`);
+        return j.data;
       };
-      const body = JSON.stringify({ parentFileId: '/', pageInfo: { pageCursor: '', pageSize: 1, orderBy: 'updated_at', orderDirection: 'DESC' }, commonAccountInfo: { account: phone, accountType: 1 } });
-      const t0 = Date.now();
-      const resp = await fetch('https://personal-kd-njs.yun.139.com/hcy/file/list', { method: 'POST', headers: H, body });
-      const rtt = Date.now() - t0;
-      const text = await resp.text();
-      let code = '';
-      try { code = JSON.parse(text)?.code || ''; } catch {}
+
+      const MB = 2; // 测试 2MB
+      const testBytes = crypto.getRandomValues(new Uint8Array(MB * 1024 * 1024));
+      const digest = await sha256hex(testBytes);
+      // 找/建测试目录
+      let parent = '/';
+      for (const part of [remoteRoot, '_speedtest'].filter(Boolean)) {
+        const list = await call139('/file/list', { parentFileId: parent, pageInfo: { pageCursor: '', pageSize: 100, orderBy: 'updated_at', orderDirection: 'DESC' }, commonAccountInfo: { account: phone, accountType: 1 } }, parent);
+        const hit = (list?.items || []).find((x: any) => x.name === part && x.type === 'folder');
+        if (hit) parent = hit.fileId;
+        else parent = (await call139('/file/create', { parentFileId: parent, name: part, type: 'folder' }, parent)).fileId;
+      }
+      const parts = [{ partNumber: 1, partSize: testBytes.length, parallelHashCtx: { partOffset: 0 } }];
+      const created = await call139('/file/create', {
+        parentFileId: parent, name: `speedtest_${Date.now()}.bin`, type: 'file',
+        contentHash: digest, contentHashAlgorithm: 'SHA256', contentType: 'application/octet-stream',
+        size: testBytes.length, fileRenameMode: 'auto_rename', partInfos: parts,
+      }, parent);
+      const fid = created.fileId;
+      let uploadSpeed = 0, rtt = 0, ok = false;
+      if (created.rapidUpload) {
+        ok = true; uploadSpeed = -1; // 秒传，未真正传输
+      } else {
+        const uploadUrl = (created.partInfos || [])[0]?.uploadUrl || '';
+        if (!uploadUrl) throw new Error('未拿到 uploadUrl');
+        const t0 = Date.now();
+        const r = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(testBytes.length) }, body: testBytes });
+        rtt = Date.now() - t0;
+        if (!r.ok) throw new Error(`PUT 失败 ${r.status}`);
+        uploadSpeed = MB * 1024 / Math.max(0.001, rtt / 1000);
+        await call139('/file/complete', { fileId: fid, uploadId: created.uploadId || '', contentHash: digest, contentHashAlgorithm: 'SHA256', size: testBytes.length }, parent);
+        ok = true;
+      }
+      // 删除测试文件
+      try { await call139('/recyclebin/batchTrash', { fileIds: [fid] }, '/'); } catch {}
       const cf = (request as any).cf || {};
-      return json({ success: resp.ok, rttMs: rtt, code, colo: cf.colo || '', httpStatus: resp.status,
-                    message: code === '0000' ? '正常' : text.slice(0, 120) });
+      return json({ success: ok, colo: cf.colo || '', rttMs: rtt,
+                    speedKBs: Math.round(uploadSpeed), rapid: uploadSpeed === -1,
+                    message: uploadSpeed === -1 ? '秒传(未实际传输)' : `上传 ${MB}MB 用时 ${(rtt/1000).toFixed(1)}s` });
     } catch (e) {
       return json({ success: false, error: String(e).slice(0, 200) }, 500);
     }

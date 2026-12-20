@@ -164,6 +164,18 @@ export default {
 async function handleApi(request: Request, env: Env, path: string, method: string, url: URL): Promise<Response> {
   const db = env.DB;
 
+  // 调试：返回当前 Worker 节点/出口信息（供测试 CF 中转对 139 的链路）
+  if (path === '/api/debug/egress' && method === 'GET') {
+    const cf = (request as any).cf || {};
+    let egressIp = '';
+    try {
+      const r = await fetch('https://api.ipify.org?format=json');
+      egressIp = (await r.json() as any).ip || '';
+    } catch {}
+    return json({ colo: cf.colo || '', country: cf.country || '', city: cf.city || '',
+                  asn: cf.asn || '', asOrganization: cf.asOrganization || '', egressIp });
+  }
+
   // 解析视频源名称（输入ID/链接自动获取名称）
   if (path === "/api/sources/resolve" && method === "GET") {
     const type = url.searchParams.get("type") || "";

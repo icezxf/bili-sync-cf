@@ -298,7 +298,7 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const boolCols = new Set(['enabled','scan_deleted_videos','scan_deleted_once','download_subtitle','download_danmaku','audio_only','flat_folder','ai_rename','season_structure','generate_image_post_video','audio_only_m4a_only','download_ai_subtitle','download_charge_videos','split_chapters_after_download','use_dynamic_api','collection_aggregate_enabled','download_all_seasons','ai_rename_enable_multi_page','ai_rename_enable_collection','ai_rename_enable_bangumi','ai_rename_rename_parent_dir']);
     // 未传字段用 schema 默认值（对齐 bili-sync-up），避免 undefined→0
     const defaults: Record<string, any> = {
-      enabled: 1, scan_deleted_videos: 0, scan_deleted_once: 0,
+      enabled: 1, scan_deleted_videos: 1, scan_deleted_once: 0,
       download_subtitle: 1, download_danmaku: 1, audio_only: 0, flat_folder: 0,
       ai_rename: 0, season_structure: 1, generate_image_post_video: 0, audio_only_m4a_only: 0,
       path: '', cloud_dir: '', property: {}, keyword_filters: '', blacklist_keywords: '', whitelist_keywords: '',

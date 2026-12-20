@@ -1,0 +1,26 @@
+name: 测试EdgeOne中转139
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+  CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+  CF_D1_ID: ${{ secrets.CF_D1_ID }}
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install deps
+        run: pip install requests pycryptodome
+      - name: Read settings
+        run: |
+          python3 scripts/d1.py "SELECT key,value FROM settings" > settings.json
+          python3 scripts/d1.py "SELECT * FROM sources WHERE enabled=1" > sources.json
+      - name: Test EdgeOne relay upload
+        run: python3 scripts/test139_edge.py

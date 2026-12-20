@@ -249,7 +249,9 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
         'x-DeviceInfo': '||9|7.14.0|chrome|120.0.0.0|||windows 10||zh-CN|||',
         'x-huawei-channelSrc': '10000034', 'x-inner-ntwk': '2', 'x-m4c-caller': 'PC', 'x-m4c-src': '10002',
         'x-SvcType': '1', 'x-yun-api-version': 'v1', 'x-yun-app-channel': '10000034',
-        'x-yun-channel-source': '10000034', 'x-yun-module-type': '100', 'x-yun-svc-type': '1',
+        'x-yun-channel-source': '10000034',
+        'x-yun-client-info': '||9|7.14.0|chrome|120.0.0.0|||windows 10||zh-CN|||dW5kZWZpbmVk||',
+        'x-yun-module-type': '100', 'x-yun-svc-type': '1',
       };
       const body = JSON.stringify({ parentFileId: '/', pageInfo: { pageCursor: '', pageSize: 1, orderBy: 'updated_at', orderDirection: 'DESC' }, commonAccountInfo: { account: phone, accountType: 1 } });
       const t0 = Date.now();

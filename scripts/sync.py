@@ -1433,34 +1433,36 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
     custom = (src.get('cloud_dir') or '').strip()
     sub_dir = custom if custom else f'{platform}/{src["name"]}'
     rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
-    # 逐视频删：按 title 找云盘文件（本地路径已不在，走反向同步逻辑删云盘文件）
+    # 整目录删：一个视频一个目录，删整目录（含 folder/poster 等所有文件）
     deleted = 0
     for row_id, key, title in to_delete:
-        # 优先按 video_key 匹配，旧记录回退按 title 匹配
-        maps = d1_exec("SELECT id,remote_file_id,file_name,remote_path,video_key FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?", (rel_dir, rel_dir + '/%')).get('result', [{}])[0].get('results', [])
         _vid = (key or '').split()[-1] if key else ''
-        picked = [m for m in maps if m.get('video_key') and m.get('video_key') == _vid]
-        if not picked:
-            picked = [m for m in maps if not m.get('video_key') and title and title in (m.get('file_name') or '')]
-        fids = [m.get('remote_file_id') for m in picked if m.get('remote_file_id')]
-        if picked:
+        # 先按 video_key 反查该视频占用的目录；旧记录(无video_key)回退按标题匹配文件名定位目录
+        all_maps = d1_exec("SELECT id,remote_file_id,remote_path,file_name,video_key FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?", (rel_dir, rel_dir + '/%')).get('result', [{}])[0].get('results', [])
+        video_dirs = {str(m.get('remote_path')) for m in all_maps if m.get('video_key') and m.get('video_key') == _vid and m.get('remote_path')}
+        if not video_dirs and title:
+            video_dirs = {str(m.get('remote_path')) for m in all_maps if title in str(m.get('file_name') or '') and m.get('remote_path')}
+        if video_dirs:
             try:
+                # 整目录删：收集这些目录下的所有文件(包括无video_key的封面)
+                to_remove = [m for m in all_maps if str(m.get('remote_path')) in video_dirs]
+                fids = [str(m.get('remote_file_id')) for m in to_remove if m.get('remote_file_id')]
                 if fids:
                     cloud.remove(fids)
                     time.sleep(2)
-                dirs = {m.get('remote_path') for m in picked if m.get('remote_path')}
-                for m in picked:
+                for m in to_remove:
                     d1_exec('DELETE FROM cloud_files WHERE id=?', (m.get('id'),))
                     try:
                         d1_exec('DELETE FROM danmaku_refresh WHERE item_key=?', (str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or ''),))
                     except Exception:
                         pass
-                for d in sorted(dirs, key=lambda x: len(str(x)), reverse=True):
+                for d in sorted(video_dirs, key=lambda x: len(x), reverse=True):
                     try:
                         cloud.cleanup_empty_dirs(d)
                     except Exception:
                         pass
                 deleted += len(fids)
+                log(f'删除源侧已下架视频(整目录): {title} -> {len(video_dirs)}个目录/{len(fids)}个文件')
             except Exception as e:
                 log(f'删除源侧已下架视频失败 {title}: {e}')
         d1_exec('DELETE FROM synced_items WHERE id=?', (row_id,))

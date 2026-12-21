@@ -33,7 +33,7 @@ jobs:
       - name: Install deps
         run: |
           pip install requests yt-dlp pysocks pycryptodome
-          sudo apt-get update -qq && sudo apt-get install -y -qq aria2 || true
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg aria2 || true
 
       - name: Read config from D1
         id: config

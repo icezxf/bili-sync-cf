@@ -2841,6 +2841,21 @@ def _webhook_response_ok(status, body):
     return False
 
 
+def _truncate_utf8_bytes(text, limit, suffix='\n\n...内容过长，已截断'):
+    """按 UTF-8 字节数截断（不切坏多字节字符），超长时加后缀。"""
+    try:
+        b = text.encode('utf-8')
+    except Exception:
+        return text
+    if len(b) <= limit:
+        return text
+    sb = suffix.encode('utf-8')
+    cut = b[:max(0, limit - len(sb))]
+    while cut and (cut[-1] & 0xC0) == 0x80:
+        cut = cut[:-1]
+    return cut.decode('utf-8', 'ignore') + suffix
+
+
 def _notify_post(url, *, json_body=None, data=None, headers=None, timeout=None, accept=None):
     if requests is None:
         raise RuntimeError('requests 未安装')
@@ -2868,6 +2883,21 @@ def _notify_post(url, *, json_body=None, data=None, headers=None, timeout=None, 
         if k + 1 < _retries:
             time.sleep(2 * (k + 1))
     raise last
+
+
+def send_error_notification(error_type, error_message, context=None):
+    """对齐 bili-sync-up 的 send_error：错误类型/错误信息/发生时间/上下文。"""
+    try:
+        _ts = time.strftime('%Y-%m-%d %H:%M:%S')
+        _content = ('程序运行时发生错误，请及时检查。\n\n'
+                    f'**错误类型**: {error_type}\n'
+                    f'**错误信息**: {error_message}\n'
+                    f'**发生时间**: {_ts}')
+        if context:
+            _content += f'\n\n**上下文**: {context}'
+        send_notification(f'Bili Sync 错误提醒 - {error_type}', _content, 'error')
+    except Exception:
+        pass
 
 
 def send_notification(title, content, event='cloud_changes'):
@@ -2904,10 +2934,12 @@ def send_notification(title, content, event='cloud_changes'):
             body = {}
             msgtype = (SETTINGS.get('wecom_msgtype') or 'markdown').strip()
             if msgtype == 'text':
-                body = {'msgtype': 'text', 'text': {'content': f'{title}\n\n{content}',
+                _txt = _truncate_utf8_bytes(f'{title}\n\n{content}', 2048)
+                body = {'msgtype': 'text', 'text': {'content': _txt,
                         'mentioned_list': ['@all'] if mention_all else ml}}
             else:
-                body = {'msgtype': 'markdown', 'markdown': {'content': f'# {title}\n\n{content}'}}
+                _md = _truncate_utf8_bytes(f'# {title}\n\n{content}', 4096)
+                body = {'msgtype': 'markdown', 'markdown': {'content': _md}}
                 if mention_all:
                     body['markdown']['content'] += '\n<@all>'
             r = _notify_post(url, json_body=body)
@@ -2926,11 +2958,22 @@ def send_notification(title, content, event='cloud_changes'):
             if bearer:
                 headers['Authorization'] = f'Bearer {bearer}'
             ch = SETTINGS.get('webhook_custom_headers') or ''
-            if isinstance(ch, str):
-                for line in ch.splitlines():
-                    if ':' in line:
-                        k, v = line.split(':', 1)
-                        headers[k.strip()] = v.strip()
+            if isinstance(ch, str) and ch.strip():
+                _parsed_json = False
+                try:
+                    _jch = json.loads(ch)
+                    if isinstance(_jch, dict):
+                        for _k, _v in _jch.items():
+                            if _k and _v is not None:
+                                headers[str(_k).strip()] = str(_v).strip()
+                        _parsed_json = True
+                except Exception:
+                    _parsed_json = False
+                if not _parsed_json:
+                    for line in ch.splitlines():
+                        if ':' in line:
+                            k, v = line.split(':', 1)
+                            headers[k.strip()] = v.strip()
             sent_at = _dt.datetime.now().astimezone().isoformat(timespec='seconds')
             payload = {'source': 'bili-sync', 'title': title, 'content': content,
                        'channel': 'webhook', 'event': event, 'sent_at': sent_at}
@@ -2947,6 +2990,8 @@ def send_notification(title, content, event='cloud_changes'):
                 else:
                     wf = 'generic'
             _accept = lambda _r: _webhook_response_ok(_r.status_code, _r.text)
+            if wf == 'opensend' and bearer:
+                headers['apikey'] = bearer
             if wf == 'opensend':
                 r = _notify_post(url, json_body={'title': title, 'content': content,
                                                  'imageUrl': None, 'proxy': False}, headers=headers, accept=_accept)
@@ -4609,6 +4654,10 @@ def main():
         except Exception as e:
             log(f'源 {src["name"]} 处理失败: {e}')
             lstats['failed'] += 1
+            try:
+                send_error_notification('源处理失败', str(e)[:500], f'源: {src.get("name")}')
+            except Exception:
+                pass
         finally:
             try:
                 if _a_holder.get('stop'):
@@ -4686,6 +4735,10 @@ def main():
             except Exception as _e:
                 log(f'源处理异常: {_e}')
                 _ls['failed'] += 1
+                try:
+                    send_error_notification('源处理异常', str(_e)[:500], f'源: {_src.get("name")}')
+                except Exception:
+                    pass
             for _k in ('uploaded', 'deleted', 'failed'):
                 stats[_k] += _ls.get(_k, 0)
             stats['videos'].extend(_ls.get('videos', []))

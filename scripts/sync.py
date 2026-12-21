@@ -11,6 +11,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))  # 保证 danmaku.py 可导入
 
+# 让 yt-dlp --downloader aria2c 命中 scripts/bin/aria2c（并发 Range 下载 shim）
+_SHIM_DIR = Path(__file__).resolve().parent / 'bin'
+if (_SHIM_DIR / 'aria2c').exists():
+    os.environ['PATH'] = str(_SHIM_DIR) + os.pathsep + os.environ.get('PATH', '')
+
 WORKDIR = Path('/tmp/bili-sync-work')
 WORKDIR.mkdir(exist_ok=True)
 

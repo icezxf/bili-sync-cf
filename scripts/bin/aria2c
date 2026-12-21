@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""aria2c-compatible shim for yt-dlp.
+
+yt-dlp 在 --downloader aria2c 时调用：
+  aria2c --no-conf ... --header 'K: V' ... --dir DIR --out FILE -- URL
+本 shim 只解析需要的参数（--header/--dir/--out/-x），用多线程 Range 并行下载，
+写完后退出 0。原因：Actions 环境里真的 aria2c 被 B站 CDN 拒（567），而
+yt-dlp 同款请求头 + requests 的 Range 并发可以正常下载且快约 3 倍。
+"""
+import os
+import sys
+
+try:
+    import requests
+except Exception:
+    print('aria2c shim: requests missing', file=sys.stderr)
+    sys.exit(1)
+
+
+def parse_args(argv):
+    headers = {}
+    out = None
+    dirp = None
+    url = None
+    threads = 8
+    cookie_file = None
+
+    i = 0
+    n = len(argv)
+    while i < n:
+        a = argv[i]
+        if a == '--':
+            url = argv[i + 1] if i + 1 < n else None
+            break
+        if a == '--header' and i + 1 < n:
+            h = argv[i + 1]
+            if ':' in h:
+                k, v = h.split(':', 1)
+                headers[k.strip()] = v.strip()
+            i += 2
+            continue
+        if a.startswith('--header='):
+            h = a.split('=', 1)[1]
+            if ':' in h:
+                k, v = h.split(':', 1)
+                headers[k.strip()] = v.strip()
+            i += 1
+            continue
+        if a == '--dir' and i + 1 < n:
+            dirp = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith('--dir='):
+            dirp = a.split('=', 1)[1]
+            i += 1
+            continue
+        if a in ('--out', '-o') and i + 1 < n:
+            out = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith('--out='):
+            out = a.split('=', 1)[1]
+            i += 1
+            continue
+        if a == '--load-cookies' and i + 1 < n:
+            cookie_file = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith('--load-cookies='):
+            cookie_file = a.split('=', 1)[1]
+            i += 1
+            continue
+        if a.startswith('-x') and a[2:].isdigit():
+            threads = int(a[2:])
+            i += 1
+            continue
+        if a == '-x' and i + 1 < n and argv[i + 1].isdigit():
+            threads = int(argv[i + 1])
+            i += 2
+            continue
+        if a.startswith('--split=') or a.startswith('--max-connection-per-server='):
+            try:
+                threads = max(threads, int(a.split('=', 1)[1]))
+            except Exception:
+                pass
+            i += 1
+            continue
+        i += 1
+    return headers, out, dirp, url, threads, cookie_file
+
+
+def make_session(cookie_file):
+    s = requests.Session()
+    if cookie_file and os.path.exists(cookie_file):
+        try:
+            import http.cookiejar
+            cj = http.cookiejar.MozillaCookieJar()
+            cj.load(cookie_file, ignore_discard=True, ignore_expires=True)
+            s.cookies.update(cj)
+        except Exception:
+            pass
+    return s
+
+
+def main():
+    argv = sys.argv[1:]
+    if argv and argv[0] in ('-v', '--version', '-V'):
+        print('aria2 version 1.37.0 (parallel range shim)')
+        return 0
+    headers, out, dirp, url, threads, cookie_file = parse_args(argv)
+    if not url:
+        print('aria2c shim: no URL', file=sys.stderr)
+        return 1
+    if not out:
+        out = os.path.basename(url.split('?')[0]) or 'download.bin'
+    path = out if os.path.isabs(out) else os.path.join(dirp or '.', out)
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    threads = max(1, min(int(threads or 8), 32))
+
+    sess = make_session(cookie_file)
+    total = None
+    accept_ranges = False
+    try:
+        probe = dict(headers)
+        probe['Range'] = 'bytes=0-0'
+        pr = sess.get(url, headers=probe, timeout=60, stream=True)
+        st = pr.status_code
+        if st == 206:
+            accept_ranges = True
+            cr = pr.headers.get('Content-Range', '')
+            if '/' in cr:
+                tail = cr.rsplit('/', 1)[1].strip()
+                if tail.isdigit():
+                    total = int(tail)
+        elif st == 200:
+            cl = pr.headers.get('Content-Length')
+            if cl and cl.isdigit():
+                total = int(cl)
+        else:
+            print(f'aria2c shim: probe HTTP {st}', file=sys.stderr)
+            pr.close()
+            return 1
+        pr.close()
+    except Exception as e:
+        print(f'aria2c shim: probe failed: {e}', file=sys.stderr)
+        return 1
+
+    def single_stream():
+        s2 = make_session(cookie_file)
+        with s2.get(url, headers=headers, timeout=600, stream=True) as rr:
+            if rr.status_code // 100 != 2:
+                raise RuntimeError(f'HTTP {rr.status_code}')
+            with open(path, 'wb') as fw:
+                for ch in rr.iter_content(1024 * 1024):
+                    if ch:
+                        fw.write(ch)
+
+    if not accept_ranges or not total or total <= 0 or threads <= 1:
+        try:
+            single_stream()
+            return 0
+        except Exception as e:
+            print(f'aria2c shim: single stream failed: {e}', file=sys.stderr)
+            return 1
+
+    # 并行 Range 分片
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+    os.ftruncate(fd, total)
+    # 分片数：尽量 >= 1MB/片
+    part = max(1024 * 1024, -(-total // threads))
+    ranges = []
+    off = 0
+    while off < total:
+        end = min(total, off + part) - 1
+        ranges.append((off, end))
+        off = end + 1
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    def fetch(rng):
+        start, end = rng
+        last = None
+        for attempt in range(1, 4):
+            try:
+                s3 = make_session(cookie_file)
+                hh = dict(headers)
+                hh['Range'] = f'bytes={start}-{end}'
+                with s3.get(url, headers=hh, timeout=600, stream=True) as rr:
+                    if rr.status_code != 206:
+                        raise RuntimeError(f'HTTP {rr.status_code}')
+                    pos = start
+                    for ch in rr.iter_content(1024 * 1024):
+                        if ch:
+                            os.pwrite(fd, ch, pos)
+                            pos += len(ch)
+                if pos != end + 1:
+                    raise RuntimeError(f'short read {pos - start}/{end - start + 1}')
+                return True
+            except Exception as e:
+                last = e
+                import time as _t
+                _t.sleep(2)
+        raise RuntimeError(str(last))
+
+    try:
+        with ThreadPoolExecutor(max_workers=threads) as ex:
+            list(ex.map(fetch, ranges))
+    except Exception as e:
+        print(f'aria2c shim: range download failed: {e}', file=sys.stderr)
+        try:
+            os.close(fd)
+        except Exception:
+            pass
+        return 1
+    os.close(fd)
+    try:
+        if os.path.getsize(path) != total:
+            print('aria2c shim: size mismatch', file=sys.stderr)
+            return 1
+    except Exception:
+        pass
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

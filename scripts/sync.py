@@ -4166,51 +4166,62 @@ def main():
     _set_job_progress('准备同步')
     ensure_danmaku_refresh_table()
     stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
-    try:
-        stats['deleted'] += process_pending_source_deletions(cloud)
-    except Exception as _e:
-        log(f'处理源删除请求失败: {_e}')
-    try:
-        stats['deleted'] += process_pending_deletions(cloud)
-    except Exception as _e:
-        log(f'处理面板删除请求失败: {_e}')
-    try:
-        _moved_n = process_pending_source_moves(cloud) or 0
-        if _moved_n:
-            stats['uploaded'] += _moved_n
-            stats['deleted'] += _moved_n
-    except Exception as _e:
-        log(f'处理源目录迁移失败: {_e}')
-    # 这些清理彼此独立（各查各的 D1 + 云盘），并行执行省掉串行等待
-    _clean_jobs = [
-        ('清理孤立云盘文件', lambda: process_orphan_cloud_files(cloud), 'deleted'),
-        ('清理0字节云盘文件', lambda: _clean_zero_byte_cloud_files(cloud), 'deleted'),
-        ('清理错误季级NFO', lambda: _clean_wrong_series_metadata(cloud), 'deleted'),
-        ('清理空壳视频目录', lambda: _clean_empty_video_dirs(cloud), 'deleted'),
-        ('清理历史中间产物', lambda: _clean_legacy_intermediate_cloud_files(cloud), 'deleted'),
-        ('清理多余封面', lambda: _clean_legacy_extra_covers(cloud), 'deleted'),
-        ('重传待上传文件', lambda: process_pending_file_uploads(cloud), 'uploaded'),
-    ]
-    try:
-        from concurrent.futures import ThreadPoolExecutor as _TPE
-        with _TPE(max_workers=6) as _ex:
-            _futs = [(_nm, _kd, _ex.submit(_fn)) for _nm, _fn, _kd in _clean_jobs]
-            for _nm, _kd, _f in _futs:
-                try:
-                    _n = _f.result() or 0
-                except Exception as _e:
-                    log(f'{_nm}失败: {_e}')
-                    _n = 0
-                if _kd == 'uploaded':
-                    stats['uploaded'] += _n
-                else:
-                    stats['deleted'] += _n
-    except Exception as _e:
-        log(f'并行清理失败: {_e}')
-    try:
-        process_pending_danmaku(cloud)
-    except Exception as _e:
-        log(f'处理弹幕刷新请求失败: {_e}')
+    # 启动清理放到后台线程，与源处理(下载/上传)并行；结束前再汇总数
+    import threading as _thr_su
+    _su_state = {'uploaded': 0, 'deleted': 0}
+
+    def _bg_startup_cleanups():
+        _su_u = 0
+        _su_d = 0
+        try:
+            _su_d += process_pending_source_deletions(cloud) or 0
+        except Exception as _e:
+            log(f'处理源删除请求失败: {_e}')
+        try:
+            _su_d += process_pending_deletions(cloud) or 0
+        except Exception as _e:
+            log(f'处理面板删除请求失败: {_e}')
+        try:
+            _mm = process_pending_source_moves(cloud) or 0
+            if _mm:
+                _su_u += _mm
+                _su_d += _mm
+        except Exception as _e:
+            log(f'处理源目录迁移失败: {_e}')
+        _clean_jobs = [
+            ('清理孤立云盘文件', lambda: process_orphan_cloud_files(cloud), 'deleted'),
+            ('清理0字节云盘文件', lambda: _clean_zero_byte_cloud_files(cloud), 'deleted'),
+            ('清理错误季级NFO', lambda: _clean_wrong_series_metadata(cloud), 'deleted'),
+            ('清理空壳视频目录', lambda: _clean_empty_video_dirs(cloud), 'deleted'),
+            ('清理历史中间产物', lambda: _clean_legacy_intermediate_cloud_files(cloud), 'deleted'),
+            ('清理多余封面', lambda: _clean_legacy_extra_covers(cloud), 'deleted'),
+            ('重传待上传文件', lambda: process_pending_file_uploads(cloud), 'uploaded'),
+        ]
+        try:
+            from concurrent.futures import ThreadPoolExecutor as _TPE2
+            with _TPE2(max_workers=6) as _ex2:
+                _futs2 = [(_nm, _kd, _ex2.submit(_fn)) for _nm, _fn, _kd in _clean_jobs]
+                for _nm, _kd, _f2 in _futs2:
+                    try:
+                        _n2 = _f2.result() or 0
+                    except Exception as _e:
+                        log(f'{_nm}失败: {_e}')
+                        _n2 = 0
+                    if _kd == 'uploaded':
+                        _su_u += _n2
+                    else:
+                        _su_d += _n2
+        except Exception as _e:
+            log(f'并行清理失败: {_e}')
+        try:
+            process_pending_danmaku(cloud)
+        except Exception as _e:
+            log(f'处理弹幕刷新请求失败: {_e}')
+        _su_state['uploaded'] = _su_u
+        _su_state['deleted'] = _su_d
+
+    _th_startup = _thr_su.Thread(target=_bg_startup_cleanups, daemon=True)
+    _th_startup.start()
 
     _start_t = time.time()
     _new_videos = 0
@@ -4223,9 +4234,19 @@ def main():
         log(f"处理源: {src['name']} ({url})")
         new_videos = 0
         platform = platform_of(src)
-        # 扫描源侧已删除（对齐 bili-sync-up 的 scan_deleted_videos）
+        # 扫描源侧已删除（对齐 bili-sync-up 的 scan_deleted_videos）——后台线程与下载并行
+        _scan_thread = None
         if src.get('scan_deleted_videos') or src.get('scan_deleted_once'):
-            scan_source_deleted(src, cloud_obj, remote_root, platform, stats)
+            import threading as _thr_sc
+
+            def _bg_scan_del():
+                try:
+                    scan_source_deleted(src, cloud_obj, remote_root, platform, stats)
+                except Exception as _e:
+                    log(f'扫描下架失败 {src.get("name")}: {_e}')
+
+            _scan_thread = _thr_sc.Thread(target=_bg_scan_del, daemon=True)
+            _scan_thread.start()
             if src.get('scan_deleted_once'):
                 d1_exec('UPDATE sources SET scan_deleted_once=0 WHERE id=?', (src['id'],))
         _stg = str(SETTINGS.get('download_staging_dir') or '').strip()
@@ -4566,6 +4587,12 @@ def main():
                     _vid2 = str(_inf2['id'])
                     _name_to_vid[_jf2.name[:-len('.info.json')]] = _vid2
                     _dir_vids.setdefault(str(_jf2.parent), set()).add(_vid2)
+            # 等后台扫描下架完成（上传前同步一次）
+            if _scan_thread is not None:
+                try:
+                    _scan_thread.join()
+                except Exception:
+                    pass
             # 所有 info.json 读取完毕，清理 yt-dlp 中间产物（对齐原版只上传最终文件）
             _clean_intermediate_sidecars(out)
             downloaded = [f for f in out.rglob('*') if f.is_file()]  # 重新收集最终文件
@@ -4814,6 +4841,11 @@ def main():
             except Exception:
                 pass
         finally:
+            if _scan_thread is not None:
+                try:
+                    _scan_thread.join()
+                except Exception:
+                    pass
             try:
                 if _a_holder.get('stop'):
                     _a_holder['stop'].set()
@@ -4899,6 +4931,12 @@ def main():
             stats['videos'].extend(_ls.get('videos', []))
             stats['video_titles'].extend(_ls.get('video_titles', []))
 
+    try:
+        _th_startup.join()
+    except Exception:
+        pass
+    stats['uploaded'] += _su_state.get('uploaded', 0)
+    stats['deleted'] += _su_state.get('deleted', 0)
     try:
         refresh_danmaku_due(cloud)
     except Exception as _e:

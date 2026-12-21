@@ -1487,7 +1487,8 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
     _del_cf_ids = []
     _del_dm_keys = []
     _del_sync_ids = []
-    _clean_dirs = set()
+    _del_dirs = set()
+    _del_files = set()
     for row_id, key, title in to_delete:
         _vid = (key or '').split()[-1] if key else ''
         # 按 video_key 反查该视频占用的目录；旧记录(无video_key)回退按标题匹配文件名定位目录
@@ -1495,21 +1496,62 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
         if not video_dirs and title:
             video_dirs = {str(m.get('remote_path')) for m in all_maps if title in str(m.get('file_name') or '') and m.get('remote_path')}
         if video_dirs:
-            try:
-                # 整目录删：收集这些目录下的所有文件(包括无video_key的封面)
-                to_remove = [m for m in all_maps if str(m.get('remote_path')) in video_dirs]
-                fids = [str(m.get('remote_file_id')) for m in to_remove if m.get('remote_file_id')]
-                if fids:
-                    cloud.remove(fids)
-                for m in to_remove:
-                    _del_cf_ids.append(m.get('id'))
-                    _del_dm_keys.append(str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or ''))
-                _clean_dirs |= video_dirs
-                deleted += len(fids)
-                log(f'删除源侧已下架视频(整目录): {title} -> {len(video_dirs)}个目录/{len(fids)}个文件')
-            except Exception as e:
-                log(f'删除源侧已下架视频失败 {title}: {e}')
+            to_remove = [m for m in all_maps if str(m.get('remote_path')) in video_dirs]
+            fids = [str(m.get('remote_file_id')) for m in to_remove if m.get('remote_file_id')]
+            for m in to_remove:
+                _del_cf_ids.append(m.get('id'))
+                _del_dm_keys.append(str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or ''))
+            _del_dirs |= video_dirs
+            deleted += len(fids)
+            log(f'删除源侧已下架视频(整目录): {title} -> {len(video_dirs)}个目录/{len(fids)}个文件')
         _del_sync_ids.append(row_id)
+    # 整目录删：解析目录 fileId，用 batchTrash 删整个目录（递归，连 D1 未登记的文件一起删）
+    _dir_ids = []
+    _lcache = {}
+
+    def _dir_id_of(_path):
+        _parent = '/'
+        for _part in [x for x in _path.split('/') if x.strip()]:
+            _key = (_parent, _part)
+            if _key not in _lcache:
+                _lcache[_key] = None
+                try:
+                    for _x in cloud.list_dir(_parent):
+                        if _x.get('name') == _part and _x.get('type') == 'folder':
+                            _lcache[_key] = _x.get('fileId')
+                            break
+                except Exception:
+                    _lcache[_key] = None
+            _parent = _lcache[_key]
+            if not _parent:
+                return None
+        return _parent
+
+    for _d in sorted(_del_dirs, key=len):
+        try:
+            _did = _dir_id_of(_d)
+            if _did:
+                _dir_ids.append(_did)
+        except Exception:
+            pass
+    if _dir_ids:
+        try:
+            cloud.remove(_dir_ids)
+        except Exception as e:
+            log(f'整目录删除失败(回退逐文件): {e}')
+            _fallback_fids = [str(m.get('remote_file_id')) for m in all_maps if str(m.get('remote_path')) in _del_dirs and m.get('remote_file_id')]
+            if _fallback_fids:
+                try:
+                    cloud.remove(_fallback_fids)
+                except Exception as e2:
+                    log(f'回退逐文件删除失败: {e2}')
+    else:
+        _fallback_fids = [str(m.get('remote_file_id')) for m in all_maps if str(m.get('remote_path')) in _del_dirs and m.get('remote_file_id')]
+        if _fallback_fids:
+            try:
+                cloud.remove(_fallback_fids)
+            except Exception as e:
+                log(f'逐文件删除失败: {e}')
     # 批量 D1 删除（避免逐行 HTTP 往返）
     try:
         if _del_cf_ids:
@@ -1523,7 +1565,7 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
             d1_exec(f'DELETE FROM synced_items WHERE id IN ({_ph})', tuple(_del_sync_ids))
     except Exception as e:
         log(f'批量删除 D1 记录失败: {e}')
-    for d in sorted(_clean_dirs, key=lambda x: len(x), reverse=True):
+    for d in sorted(_del_dirs, key=lambda x: len(x), reverse=True):
         try:
             cloud.cleanup_empty_dirs(d)
         except Exception:
@@ -3648,8 +3690,18 @@ def _clean_empty_video_dirs(cloud):
         if has_video:
             continue
         fids = [str(f.get('remote_file_id')) for f in files if f.get('remote_file_id')]
+        # 整目录删：解析目录 fileId 直接删目录（连未登记的文件一起删）
+        _dir_fid = None
         try:
-            if fids:
+            _chain = cloud.resolve_dir_chain(rp)
+            if _chain and _chain[-1][0] == rp.rsplit('/', 1)[-1]:
+                _dir_fid = _chain[-1][1]
+        except Exception:
+            _dir_fid = None
+        try:
+            if _dir_fid:
+                cloud.remove([_dir_fid])
+            elif fids:
                 cloud.remove(fids)
                 time.sleep(1)
         except Exception:

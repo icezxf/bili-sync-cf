@@ -293,3 +293,47 @@ export async function getBangumiSeasons(ssid: string, cookie = ''): Promise<any[
   if (!out.some((x: any) => x.ssid === cur.ssid)) out.unshift(cur);
   return out;
 }
+
+/** 校验收藏夹（是否存在/公开），返回 { valid, fid, title, count } */
+export async function validateFavorite(fid: string, cookie = ''): Promise<any> {
+  const raw = String(fid || '').trim();
+  const m = /[?&](?:fid|media_id)=(\d+)/.exec(raw) || /favlist\/(\d+)/.exec(raw) || /^(\d+)$/.exec(raw);
+  if (!m) throw new Error('请输入收藏夹 media_id 或收藏夹链接');
+  const j = await biliApi(`/x/v3/fav/folder/info?media_id=${m[1]}`, cookie);
+  const d = j?.data || {};
+  if (!d.title) throw new Error('收藏夹不存在或不公开');
+  return { valid: true, fid: String(d.id ?? d.fid ?? m[1]), title: d.title || '', count: Number(d.media_count || 0) };
+}
+
+/** 关注的 UP 主列表 */
+export async function getUserFollowings(cookie: string, uid = ''): Promise<any[]> {
+  const u = await resolveUid(cookie, uid);
+  if (!u) return [];
+  const out: any[] = [];
+  for (let pn = 1; pn <= 5; pn++) {
+    const j = await biliApi(`/x/relation/followings?vmid=${encodeURIComponent(u)}&pn=${pn}&ps=50`, cookie);
+    const list = j?.data?.list || [];
+    if (!list.length) break;
+    for (const x of list) out.push({ mid: String(x.mid || ''), name: x.uname || '', face: x.face || '', sign: x.sign || '' });
+    if (list.length < 50) break;
+  }
+  return out;
+}
+
+/** UP主课程列表（pugv） */
+export async function getPugvUpCourses(mid: string, cookie = ''): Promise<any[]> {
+  const m = String(mid || '').trim();
+  if (!/^\d+$/.test(m)) throw new Error('UP主ID必须是纯数字');
+  const out: any[] = [];
+  for (let pn = 1; pn <= 5; pn++) {
+    const j = await biliApi(`/pugv/app/web/season/page?mid=${m}&pn=${pn}&ps=30`, cookie);
+    const items = j?.data?.items || [];
+    if (!items.length) break;
+    for (const it of items) {
+      out.push({ season_id: String(it.season_id || ''), title: it.title || '', cover: it.cover || '',
+                 episode_count: it.episode_count || 0, subtitle: it.subtitle || '' });
+    }
+    if (items.length < 30) break;
+  }
+  return out;
+}

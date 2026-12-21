@@ -5,7 +5,7 @@
  */
 import { qrStart, qrPoll } from "./qr139";
 import { biliQrGenerate, biliQrPoll } from "./qr_bili";
-import { resolveSourceName, getBiliVideoPages, searchBili, getBuvid, searchBiliRaw, getUserFavorites, getUserCollections, getUserVideos, getBangumiSeasons } from "./bili_meta";
+import { resolveSourceName, getBiliVideoPages, searchBili, getBuvid, searchBiliRaw, getUserFavorites, getUserCollections, getUserVideos, getBangumiSeasons, validateFavorite, getUserFollowings, getPugvUpCourses } from "./bili_meta";
 import { makeToken, verifyToken, bearer } from "./auth";
 import INDEX_HTML from './index.html';
 
@@ -365,16 +365,38 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
   // 我的收藏夹（创建+关注）
   if (path === "/api/bili/favs" && method === "GET") {
     const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+    const qu = (url.searchParams.get("uid") || "").trim();
     try {
-      let uid = "";
-      try {
-        const row = await db.prepare("SELECT value FROM settings WHERE key='dedeuserid'").first<any>();
-        if (row) { try { uid = String(JSON.parse(row.value)); } catch { uid = String(row.value); } }
-      } catch {}
+      let uid = qu;
+      if (!uid) {
+        try {
+          const row = await db.prepare("SELECT value FROM settings WHERE key='dedeuserid'").first<any>();
+          if (row) { try { uid = String(JSON.parse(row.value)); } catch { uid = String(row.value); } }
+        } catch {}
+      }
       let list = await getUserFavorites(await getBiliCookie(db), uid);
       if (q) list = list.filter((x: any) => String(x.name || "").toLowerCase().includes(q));
       return json({ success: true, data: list });
     } catch (e) { return json({ success: false, error: e instanceof Error ? e.message : String(e) }, 500); }
+  }
+  // 校验收藏夹（添加源时提示是否有效）
+  if (path === "/api/bili/favs/validate" && method === "GET") {
+    const fid = (url.searchParams.get("fid") || "").trim();
+    if (!fid) return json({ success: false, error: "缺少 fid" }, 400);
+    try { return json({ success: true, data: await validateFavorite(fid, await getBiliCookie(db)) }); }
+    catch (e) { return json({ success: false, error: e instanceof Error ? e.message : String(e) }, 500); }
+  }
+  // 关注的 UP 主
+  if (path === "/api/bili/followings" && method === "GET") {
+    try { return json({ success: true, data: await getUserFollowings(await getBiliCookie(db)) }); }
+    catch (e) { return json({ success: false, error: e instanceof Error ? e.message : String(e) }, 500); }
+  }
+  // UP主课程列表（pugv）
+  if (path === "/api/bili/pugv" && method === "GET") {
+    const mid = (url.searchParams.get("mid") || "").trim();
+    if (!mid) return json({ success: false, error: "缺少 mid" }, 400);
+    try { return json({ success: true, data: await getPugvUpCourses(mid, await getBiliCookie(db)) }); }
+    catch (e) { return json({ success: false, error: e instanceof Error ? e.message : String(e) }, 500); }
   }
   // 番剧各季度列表（用于 selected_seasons 选择）
   if (path === "/api/bili/seasons" && method === "GET") {

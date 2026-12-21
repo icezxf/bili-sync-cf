@@ -1465,34 +1465,48 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
     url = normalize_source_url(src)
     if not url:
         return
-    # 构造 yt-dlp 命令（带凭证）：用 --print id 快速枚举（--dump-single-json 要 60s）
-    cmd = ['yt-dlp', '--flat-playlist', '--print', '%(id)s', '--no-warnings']
-    cred = src_credential(src, platform)
-    cf = None
-    if cred:
-        cf = write_cookie_file(cred, platform)
-        if cf:
-            cmd += ['--cookies', str(cf)]
-    elif platform == 'B站':
-        _ck = bili_cookie_str()
-        cf = write_cookie_file(_ck, 'bili') if _ck else None
-        if cf:
-            cmd += ['--cookies', str(cf)]
-    # 不使用代理（直连）
-    cmd.append(url)
-    try:
-        r = subprocess.run(cmd, check=True, timeout=600, capture_output=True, text=True)
-        current_ids = set()
-        for _line in (r.stdout or '').splitlines():
-            _v = _line.strip()
-            if _v and _v != 'NA':
+    current_ids = set()
+    _api_enum = None
+    if platform == 'B站':
+        try:
+            _api_enum = _bili_enum_via_api(src, url)
+        except Exception:
+            _api_enum = None
+    if _api_enum is not None:
+        for _k, _v in _api_enum:
+            if _v:
                 current_ids.add(_v)
         if not current_ids:
             log(f'源 {src["name"]} 枚举为空，跳过删除扫描')
             return
-    except Exception as e:
-        log(f'源 {src["name"]} 枚举失败，跳过删除扫描: {e}')
-        return
+    else:
+        # 构造 yt-dlp 命令（带凭证）：用 --print id 快速枚举（--dump-single-json 要 60s）
+        cmd = ['yt-dlp', '--flat-playlist', '--print', '%(id)s', '--no-warnings']
+        cred = src_credential(src, platform)
+        cf = None
+        if cred:
+            cf = write_cookie_file(cred, platform)
+            if cf:
+                cmd += ['--cookies', str(cf)]
+        elif platform == 'B站':
+            _ck = bili_cookie_str()
+            cf = write_cookie_file(_ck, 'bili') if _ck else None
+            if cf:
+                cmd += ['--cookies', str(cf)]
+        # 不使用代理（直连）
+        cmd.append(url)
+        try:
+            r = subprocess.run(cmd, check=True, timeout=600, capture_output=True, text=True)
+            for _line in (r.stdout or '').splitlines():
+                _v = _line.strip()
+                if _v and _v != 'NA':
+                    current_ids.add(_v)
+            if not current_ids:
+                log(f'源 {src["name"]} 枚举为空，跳过删除扫描')
+                return
+        except Exception as e:
+            log(f'源 {src["name"]} 枚举失败，跳过删除扫描: {e}')
+            return
     # 查该源已同步的视频
     rows = d1_exec('SELECT id,item_key,title FROM synced_items WHERE source_id=?', (src['id'],)).get('result', [{}])[0].get('results', [])
     to_delete = [(r['id'], r.get('item_key'), r.get('title')) for r in rows
@@ -1655,6 +1669,83 @@ def _wbi_signed_url(path, params):
     q = urlencode(sorted(p.items()), quote_via=quote)
     w_rid = md5(q + _WBI_KEY_CACHE['key'])
     return f'https://api.bilibili.com{path}?{q}&w_rid={w_rid}'
+
+
+def _bili_enum_via_api(src, url):
+    """对齐 bili-sync-up 的 B站枚举：
+    - 收藏夹: /x/v3/fav/resource/list?platform=web&order=mtime&type=0&tid=0（跳过 type 21 收藏的合集 / 24 番剧）
+    - 系列合集(series): /x/series/archives?only_normal=true&sort=desc（WBI 签名）
+    返回 [(key, bvid)]；不适用或失败返回 None（由调用方回退 yt-dlp）。"""
+    if not SETTINGS.get('bili_api_enum', True):
+        return None
+    t = src.get('type')
+    if t not in ('favorite', 'collection'):
+        return None
+    if t == 'collection' and str(src.get('collection_type') or 'season').strip().lower() != 'series':
+        return None
+    import re as _re_ba
+    try:
+        out = []
+        if t == 'favorite':
+            raw = str(src.get('source_id') or '')
+            m = (_re_ba.search(r'media_id=(\d+)', url or '') or _re_ba.search(r'[?&]fid=(\d+)', url or '')
+                 or _re_ba.search(r'/ml(\d+)', url or '') or _re_ba.search(r'(\d+)', raw))
+            if not m:
+                return None
+            fid = m.group(1)
+            for pn in range(1, 201):
+                j = _bili_http_get(f'https://api.bilibili.com/x/v3/fav/resource/list?media_id={fid}&pn={pn}&ps=20&order=mtime&type=0&tid=0&platform=web').json()
+                if j.get('code') not in (0, None):
+                    raise RuntimeError(f"fav code {j.get('code')} {j.get('message')}")
+                data = j.get('data') or {}
+                medias = data.get('medias') or []
+                if not medias:
+                    break
+                for x in medias:
+                    try:
+                        mt = int(x.get('type') or 0)
+                    except Exception:
+                        mt = 0
+                    if mt in (21, 24):
+                        continue
+                    bv = str(x.get('bvid') or '')
+                    if bv:
+                        out.append(('BiliBili', bv))
+                if not data.get('has_more'):
+                    break
+            return out
+        m = _re_ba.search(r'space\.bilibili\.com/(\d+)/lists/(\d+)', url or '')
+        if not m:
+            return None
+        mid, sid = m.group(1), m.group(2)
+        for pn in range(1, 201):
+            j = _bili_http_get(_wbi_signed_url('/x/series/archives', {
+                'mid': mid, 'series_id': sid, 'only_normal': 'true', 'sort': 'desc', 'pn': pn, 'ps': 30,
+            })).json()
+            if j.get('code') not in (0, None):
+                raise RuntimeError(f"series code {j.get('code')} {j.get('message')}")
+            data = j.get('data') or {}
+            arr = data.get('archives') or []
+            if not arr:
+                break
+            for x in arr:
+                bv = str(x.get('bvid') or '')
+                if bv:
+                    out.append(('BiliBili', bv))
+            pg = data.get('page') or {}
+            try:
+                total = int(pg.get('total') or 0)
+                size = int(pg.get('size') or 30)
+            except Exception:
+                total, size = 0, 30
+            if total and pn * size >= total:
+                break
+            if len(arr) < size:
+                break
+        return out
+    except Exception as e:
+        log(f'B站API枚举报错(回退yt-dlp): {e}')
+        return None
 
 
 def fetch_dynamic_videos(mid, limit=100):
@@ -3273,27 +3364,44 @@ def _parallel_download(cmd, archive_path, platform, conc, timeout, src=None, ent
             entries.append((key, vid))
         log(f'并发下载: 使用预定条目 {len(entries)}（动态API/定向）')
     else:
-        enum += ['--print', '%(extractor_key)s\t%(id)s', url]
-        log('并发下载: 枚举播放列表...')
-        try:
-            r = subprocess.run(enum, capture_output=True, text=True, timeout=min(timeout, 900))
-        except Exception as e:
-            log(f'枚举失败，回退普通下载: {e}')
-            return (False, 0)
-        if r.returncode != 0:
-            log(f'枚举失败(exit {r.returncode})，回退普通下载: {(r.stderr or "")[-200:]}')
-            return (False, 0)
-        for line in (r.stdout or '').splitlines():
-            parts = line.strip().split('\t')
-            if len(parts) != 2 or not parts[1] or parts[0] in ('', 'NA'):
-                continue
-            if parts[1] in seen:
-                continue
-            seen.add(parts[1])
-            entries.append((parts[0], parts[1]))
-        if not entries:
-            log('并发下载: 枚举无条目，回退普通下载')
-            return (False, 0)
+        _api_e = None
+        if platform == 'B站' and src is not None:
+            try:
+                _api_e = _bili_enum_via_api(src, url)
+            except Exception:
+                _api_e = None
+        if _api_e is not None:
+            for key, vid in _api_e:
+                if not vid or vid in seen:
+                    continue
+                seen.add(vid)
+                entries.append((key, vid))
+            log(f'并发下载: B站API枚举 {len(entries)} 条')
+            if not entries:
+                log('并发下载: 枚举无条目，回退普通下载')
+                return (False, 0)
+        else:
+            enum += ['--print', '%(extractor_key)s\t%(id)s', url]
+            log('并发下载: 枚举播放列表...')
+            try:
+                r = subprocess.run(enum, capture_output=True, text=True, timeout=min(timeout, 900))
+            except Exception as e:
+                log(f'枚举失败，回退普通下载: {e}')
+                return (False, 0)
+            if r.returncode != 0:
+                log(f'枚举失败(exit {r.returncode})，回退普通下载: {(r.stderr or "")[-200:]}')
+                return (False, 0)
+            for line in (r.stdout or '').splitlines():
+                parts = line.strip().split('\t')
+                if len(parts) != 2 or not parts[1] or parts[0] in ('', 'NA'):
+                    continue
+                if parts[1] in seen:
+                    continue
+                seen.add(parts[1])
+                entries.append((parts[0], parts[1]))
+            if not entries:
+                log('并发下载: 枚举无条目，回退普通下载')
+                return (False, 0)
         if platform == 'B站' and not all(_re.match(r'^BV[0-9A-Za-z]{10}$', vid) for _, vid in entries):
             log('并发下载: 检测到合集/分P条目，回退普通下载')
             return (False, 0)

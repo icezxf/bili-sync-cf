@@ -25,10 +25,16 @@ def d1(sql, params=()):
             return resp.get('result') or [{}]
         except Exception as e:
             last = e
+            body = ''
             try:
-                print('d1 error body:', getattr(e, 'read', lambda: b'')().decode('utf-8', 'replace')[:500], flush=True)
+                body = getattr(e, 'read', lambda: b'')().decode('utf-8', 'replace')
             except Exception:
                 pass
+            if '7500' in body or 'daily row write limit' in body:
+                print('D1 免费额度已用尽（每日写入上限），请等待 UTC 午夜重置或升级套餐；本次同步跳过。', flush=True)
+                raise
+            if body:
+                print('d1 error body:', body[:300], flush=True)
             time.sleep(3)
     raise last
 

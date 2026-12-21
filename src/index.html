@@ -191,7 +191,7 @@ button.ghost:hover{box-shadow:none}
 .ptab:hover{background:var(--accent)}
 .ptab.on{color:var(--primary);border-bottom-color:var(--primary)}
 /* 对齐原版 sm:grid-cols-2 xl:grid-cols-4 */
-.mon-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.mon-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}
 @media(min-width:1280px){.mon-grid{grid-template-columns:repeat(4,1fr)}}
 .mon-item{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid var(--border);border-radius:10px;padding:12px}
 .mon-item .t{font-size:14px;font-weight:500}
@@ -240,14 +240,14 @@ button.ghost:hover{box-shadow:none}
 [data-theme=dark] .spanel-head.green .ss{color:oklch(0.75 0.09 155)}
 .spanel-body{padding:12px;max-height:520px;overflow-y:auto}
 .spanel-foot{padding:12px 16px;border-top:1px solid var(--border);text-align:center;font-size:12px;color:var(--muted-foreground)}
-.spgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
+.spgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:12px}
 /* 横向结果卡片（UP主/番剧） */
 .hcard{display:flex;align-items:flex-start;gap:12px;border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--card);cursor:pointer;transition:transform .2s,box-shadow .2s,background .15s;text-align:left}
 .hcard:hover{transform:scale(1.02);box-shadow:0 4px 18px rgb(0 0 0/.12);background:var(--accent)}
 .hcard .himg{width:56px;height:56px;flex-shrink:0;border-radius:999px;object-fit:cover;background:var(--muted);display:flex;align-items:center;justify-content:center;font-size:22px;overflow:hidden}
 .hcard .himg.bangumi{border-radius:8px;width:56px;height:80px}
 .hcard .himg img{width:100%;height:100%;object-fit:cover}
-.hcard .hinfo{min-width:0;flex:1;display:flex;flex-direction:column;gap:4px}
+.hcard .hinfo{min-width:0;flex:1;overflow:hidden;display:flex;flex-direction:column;gap:4px}
 .hcard .htitle{font-size:14px;font-weight:500;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hcard .hmeta{font-size:12px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hcard .hdesc{font-size:12px;color:var(--muted-foreground);opacity:.7;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -257,7 +257,7 @@ button.ghost:hover{box-shadow:none}
 [data-theme=dark] .htag.up{background:oklch(0.35 0.08 250 / .6);color:oklch(0.82 0.1 250)}
 [data-theme=dark] .htag.bangumi{background:oklch(0.35 0.08 300 / .6);color:oklch(0.82 0.1 300)}
 /* 投稿视频选择卡片 */
-.subgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px}
+.subgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}
 .subcard{position:relative;border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--card);cursor:pointer;transition:all .2s;height:100px;display:flex}
 .subcard:hover{background:var(--accent);box-shadow:0 4px 14px rgb(0 0 0/.08)}
 .subcard.on{border-color:oklch(0.7 0.12 250);background:oklch(0.95 0.03 250 / .5)}
@@ -293,6 +293,12 @@ button.ghost:hover{box-shadow:none}
  .main{width:100%}
 }
 @media(prefers-reduced-motion:reduce){.sidebar{transition:none}}
+/* 表格在窄/中屏防溢出：允许单元格换行 */
+@media(max-width:1080px){
+ .card table{display:table;width:100%;table-layout:auto;white-space:normal}
+ th,td{padding:8px 6px;font-size:13px;word-break:break-word;overflow-wrap:anywhere;max-width:40vw}
+}
+@media(max-width:640px){.spgrid,.subgrid{grid-template-columns:1fr}}
 @media(max-width:768px){
  html{-webkit-text-size-adjust:100%}
  .content{padding:12px clamp(10px,3vw,14px) calc(70px + env(safe-area-inset-bottom))!important}
@@ -334,7 +340,7 @@ button.ghost:hover{box-shadow:none}
  .vmeta{padding:8px}
   .vtitle{font-size:13px}
  .vcard:hover{transform:none}
- .spgrid,.subgrid{grid-template-columns:1fr}
+
  .subcard{height:auto}
  .card:hover{border-color:var(--border)}
  /* 弹窗/Toast */
@@ -357,6 +363,7 @@ button.ghost:hover{box-shadow:none}
 
 .field>label{font-size:13px;color:var(--foreground);font-weight:500;margin:0}
 .field-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:8px}
+.field-row>*{min-width:0}
 .chk{display:inline-flex;align-items:center;gap:5px;margin:3px 8px 3px 0;font-size:13px;cursor:pointer;white-space:nowrap}
 .chk input{width:auto;min-height:0;margin:0;accent-color:var(--primary)}
 .chk-grid{display:flex;flex-wrap:wrap;gap:2px 0}

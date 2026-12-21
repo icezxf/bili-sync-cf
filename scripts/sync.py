@@ -2236,7 +2236,7 @@ def normalize_source_url(src):
     url = (src.get('source_id') or '').strip()
     t = src.get('type')
     if t == 'watch_later' and not url:
-        return 'https://www.bilibili.com/list/watchlater'
+        return 'https://www.bilibili.com/watchlater/'
     if not url:
         return url
     if url.startswith('http://') or url.startswith('https://'):
@@ -2278,7 +2278,8 @@ def normalize_source_url(src):
             return f'https://manga.bilibili.com/detail/mc{m.group(1)}'
         return url
     if t == 'pugv':
-        m = (_re.search(r'[?&]season_id=(\d+)', url) or _re.search(r'/cheese/(\d+)', url)
+        m = (_re.search(r'[?&]season_id=(\d+)', url) or _re.search(r'/cheese/play/ss(\d+)', url)
+             or _re.search(r'/cheese/(\d+)', url) or _re.match(r'^ss(\d+)$', url, _re.I)
              or _re.match(r'^(\d+)$', url))
         if m:
             return f'https://www.bilibili.com/cheese/play/ss{m.group(1)}'

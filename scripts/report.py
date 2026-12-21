@@ -28,12 +28,14 @@ def d1(sql, params):
     return None
 
 
+_t0 = time.time()
 # 并行：查本轮任务 + settings（settings 供工作流结束通知用，不依赖任务）
 with _cf.ThreadPoolExecutor(max_workers=2) as _ex:
     _f_jid = _ex.submit(d1, "SELECT id FROM sync_jobs WHERE status IN ('pending','running') ORDER BY id DESC LIMIT 1", [])
     _f_set = _ex.submit(d1, "SELECT key,value FROM settings", [])
     r = _f_jid.result()
     _set_rows = _f_set.result()
+print('[t] select done', round(time.time()-_t0,1), flush=True)
 jid = None
 try:
     jid = r['result'][0]['results'][0]['id']
@@ -61,6 +63,7 @@ with _cf.ThreadPoolExecutor(max_workers=3) as _ex:
             _f.result()
         except Exception:
             pass
+print('[t] writes done', round(time.time()-_t0,1), flush=True)
 print('report done, logs:', len(_logs))
 
 # ===== 工作流结束通知（无论成功/失败/无任务，都发一次）=====

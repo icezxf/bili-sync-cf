@@ -1353,11 +1353,13 @@ def generate_nfo_and_covers(local_dir, src=None):
             _same = False
         if not _same:
             _write_jpg(_thumb_src, _jf.parent / (_base + '-thumb.jpg'))
-        # 目录级 poster/folder 只对合集/番剧生成（对齐原版：普通单P视频不生成，靠 NFO thumb 外链）
+        # 竖版 poster.jpg：原版把横版 fanart 直接压缩成 2:3(宽=高*2/3, 保持高度)
+        _fanart = _jf.parent / (_base + '-fanart.jpg')
+        if _fanart.exists():
+            # scale=trunc(ih*2/3):ih 对齐原版(width=height*2/3)
+            _write_jpg(_fanart, _jf.parent / 'poster.jpg', 'scale=trunc(ih*2/3):ih')
+        # folder.jpg 仅合集/番剧目录级生成（普通单P视频靠 poster/NFO）
         if series:
-            _fanart = _jf.parent / (_base + '-fanart.jpg')
-            if _fanart.exists():
-                _write_jpg(_fanart, _jf.parent / 'poster.jpg', 'scale=400:600:force_original_aspect_ratio=decrease,pad=400:600:(ow-iw)/2:(oh-ih)/2')
             _write_jpg(_src, _jf.parent / 'folder.jpg')
         # 清理重复的原图（fanart 已生成即可，thumb 可能跳过）
         if (_jf.parent / (_base + '-fanart.jpg')).exists():

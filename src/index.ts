@@ -526,7 +526,19 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
   // 视频源列表
   if (path === "/api/sources" && method === "GET") {
     const { results } = await db.prepare("SELECT * FROM sources ORDER BY id").all();
-    return json({ success: true, data: results });
+    // 对齐 bili-sync-up：每个源的最新视频发布时间（取 synced_items 最大的 upload_date）
+    let latestRows: any[] = [];
+    try {
+      const r = await db.prepare("SELECT source_id, MAX(upload_date) AS latest FROM synced_items WHERE status='synced' AND upload_date IS NOT NULL AND upload_date<>'' GROUP BY source_id").all();
+      latestRows = (r.results || []) as any[];
+    } catch {}
+    const latestMap = new Map<number, string>();
+    for (const r of latestRows) {
+      const raw = String(r.latest || '');
+      if (/^\d{8}$/.test(raw)) latestMap.set(Number(r.source_id), `${raw.slice(0,4)}-${raw.slice(4,6)}-${raw.slice(6,8)} 00:00:00`);
+    }
+    const out = (results as any[]).map((row) => ({ ...row, latest_row_at: latestMap.get(Number(row.id)) || null }));
+    return json({ success: true, data: out });
   }
   // 添加/更新视频源
   if (path === "/api/sources" && method === "POST") {

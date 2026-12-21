@@ -45,11 +45,16 @@ if jid is not None:
     except Exception:
         pass
 
-# 写日志（关联 job_id，供任务队列按任务查看）
-for line in (result.get('logs') or []):
-    d1("INSERT INTO sync_logs(level,job_id,message,created_at) VALUES(?,?,?,?)",
-       ['info', jid, str(line)[:2000], time.strftime('%Y-%m-%d %H:%M:%S')])
-print('report done, logs:', len(result.get('logs') or []))
+# 写日志（关联 job_id，供任务队列按任务查看）——批量一条 INSERT，避免逐条 HTTP 往返
+_logs = result.get('logs') or []
+if _logs:
+    _now = time.strftime('%Y-%m-%d %H:%M:%S')
+    _vals = ','.join(['(?,?,?,?)'] * len(_logs))
+    _params = []
+    for line in _logs:
+        _params.extend(['info', jid, str(line)[:2000], _now])
+    d1(f"INSERT INTO sync_logs(level,job_id,message,created_at) VALUES {_vals}", _params)
+print('report done, logs:', len(_logs))
 
 # ===== 工作流结束通知（无论成功/失败/无任务，都发一次）=====
 try:

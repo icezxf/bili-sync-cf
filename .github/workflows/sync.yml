@@ -29,11 +29,14 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: requirements.txt
 
       - name: Install deps
-        run: |
-          pip install requests yt-dlp pysocks pycryptodome
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg || true
+        run: pip install -r requirements.txt
+
+      - name: Resolve ffmpeg (imageio-ffmpeg, 免 apt 安装)
+        run: echo "FFMPEG_PATH=$(python3 -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" >> "$GITHUB_ENV"
 
       - name: Read config from D1
         id: config
@@ -42,7 +45,7 @@ jobs:
         run: |
           python3 scripts/d1.py "SELECT key,value FROM settings" > settings.json
           python3 scripts/d1.py "SELECT * FROM sources WHERE enabled=1" > sources.json
-          python3 -c "import json,os; p='settings.json'; s=json.load(open(p)); w=os.environ.get('WORKER_URL',''); s=[x for x in s if x.get('key')!='worker_url']; s.append({'key':'worker_url','value':json.dumps(w)}); json.dump(s,open(p,'w'),ensure_ascii=False); print('worker_url set:', bool(w))"
+          python3 -c "import json,os; p='settings.json'; s=json.load(open(p)); w=os.environ.get('WORKER_URL',''); f=os.environ.get('FFMPEG_PATH',''); s=[x for x in s if x.get('key') not in ('worker_url','ffmpeg_path')]; s.append({'key':'worker_url','value':json.dumps(w)}); s.append({'key':'ffmpeg_path','value':json.dumps(f)}); json.dump(s,open(p,'w'),ensure_ascii=False); print('worker_url set:', bool(w), 'ffmpeg_path set:', bool(f))"
           echo "sources=$(python3 -c 'import json;print(len(json.load(open("sources.json"))))')"
 
       - name: Mark sync running

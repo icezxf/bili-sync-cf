@@ -158,7 +158,7 @@ textarea{padding:8px 12px;font-size:14px;border-radius:8px}
 .crumb{font-size:13px;margin-bottom:8px}
 
 .modal-mask{position:fixed;inset:0;background:rgb(0 0 0/.45);z-index:90;display:flex;align-items:center;justify-content:center;padding:16px}
-.modal{background:var(--card);color:var(--card-foreground);border:1px solid var(--border);border-radius:12px;max-width:640px;width:100%;max-height:85vh;display:flex;flex-direction:column;box-shadow:0 20px 50px rgb(0 0 0/.25)}
+.modal{background:var(--card);color:var(--card-foreground);border:1px solid var(--border);border-radius:12px;max-width:min(640px,calc(100vw - 2rem));width:100%;max-height:min(85vh,calc(100vh - 2rem));display:flex;flex-direction:column;box-shadow:0 20px 50px rgb(0 0 0/.25)}
 .modal-head{display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--border);font-weight:600}
 .modal-body{padding:16px 20px;overflow:auto;flex:1}
 .modal-foot{padding:12px 20px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px}
@@ -184,11 +184,15 @@ button.ghost:hover{box-shadow:none}
 .vmeta{padding:10px}
 .vtitle{font-weight:600;font-size:14px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:38px}
 /* === 原版风格：视频源管理页 === */
+.scanopt{display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;gap:8px}
+@media(min-width:768px){.scanopt{flex-direction:row;align-items:center}}
 .ptabs{display:grid;grid-template-columns:repeat(4,1fr);gap:0;border-bottom:1px solid var(--border);margin:12px 0;max-width:560px}
 .ptab{padding:10px 8px;text-align:center;cursor:pointer;font-size:13px;font-weight:500;color:var(--muted-foreground);border-bottom:2px solid transparent}
 .ptab:hover{background:var(--accent)}
 .ptab.on{color:var(--primary);border-bottom-color:var(--primary)}
-.mon-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+/* 对齐原版 sm:grid-cols-2 xl:grid-cols-4 */
+.mon-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+@media(min-width:1280px){.mon-grid{grid-template-columns:repeat(4,1fr)}}
 .mon-item{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid var(--border);border-radius:10px;padding:12px}
 .mon-item .t{font-size:14px;font-weight:500}
 .mon-item .d{font-size:12px;color:var(--muted-foreground);margin-top:2px}
@@ -297,6 +301,11 @@ button.ghost:hover{box-shadow:none}
  .page-head h1{font-size:clamp(19px,5.5vw,22px)}
  .topbar{min-height:52px;padding:0 12px;gap:6px;padding-top:env(safe-area-inset-top)}
  .icon-btn{width:40px;height:40px}
+ /* 源卡片图标按钮：移动端放大触控目标(高密度工具栏，桌面保持紧凑) */
+ .ib{width:40px;height:40px;font-size:16px}
+ .bulkbar{gap:8px}
+ .bulkbar .sp{margin-left:0;flex-wrap:wrap}
+ .slang{height:40px;width:80px}
  /* 底栏 */
  .tabbar{display:flex!important;position:fixed;left:0;right:0;bottom:0;z-index:50;background:var(--card);border-top:1px solid var(--border);padding-bottom:env(safe-area-inset-bottom)}
  .tabbar .tab{flex:1 1 0;min-width:0;min-height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:clamp(10px,2.6vw,11px);touch-action:manipulation;overflow:hidden}
@@ -609,7 +618,7 @@ function srcSection(key,title,ico,type){const list=SOURCES.filter(s=>s.type===ty
 function renderSources(){const addBtn='<button onclick="go(\'add-source\')">➕ 添加 '+esc(PLATFORMS.find(p=>p[0]===SRC_TAB)[1])+'视频源</button>';let h='<div class="card"><h2 style="margin:0">视频源管理</h2><p class="muted" style="margin:4px 0 12px">统一管理 B 站、YouTube 与抖音视频源；所有来源共用下载调度、路径模板、质量设置和并发控制。</p><div style="display:flex;justify-content:flex-end">'+addBtn+'</div></div>';
  h+='<div class="card"><h3>📡 平台监控</h3><p class="muted">按平台暂停自动扫描，不影响已添加的视频源和队列中已有的任务。</p><div class="mon-grid">'+PLATFORMS.map(([k,l])=>{const paused=(ST.paused_scan_platforms||[]).includes(k);return '<div class="mon-item"><div><div class="t">'+l+'</div><div class="d">'+(paused?'自动扫描已暂停':'自动扫描进行中')+'</div></div><div class="sw '+(paused?'':'on')+'" title="'+l+'自动监控" onclick="srcPlatToggle(\''+k+'\','+paused+')"></div></div>'}).join('')+'</div><p class="muted" style="margin-top:10px">关闭某平台的监控后，程序不再自动扫描该平台的新内容，也不会自动下载该平台的待处理视频；重新打开后下一轮扫描自动继续。</p></div>';
  h+='<div class="ptabs">'+PLATFORMS.map(([k,l])=>'<div class="ptab '+(SRC_TAB===k?'on':'')+'" onclick="srcTab(\''+k+'\')">'+l+'视频源</div>').join('')+'</div>';
- if(SRC_TAB==='bilibili')h+='<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div><div style="font-weight:600">B站源扫描优化</div><div class="muted">分批扫描覆盖合集、收藏夹和投稿源；新源优先，其余按最久未扫描顺序轮转。自适应会对长期无更新的源逐步降频。</div><div class="muted">当前：每轮 '+(Number(ST.submission_scan_batch_size||0)===0?'不限':ST.submission_scan_batch_size)+' 个 · 自适应 '+(ST.submission_adaptive_scan?'已开启':'已关闭')+' · 最大间隔 '+(ST.submission_adaptive_max_hours||24)+' 小时</div></div><div><button class="ghost" onclick="loadAll()">刷新</button> <button onclick="srcScanCfg()">弹窗配置</button></div></div></div>';
+ if(SRC_TAB==='bilibili')h+='<div class="card"><div class="scanopt"><div><div style="font-weight:600">B站源扫描优化</div><div class="muted">分批扫描覆盖合集、收藏夹和投稿源；新源优先，其余按最久未扫描顺序轮转。自适应会对长期无更新的源逐步降频。</div><div class="muted">当前：每轮 '+(Number(ST.submission_scan_batch_size||0)===0?'不限':ST.submission_scan_batch_size)+' 个 · 自适应 '+(ST.submission_adaptive_scan?'已开启':'已关闭')+' · 最大间隔 '+(ST.submission_adaptive_max_hours||24)+' 小时</div></div><div><button class="ghost" onclick="loadAll()">刷新</button> <button onclick="srcScanCfg()">弹窗配置</button></div></div></div>';
  const cats=SRC_TAB==='bilibili'?SRC_CATS:(SRC_TAB==='youtube'?[['yt_sub','订阅动态','📡'],['yt_ch','频道投稿','👤'],['yt_pl','播放列表 / 收藏','📋'],['yt_liked','喜欢的视频','❤️'],['yt_wl','稍后再看','🕐']]:SRC_TAB==='douyin'?[['dy_up','作者投稿','👤'],['dy_mix','合集','📚'],['dy_liked','我的喜欢','❤️'],['dy_fav','收藏夹','📁'],['dy_wl','稍后再看','🕐']]:[['tt_up','TikTok 作者','👤'],['tt_liked','我的喜欢','❤️'],['tt_fav','收藏夹','📁']]);
  const typeOf=(k)=>k.startsWith('yt')?'youtube':k.startsWith('dy')?'douyin':k.startsWith('tt')?'tiktok':k;
  h+=cats.map(([k,t,i])=>srcSection(k,t,i,typeOf(k))).join('');

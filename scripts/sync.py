@@ -1440,8 +1440,8 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
     url = normalize_source_url(src)
     if not url:
         return
-    # 构造 yt-dlp 命令（带凭证）
-    cmd = ['yt-dlp', '--flat-playlist', '--dump-single-json', '--no-warnings']
+    # 构造 yt-dlp 命令（带凭证）：用 --print id 快速枚举（--dump-single-json 要 60s）
+    cmd = ['yt-dlp', '--flat-playlist', '--print', '%(id)s', '--no-warnings']
     cred = src_credential(src, platform)
     cf = None
     if cred:
@@ -1457,11 +1457,11 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
     cmd.append(url)
     try:
         r = subprocess.run(cmd, check=True, timeout=600, capture_output=True, text=True)
-        info = json.loads(r.stdout)
         current_ids = set()
-        for e in (info.get('entries') or []):
-            if e and e.get('id'):
-                current_ids.add(str(e['id']))
+        for _line in (r.stdout or '').splitlines():
+            _v = _line.strip()
+            if _v and _v != 'NA':
+                current_ids.add(_v)
         if not current_ids:
             log(f'源 {src["name"]} 枚举为空，跳过删除扫描')
             return
@@ -4217,6 +4217,77 @@ def main():
                 log(f'多P命名/目录后处理失败: {_e}')
             # AI重命名（源级 ai_rename + 全局 ai_rename_enabled）
             ai_rename_videos(src, out)
+            # 提前算云盘目录（供后台上传用；后面还会再算一次，值相同）
+            custom_dir = (src.get('cloud_dir') or '').strip()
+            sub_dir = custom_dir if custom_dir else f'{platform}/{src["name"]}'
+            rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
+            # 后台线程：媒体文件立刻上传，与 NFO/封面/弹幕生成并行（上传 42s ∥ 后处理 24s）
+            _bg_media_thread = None
+            if SETTINGS.get('pipeline_upload_media', True):
+                import threading as _thr_bg
+
+                def _bg_upload_media():
+                    _ME = {'.mp4', '.mkv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.aac', '.ogg'}
+                    try:
+                        _n2v = {}
+                        for _jf in out.rglob('*.info.json'):
+                            try:
+                                _inf = json.loads(_jf.read_text(encoding='utf-8'))
+                            except Exception:
+                                continue
+                            if _inf.get('id'):
+                                _n2v[_jf.name[:-len('.info.json')]] = str(_inf['id'])
+                        _mf = [f for f in out.rglob('*') if f.is_file() and f.suffix.lower() in _ME]
+                        for _f in _mf:
+                            _vk = None
+                            _vkl = -1
+                            for _b, _v in _n2v.items():
+                                if (_f.name == _b or _f.name.startswith(_b + '.') or _f.name.startswith(_b + '-')) and len(_b) > _vkl:
+                                    _vk = _v
+                                    _vkl = len(_b)
+                            if _vk is None:
+                                continue
+                            try:
+                                _rp = _f.relative_to(out)
+                                _rd = '' if _rp.parent.as_posix() in ('', '.') else _rp.parent.as_posix()
+                                _td = rel_dir if not _rd else f'{rel_dir}/{_rd}'
+                                # 覆盖旧同名文件，避免 auto_rename 产生重复
+                                try:
+                                    _old = (d1_exec('SELECT id,remote_file_id FROM cloud_files WHERE remote_path=? AND file_name=? AND (video_key IS NULL OR video_key=?)',
+                                                    (_td, _f.name, _vk)).get('result') or [{}])[0].get('results') or []
+                                    for _om in _old:
+                                        if _om.get('remote_file_id'):
+                                            try:
+                                                cloud_obj.remove([str(_om['remote_file_id'])])
+                                            except Exception:
+                                                pass
+                                        try:
+                                            d1_exec('DELETE FROM cloud_files WHERE id=?', (_om.get('id'),))
+                                        except Exception:
+                                            pass
+                                except Exception:
+                                    pass
+                                _did = cloud_obj.ensure_dir(_td)
+                                _fid = cloud_obj.upload(_did, str(_f))
+                                _fsize = _f.stat().st_size
+                            except Exception as _ue:
+                                log(f'后台上传失败(留给后续重试): {_f.name} - {str(_ue)[:120]}')
+                                continue
+                            try:
+                                d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key,source_id) VALUES(?,?,?,?,?,?,?,?)',
+                                        (str(_f), _td, _fid, _f.name, _fsize, time.strftime('%Y-%m-%d %H:%M:%S'), _vk, src.get('id')))
+                            except Exception:
+                                pass
+                            lstats['uploaded'] += 1
+                            try:
+                                _f.unlink()
+                            except Exception:
+                                pass
+                    except Exception as _e:
+                        log(f'后台上传异常: {_e}')
+
+                _bg_media_thread = _thr_bg.Thread(target=_bg_upload_media, daemon=True)
+                _bg_media_thread.start()
             # 生成 NFO + 规范封面命名（对齐 bili-sync-up 的附属文件）
             generate_nfo_and_covers(out, src)
             # 下载B站弹幕并转ASS（依赖 info.json，必须在清理中间产物之前）
@@ -4240,6 +4311,12 @@ def main():
                             log(f'弹幕: {title[:20]} P{page} {data["count"]}条')
                 except Exception as e:
                     log(f'弹幕下载失败: {e}')
+            # 等后台上传线程结束（避免与后续清理/重试冲突）
+            if _bg_media_thread is not None:
+                try:
+                    _bg_media_thread.join()
+                except Exception:
+                    pass
             # 云盘目录：优先用源单独设置的 cloud_dir，否则按平台/源名自动分（4平台分开）
             custom_dir = (src.get('cloud_dir') or '').strip()
             sub_dir = custom_dir if custom_dir else f'{platform}/{src["name"]}'

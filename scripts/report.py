@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """把同步结果直接回写 D1（不经过 Worker API）。"""
-import json, os, urllib.request, time
+import json, os, urllib.request, urllib.error, time
 import concurrent.futures as _cf
 
 _outcome = os.environ.get('SYNC_OUTCOME', 'success')

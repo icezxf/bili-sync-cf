@@ -155,7 +155,7 @@ export default {
         if (target.startsWith("http://")) target = "https://" + target.slice(7);
         try {
           const u = new URL(target);
-          const hostOk = /(^|\.)(hdslb\.com|bilibili\.com|ytimg\.com|douyinpic\.com|byteimg\.com|tiktokcdn\.com|tiktokcdn-us\.com|ibytedtos\.com|bytecdn\.cn)$/i.test(u.hostname);
+          const hostOk = /(^|\.)(hdslb\.com|biliimg\.com|bilibili\.com|bilivideo\.com|biliapi\.net|ytimg\.com|douyinpic\.com|byteimg\.com|tiktokcdn\.com|tiktokcdn-us\.com|ibytedtos\.com|bytecdn\.cn)$/i.test(u.hostname);
           if (u.protocol !== "https:" || !hostOk) return new Response("bad url", { status: 400 });
           const r = await fetch(target, { headers: { "Referer": "https://www.bilibili.com/", "User-Agent": "Mozilla/5.0" } });
           if (!r.ok) return new Response("fetch failed", { status: 502 });

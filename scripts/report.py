@@ -23,6 +23,11 @@ def d1(sql, params):
                 headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'}, method='POST')
             with urllib.request.urlopen(req, timeout=60) as r:
                 return json.load(r)
+        except urllib.error.HTTPError as e:
+            print(f'retry {i+1}:', str(e)[:60])
+            if 400 <= e.code < 500:
+                return None  # 4xx 是参数/语法问题，重试无意义
+            time.sleep(5)
         except Exception as e:
             print(f'retry {i+1}:', str(e)[:60]); time.sleep(5)
     return None
@@ -51,11 +56,14 @@ with _cf.ThreadPoolExecutor(max_workers=3) as _ex:
         _futs.append(_ex.submit(d1, "UPDATE download_tasks SET status='failed', error='未完成/任务结束', updated_at=? WHERE job_id=? AND status IN ('pending','running')",
                                 [_now, jid]))
     if _logs:
-        _vals = ','.join(['(?,?,?,?)'] * len(_logs))
-        _params = []
-        for line in _logs:
-            _params.extend(['info', jid, str(line)[:2000], _now])
-        _futs.append(_ex.submit(d1, f"INSERT INTO sync_logs(level,job_id,message,created_at) VALUES {_vals}", _params))
+        # D1 单条查询最多 100 个绑定参数 → 每批 20 条(80 参数)
+        for _i in range(0, len(_logs), 20):
+            _batch = _logs[_i:_i + 20]
+            _vals = ','.join(['(?,?,?,?)'] * len(_batch))
+            _params = []
+            for line in _batch:
+                _params.extend(['info', jid, str(line)[:2000], _now])
+            _futs.append(_ex.submit(d1, f"INSERT INTO sync_logs(level,job_id,message,created_at) VALUES {_vals}", _params))
     for _f in _futs:
         try:
             _f.result()

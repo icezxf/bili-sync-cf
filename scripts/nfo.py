@@ -332,9 +332,12 @@ def should_use_series(src, infos, cfg=None):
         return True
     # 2) 合集源：按合集分季设置
     if src_type == 'collection':
-        return bool(cfg.get('collection_use_season_structure')
-                    or (src or {}).get('collection_aggregate_enabled')
-                    or str(cfg.get('collection_folder_mode') or '') in ('unified', 'up_seasonal'))
+        # 原版：合集 = collection_use_season_structure || collection_aggregate_enabled
+        # （合集源不跟随 up_seasonal；默认 collection_use_season_structure=true）
+        _cus = cfg.get('collection_use_season_structure')
+        if _cus is None:
+            _cus = True
+        return bool(_cus or (src or {}).get('collection_aggregate_enabled'))
     # 3) 视频自身上下文：多P / UGC合集 / 已有 Season 目录 / season_number>1
     has_mp = any('_p' in str((i or {}).get('id') or '') for _jf, i in infos)
     has_ugc = any(isinstance((i or {}).get('ugc_season'), dict) and (i or {}).get('ugc_season', {}).get('id') for _jf, i in infos)
@@ -345,8 +348,12 @@ def should_use_series(src, infos, cfg=None):
     )
     if has_season_dir or has_season_num:
         return True
-    if has_mp and cfg.get('multi_page_use_season_structure'):
-        return True
+    if has_mp:
+        _mpss = cfg.get('multi_page_use_season_structure')
+        if _mpss is None:
+            _mpss = True  # 原版默认 true
+        if _mpss:
+            return True
     if has_ugc and str(cfg.get('collection_folder_mode') or '') == 'up_seasonal':
         return True
     # 普通视频列表（含稍后再看/投稿单P）：即使源勾选 season_structure，也不做剧集

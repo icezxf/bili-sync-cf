@@ -385,6 +385,31 @@ class Cloud139:
             log(f'清理云盘空目录: {name}')
 
 
+def _cloud_dir_id(cloud, path, cache=None):
+    """解析云盘目录路径 -> fileId（逐级 list_dir，可传 cache 复用同层结果）。"""
+    parts = [x for x in str(path or '').split('/') if x.strip()]
+    parent = '/'
+    for part in parts:
+        key = (parent, part)
+        if cache is not None and key in cache:
+            parent = cache[key]
+        else:
+            found = None
+            try:
+                for x in cloud.list_dir(parent):
+                    if x.get('name') == part and x.get('type') == 'folder':
+                        found = x.get('fileId')
+                        break
+            except Exception:
+                found = None
+            if cache is not None:
+                cache[key] = found
+            parent = found
+        if not parent:
+            return None
+    return parent
+
+
 def d1_exec(sql, params=()):
     """回写 D1"""
     acct = os.environ['CF_ACCOUNT_ID']; token = os.environ['CF_API_TOKEN']; dbid = os.environ['CF_D1_ID']
@@ -1506,52 +1531,44 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
             log(f'删除源侧已下架视频(整目录): {title} -> {len(video_dirs)}个目录/{len(fids)}个文件')
         _del_sync_ids.append(row_id)
     # 整目录删：解析目录 fileId，用 batchTrash 删整个目录（递归，连 D1 未登记的文件一起删）
+    # 目录级删除前提：目录里没有属于别的视频的文件（避免共享目录/扁平目录误删）
+    _to_del_vids = set()
+    for _row_id, _key, _title in to_delete:
+        _vv = (_key or '').split()[-1] if _key else ''
+        if _vv:
+            _to_del_vids.add(_vv)
+    _safe_dirs = set()
+    _file_dirs = set()
+    for _d in _del_dirs:
+        _has_other = any(str(m.get('remote_path') or '') == _d and m.get('video_key')
+                         and m.get('video_key') not in _to_del_vids for m in all_maps)
+        if _has_other:
+            _file_dirs.add(_d)
+        else:
+            _safe_dirs.add(_d)
     _dir_ids = []
     _lcache = {}
-
-    def _dir_id_of(_path):
-        _parent = '/'
-        for _part in [x for x in _path.split('/') if x.strip()]:
-            _key = (_parent, _part)
-            if _key not in _lcache:
-                _lcache[_key] = None
-                try:
-                    for _x in cloud.list_dir(_parent):
-                        if _x.get('name') == _part and _x.get('type') == 'folder':
-                            _lcache[_key] = _x.get('fileId')
-                            break
-                except Exception:
-                    _lcache[_key] = None
-            _parent = _lcache[_key]
-            if not _parent:
-                return None
-        return _parent
-
-    for _d in sorted(_del_dirs, key=len):
+    for _d in sorted(_safe_dirs, key=len):
         try:
-            _did = _dir_id_of(_d)
-            if _did:
-                _dir_ids.append(_did)
+            _did = _cloud_dir_id(cloud, _d, _lcache)
         except Exception:
-            pass
+            _did = None
+        if _did:
+            _dir_ids.append(_did)
+        else:
+            _file_dirs.add(_d)
     if _dir_ids:
         try:
             cloud.remove(_dir_ids)
         except Exception as e:
             log(f'整目录删除失败(回退逐文件): {e}')
-            _fallback_fids = [str(m.get('remote_file_id')) for m in all_maps if str(m.get('remote_path')) in _del_dirs and m.get('remote_file_id')]
-            if _fallback_fids:
-                try:
-                    cloud.remove(_fallback_fids)
-                except Exception as e2:
-                    log(f'回退逐文件删除失败: {e2}')
-    else:
-        _fallback_fids = [str(m.get('remote_file_id')) for m in all_maps if str(m.get('remote_path')) in _del_dirs and m.get('remote_file_id')]
-        if _fallback_fids:
-            try:
-                cloud.remove(_fallback_fids)
-            except Exception as e:
-                log(f'逐文件删除失败: {e}')
+            _file_dirs |= _safe_dirs
+    _fallback_fids = [str(m.get('remote_file_id')) for m in all_maps if str(m.get('remote_path')) in _file_dirs and m.get('remote_file_id')]
+    if _fallback_fids:
+        try:
+            cloud.remove(_fallback_fids)
+        except Exception as e:
+            log(f'逐文件删除失败: {e}')
     # 批量 D1 删除（避免逐行 HTTP 往返）
     try:
         if _del_cf_ids:
@@ -3962,6 +3979,7 @@ def process_pending_source_deletions(cloud):
         try:
             maps = []
             _nested_others = []
+            _shared_active = False
             if rel:
                 _ov = _source_rel_overlaps(rel)
                 if any(rel.startswith(o['rel'] + '/') for o in _ov):
@@ -4007,18 +4025,43 @@ def process_pending_source_deletions(cloud):
                         maps = [m for m in maps if not any((str(m.get('remote_path') or '') == p or str(m.get('remote_path') or '').startswith(p + '/')) for p in _nested_others)]
                         log(f'源删除清理：保留嵌套的其他源目录 {_nested_others[:3]}，删除本源其它文件 {len(maps)} 个')
             fids = [m.get('remote_file_id') for m in maps if m.get('remote_file_id')]
-            if fids:
+            # 没有共享/嵌套子源、且 rel 下所有文件都在待删清单里 → 直接整目录删
+            _can_dir_del = False
+            if rel and not _shared_active and not _nested_others:
+                try:
+                    _cc = (d1_exec('SELECT COUNT(*) AS c FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?', (rel, rel + '/%')).get('result') or [{}])[0].get('results') or []
+                    _cnt_all = int((_cc[0] or {}).get('c') or 0) if _cc else 0
+                    _can_dir_del = (_cnt_all > 0 and _cnt_all <= len(maps))
+                except Exception:
+                    _can_dir_del = False
+            _did = None
+            if _can_dir_del:
+                try:
+                    _did = _cloud_dir_id(cloud, rel)
+                except Exception:
+                    _did = None
+            if _did:
+                try:
+                    cloud.remove([_did])
+                except Exception:
+                    _did = None
+            if not _did and fids:
                 cloud.remove(fids)
                 time.sleep(1.5)
             _dirs = set()
             for m in maps:
                 if m.get('remote_path'):
                     _dirs.add(str(m.get('remote_path')))
-                d1_exec('DELETE FROM cloud_files WHERE id=?', (m.get('id'),))
-                try:
-                    d1_exec('DELETE FROM danmaku_refresh WHERE item_key=?', (str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or ''),))
-                except Exception:
-                    pass
+            # 批量删 D1 记录
+            _cf_ids = [m.get('id') for m in maps if m.get('id')]
+            _dm_keys = [str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or '') for m in maps]
+            try:
+                if _cf_ids:
+                    d1_exec('DELETE FROM cloud_files WHERE id IN (%s)' % ','.join('?' * len(_cf_ids)), tuple(_cf_ids))
+                if _dm_keys:
+                    d1_exec('DELETE FROM danmaku_refresh WHERE item_key IN (%s)' % ','.join('?' * len(_dm_keys)), tuple(_dm_keys))
+            except Exception:
+                pass
             if rel:
                 _dirs.add(rel)
             for _d in sorted(_dirs, key=lambda x: len(str(x)), reverse=True):
@@ -4054,15 +4097,51 @@ def process_pending_deletions(cloud):
                 maps = (d1_exec('SELECT id,remote_file_id,remote_path,file_name,video_key FROM cloud_files WHERE video_key IS NULL AND (instr(local_path,?)>0 OR instr(file_name,?)>0)', (title, title)).get('result') or [{}])[0].get('results') or []
             fids = [m['remote_file_id'] for m in maps if m.get('remote_file_id')]
             dirs = {m.get('remote_path') for m in maps if m.get('remote_path')}
-            if fids:
-                cloud.remove(fids)
-                time.sleep(1.5)
-            for m in maps:
-                d1_exec('DELETE FROM cloud_files WHERE id=?', (m.get('id'),))
+            # 整目录删（目录里没有别的视频时），否则逐文件
+            _safe_dirs = set()
+            _file_dirs = set()
+            for _d in [x for x in dirs if x]:
+                if not vk:
+                    _file_dirs.add(_d)
+                    continue
                 try:
-                    d1_exec('DELETE FROM danmaku_refresh WHERE item_key=?', (str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or ''),))
+                    _oc = (d1_exec('SELECT COUNT(*) AS c FROM cloud_files WHERE remote_path=? AND video_key IS NOT NULL AND video_key<>?', (_d, vk)).get('result') or [{}])[0].get('results') or []
+                    _n_other = int((_oc[0] or {}).get('c') or 0) if _oc else 1
                 except Exception:
-                    pass
+                    _n_other = 1
+                if _n_other > 0:
+                    _file_dirs.add(_d)
+                else:
+                    _safe_dirs.add(_d)
+            _dir_ids = []
+            _lcache = {}
+            for _d in sorted(_safe_dirs, key=len):
+                try:
+                    _did = _cloud_dir_id(cloud, _d, _lcache)
+                except Exception:
+                    _did = None
+                if _did:
+                    _dir_ids.append(_did)
+                else:
+                    _file_dirs.add(_d)
+            if _dir_ids:
+                try:
+                    cloud.remove(_dir_ids)
+                except Exception:
+                    _file_dirs |= _safe_dirs
+            _fallback = [str(m.get('remote_file_id')) for m in maps if str(m.get('remote_path')) in _file_dirs and m.get('remote_file_id')]
+            if _fallback:
+                cloud.remove(_fallback)
+            # 批量删 D1 记录
+            _cf_ids = [m.get('id') for m in maps if m.get('id')]
+            _dm_keys = [str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or '') for m in maps]
+            try:
+                if _cf_ids:
+                    d1_exec('DELETE FROM cloud_files WHERE id IN (%s)' % ','.join('?' * len(_cf_ids)), tuple(_cf_ids))
+                if _dm_keys:
+                    d1_exec('DELETE FROM danmaku_refresh WHERE item_key IN (%s)' % ','.join('?' * len(_dm_keys)), tuple(_dm_keys))
+            except Exception:
+                pass
             for d in sorted([x for x in dirs if x], key=lambda x: len(str(x)), reverse=True):
                 try:
                     cloud.cleanup_empty_dirs(d)

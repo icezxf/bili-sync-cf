@@ -1310,18 +1310,30 @@ def generate_nfo_and_covers(local_dir, src=None):
                 return False
             ff = (SETTINGS.get('ffmpeg_path') or '').strip() or shutil.which('ffmpeg')
             if ff:
-                _cmd = [ff, '-y', '-loglevel', 'error', '-i', str(src)]
-                if scale:
-                    _cmd += ['-vf', 'scale=' + scale]
-                _cmd += ['-q:v', '3', str(dst)]
+                # 用 ASCII 临时路径避免中文/特殊字符导致 ffmpeg "Option not found"
+                import tempfile as _tf
+                with _tf.NamedTemporaryFile(suffix='.jpg', delete=False) as _tmpin:
+                    _in_path = _tmpin.name
+                with _tf.NamedTemporaryFile(suffix='.jpg', delete=False) as _tmpout:
+                    _out_path = _tmpout.name
                 try:
+                    shutil.copyfile(src, _in_path)
+                    _cmd = [ff, '-y', '-loglevel', 'error', '-i', _in_path]
+                    if scale:
+                        _cmd += ['-vf', 'scale=' + scale]
+                    _cmd += ['-q:v', '3', _out_path]
                     r = subprocess.run(_cmd, capture_output=True, timeout=90)
-                    if r.returncode == 0 and dst.exists() and dst.stat().st_size > 0:
+                    if r.returncode == 0 and os.path.exists(_out_path) and os.path.getsize(_out_path) > 0:
+                        shutil.copyfile(_out_path, dst)
                         return True
                     if r.returncode != 0:
                         log(f'封面转换失败 {src.name}: {(r.stderr or b"")[-120:].decode("utf-8", "ignore")}')
                 except Exception:
                     pass
+                finally:
+                    for _p in (_in_path, _out_path):
+                        try: os.unlink(_p)
+                        except Exception: pass
             # 兜底：源本身就是 jpg 时直接复制
             if src.suffix.lower() in ('.jpg', '.jpeg'):
                 dst.write_bytes(src.read_bytes())

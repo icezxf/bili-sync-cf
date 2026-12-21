@@ -146,36 +146,81 @@ function encWbi(params: Record<string, string | number>, imgKey: string, subKey:
   return query + '&w_rid=' + md5Hex(query + mixin);
 }
 
-/** B站搜索：type=user(UP主) | bangumi(番剧) */
-export async function searchBili(type: string, keyword: string, cookie = ''): Promise<any[]> {
-  const nav = await biliApi('/x/web-interface/nav', cookie);
-  const imgKey = wbiKeysFromUrl(nav?.data?.wbi_img?.img_url || '');
-  const subKey = wbiKeysFromUrl(nav?.data?.wbi_img?.sub_url || '');
-  if (!imgKey || !subKey) throw new Error('未获取到 WBI 签名 key');
-  const st = type === 'bangumi' ? 'media_bangumi' : 'bili_user';
-  const params: Record<string, string | number> = type === 'bangumi'
-    ? { search_type: st, keyword, page: 1, page_size: 20, platform: 'pc' }
-    : { search_type: st, keyword, page: 1, page_size: 20, platform: 'pc' };
-  const qs = encWbi(params, imgKey, subKey);
-  const j = await biliApi('/x/web-interface/search/type?' + qs, cookie);
-  let arr = j?.data?.result || [];
-  if (!arr.length) {
-    // 兜底：搜索聚合接口（部分类型在 type 接口返回空）
+/** B站搜索（分页）：对齐原版 bili-sync-up：旧接口 → WBI 接口 → all/v2 兜底 */
+export async function searchBiliPage(type: string, keyword: string, cookie = '', page = 1, page_size = 20): Promise<{ list: any[]; total: number; numPages: number }> {
+  const st = type === 'bangumi' ? 'media_bangumi' : type === 'video' ? 'video' : 'bili_user';
+  let data: any = null;
+  // 1) 旧接口（不带 WBI）
+  try {
+    const qs = new URLSearchParams({
+      keyword, search_type: st, page: String(page), page_size: String(page_size),
+      order: 'totalrank', duration: '0', tids: '0',
+    }).toString();
+    const j = await biliApi('/x/web-interface/search/type?' + qs, cookie);
+    if (j && j.code === 0 && j.data && Array.isArray(j.data.result)) data = j.data;
+  } catch {}
+  // 2) WBI 签名接口
+  if (!data) {
     try {
-      const qs2 = encWbi({ keyword, page: 1, page_size: 20 }, imgKey, subKey);
-      const j2 = await biliApi('/x/web-interface/search/all/v2?' + qs2, cookie);
-      const groups = j2?.data?.result || [];
-      const merged: any[] = [];
-      for (const g of groups) {
-        if (g && (g.result_type === 'media_bangumi' || g.result_type === 'media_ft') && Array.isArray(g.data)) merged.push(...g.data);
+      const nav = await biliApi('/x/web-interface/nav', cookie);
+      const imgKey = wbiKeysFromUrl(nav?.data?.wbi_img?.img_url || '');
+      const subKey = wbiKeysFromUrl(nav?.data?.wbi_img?.sub_url || '');
+      if (imgKey && subKey) {
+        const qs = encWbi({
+          category_id: '', search_type: st, ad_resource: '5646', __refresh__: 'true', _extra: '', context: '',
+          page, page_size, order: '', pubtime_begin_s: '0', pubtime_end_s: '0', duration: '',
+          from_source: '', from_spmid: '333.337', platform: 'pc', highlight: '1', single_column: '0',
+          keyword, source_tag: '3', gaia_vtoken: '', order_sort: '0', user_type: '0', dynamic_offset: '0',
+          web_location: '1430654',
+        }, imgKey, subKey);
+        const j = await biliApi('/x/web-interface/wbi/search/type?' + qs, cookie);
+        if (j && j.code === 0 && j.data && Array.isArray(j.data.result)) data = j.data;
       }
-      if (merged.length) arr = merged;
     } catch {}
   }
-  if (type === 'bangumi') {
-    return arr.map((x: any) => ({ kind: 'bangumi', ssid: x.season_id || x.media_id, name: String(x.title || '').replace(/<[^>]+>/g, ''), cover: x.cover || '', eps: x.ep_size || 0, desc: String(x.desc || '').slice(0, 120) }));
+  // 3) all/v2 兜底
+  if (!data) {
+    try {
+      const j = await biliApi(`/x/web-interface/search/all/v2?keyword=${encodeURIComponent(keyword)}&page=${page}&page_size=${page_size}`, cookie);
+      if (j && j.code === 0 && j.data) {
+        const groups = Array.isArray(j.data.result) ? j.data.result : [];
+        const arr: any[] = [];
+        for (const g of groups) {
+          if (!g || !Array.isArray(g.data)) continue;
+          if (st === 'media_bangumi') {
+            if (g.result_type === 'media_bangumi' || g.result_type === 'media_ft') arr.push(...g.data);
+          } else if (g.result_type === st) arr.push(...g.data);
+        }
+        const pi = (j.data.pageinfo || {})[st] || {};
+        data = { result: arr, numResults: pi.numResults || pi.total || 0, numPages: pi.pages || j.data.numPages || 0 };
+      }
+    } catch {}
   }
-  return arr.map((x: any) => ({ kind: 'user', mid: x.mid, name: x.uname || '', face: x.upic || '', fans: x.fans || 0, videos: x.videos || 0, sign: String(x.usign || '').slice(0, 80) }));
+  const raw = (data && Array.isArray(data.result)) ? data.result : [];
+  const total = Number((data && (data.numResults ?? data.num_results)) || 0);
+  let numPages = Number((data && (data.numPages ?? data.num_pages)) || 0);
+  if (!numPages) numPages = total > 0 ? Math.ceil(total / page_size) : 1;
+  if (type === 'bangumi') {
+    return {
+      list: raw.map((x: any) => ({ kind: 'bangumi', ssid: x.season_id || x.media_id, name: String(x.title || '').replace(/<[^>]+>/g, ''), cover: x.cover || '', eps: x.ep_size || 0, desc: String(x.desc || '').slice(0, 120) })),
+      total, numPages,
+    };
+  }
+  if (type === 'video') {
+    return {
+      list: raw.map((x: any) => ({ kind: 'video', bvid: x.bvid, mid: x.mid, title: String(x.title || '').replace(/<[^>]+>/g, ''), author: x.author, cover: x.pic, play: x.play })),
+      total, numPages,
+    };
+  }
+  return {
+    list: raw.map((x: any) => ({ kind: 'user', mid: x.mid, name: x.uname || '', face: x.upic || '', fans: x.fans || 0, videos: x.videos || 0, sign: String(x.usign || '').slice(0, 80) })),
+    total, numPages,
+  };
+}
+
+export async function searchBili(type: string, keyword: string, cookie = ''): Promise<any[]> {
+  const r = await searchBiliPage(type, keyword, cookie, 1, 20);
+  return r.list;
 }
 
 /** 获取 buvid3/buvid4（B站风控 Cookie） */

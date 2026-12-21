@@ -5,7 +5,7 @@
  */
 import { qrStart, qrPoll } from "./qr139";
 import { biliQrGenerate, biliQrPoll } from "./qr_bili";
-import { resolveSourceName, getBiliVideoPages, searchBili, getBuvid, searchBiliRaw, getUserFavorites, getUserCollections, getUserVideos, getBangumiSeasons, validateFavorite, getUserFollowings, getPugvUpCourses } from "./bili_meta";
+import { resolveSourceName, getBiliVideoPages, searchBili, searchBiliPage, getBuvid, searchBiliRaw, getUserFavorites, getUserCollections, getUserVideos, getBangumiSeasons, validateFavorite, getUserFollowings, getPugvUpCourses } from "./bili_meta";
 import { makeToken, verifyToken, bearer } from "./auth";
 import INDEX_HTML from './index.html';
 
@@ -434,10 +434,12 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
   if (path === "/api/bili/search" && method === "GET") {
     const stype = url.searchParams.get("type") || "user";
     const q = (url.searchParams.get("q") || "").trim();
+    const page = Math.max(1, Number(url.searchParams.get("page") || 1) || 1);
+    const page_size = Math.min(100, Math.max(1, Number(url.searchParams.get("page_size") || 50) || 50));
     if (!q) return json({ success: false, error: "缺少搜索词" }, 400);
     try {
-      const list = await searchBili(stype, q, await getBiliCookie(db));
-      return json({ success: true, data: list });
+      const r = await searchBiliPage(stype, q, await getBiliCookie(db), page, page_size);
+      return json({ success: true, data: r.list, total: r.total, num_pages: r.numPages });
     } catch (e) {
       return json({ success: false, error: e instanceof Error ? e.message : String(e) }, 500);
     }

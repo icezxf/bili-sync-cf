@@ -1681,8 +1681,7 @@ def _bili_enum_via_api(src, url):
     t = src.get('type')
     if t not in ('favorite', 'collection'):
         return None
-    if t == 'collection' and str(src.get('collection_type') or 'season').strip().lower() != 'series':
-        return None
+    _ct_ba = str(src.get('collection_type') or 'season').strip().lower()
     import re as _re_ba
     try:
         out = []
@@ -1719,25 +1718,36 @@ def _bili_enum_via_api(src, url):
             return None
         mid, sid = m.group(1), m.group(2)
         for pn in range(1, 201):
-            j = _bili_http_get(_wbi_signed_url('/x/series/archives', {
-                'mid': mid, 'series_id': sid, 'only_normal': 'true', 'sort': 'desc', 'pn': pn, 'ps': 30,
-            })).json()
-            if j.get('code') not in (0, None):
-                raise RuntimeError(f"series code {j.get('code')} {j.get('message')}")
-            data = j.get('data') or {}
-            arr = data.get('archives') or []
+            if _ct_ba == 'series':
+                j = _bili_http_get(_wbi_signed_url('/x/series/archives', {
+                    'mid': mid, 'series_id': sid, 'only_normal': 'true', 'sort': 'desc', 'pn': pn, 'ps': 30,
+                })).json()
+                if j.get('code') not in (0, None):
+                    raise RuntimeError(f"series code {j.get('code')} {j.get('message')}")
+                data = j.get('data') or {}
+                arr = data.get('archives') or []
+                pg = data.get('page') or {}
+                size = int(pg.get('size') or 30)
+            else:
+                j = _bili_http_get(_wbi_signed_url('/x/polymer/web-space/seasons_archives_list', {
+                    'mid': mid, 'season_id': sid, 'page_num': pn, 'page_size': 30,
+                })).json()
+                if j.get('code') not in (0, None):
+                    raise RuntimeError(f"season code {j.get('code')} {j.get('message')}")
+                data = j.get('data') or {}
+                arr = data.get('archives') or []
+                pg = data.get('page') or {}
+                size = int(pg.get('page_size') or 30)
             if not arr:
                 break
             for x in arr:
                 bv = str(x.get('bvid') or '')
                 if bv:
                     out.append(('BiliBili', bv))
-            pg = data.get('page') or {}
             try:
                 total = int(pg.get('total') or 0)
-                size = int(pg.get('size') or 30)
             except Exception:
-                total, size = 0, 30
+                total = 0
             if total and pn * size >= total:
                 break
             if len(arr) < size:

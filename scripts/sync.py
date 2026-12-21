@@ -2860,9 +2860,13 @@ def _notify_post(url, *, json_body=None, data=None, headers=None, timeout=None, 
             if r.status_code // 100 == 2 or (accept is not None and accept(r)):
                 return r
             last = RuntimeError(f'HTTP {r.status_code} {r.text[:150]}')
+            # 4xx(非429) 重试也没用，直接失败，省掉重试等待
+            if 400 <= r.status_code < 500 and r.status_code != 429:
+                break
         except Exception as e:
             last = e
-        time.sleep(2 * (k + 1))
+        if k + 1 < _retries:
+            time.sleep(2 * (k + 1))
     raise last
 
 

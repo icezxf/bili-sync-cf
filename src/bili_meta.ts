@@ -157,7 +157,7 @@ export async function searchBiliPage(type: string, keyword: string, cookie = '',
       order: 'totalrank', duration: '0', tids: '0',
     }).toString();
     const j = await biliApi('/x/web-interface/search/type?' + qs, cookie);
-    if (j && j.code === 0 && j.data && Array.isArray(j.data.result)) data = j.data;
+    if (j && j.code === 0 && j.data && Array.isArray(j.data.result) && j.data.result.length) data = j.data;
   } catch {}
   // 2) WBI 签名接口
   if (!data) {
@@ -174,7 +174,7 @@ export async function searchBiliPage(type: string, keyword: string, cookie = '',
           web_location: '1430654',
         }, imgKey, subKey);
         const j = await biliApi('/x/web-interface/wbi/search/type?' + qs, cookie);
-        if (j && j.code === 0 && j.data && Array.isArray(j.data.result)) data = j.data;
+        if (j && j.code === 0 && j.data && Array.isArray(j.data.result) && j.data.result.length) data = j.data;
       }
     } catch {}
   }

@@ -816,22 +816,22 @@ async function loadUserCollectionsFromInput(){const mid=(document.getElementById
 function onAllSeasonsChange(){const all=(document.getElementById('sAllSeasons')||{}).checked;if(all){_srcSelectedSeasons=[];const tip=document.getElementById('sIdTip');if(tip)tip.textContent='勾选后将下载该番剧的所有季度，无需单独选择'}}
 function onAddIdInput(){const t=document.getElementById('sType')?.value||'';if(t==='collection'){const cb=document.getElementById('addCollFields');if(cb&&cb.style.display==='none'){const tip=document.getElementById('sIdTip');if(tip)tip.textContent='⚠️ 手动输入合集ID时需要指定类型，建议从右侧合集列表中选择'}}}
 function onSrcTypeChange(){const t=document.getElementById('sType')?.value||'';const labels={collection:'合集ID',favorite:'收藏夹ID',submission:'UP主ID',watch_later:'',bangumi:'Season ID',pugv:'课程 Season ID',manga:'漫画 ID'};const ph={collection:'请输入合集ID',favorite:'请输入任意公开收藏夹ID',submission:'请输入UP主ID',watch_later:'',bangumi:'请输入SeasonID',pugv:'请输入课程 SeasonID',manga:'粘贴漫画链接或 comic_id，例如 https://manga.bilibili.com/detail/mc25969'};
- const set=(id,prop,v)=>{const el=document.getElementById(id);if(el)el[prop]=v};
+ const set=(id,prop,v)=>{const el=document.getElementById(id);if(el){if(prop==='style')el.style.display=v;else el[prop]=v}};
  set('sIdLabel','textContent',labels[t]||'ID');set('sId','placeholder',ph[t]||'ID');
- set('sIdField','style',{display:(t==='watch_later')?'none':''});
+ set('sIdField','style',(t==='watch_later')?'none':'');
  set('sTypeDesc','textContent',ADD_TYPE_DESC[t]||'');
  // 搜索卡：收藏夹用专门引导卡；稍后再看不搜索；其它显示通用搜索
- set('addSearchCard','style',{display:(t==='favorite'||t==='watch_later')?'none':''});
- set('addFavCard','style',{display:(t==='favorite')?'':'none'});
+ set('addSearchCard','style',(t==='favorite'||t==='watch_later')?'none':'');
+ set('addFavCard','style',(t==='favorite')?'':'none');
  set('addSearchLabel','textContent',ADD_SEARCH_LABEL[t]||'搜索B站内容');
  set('srcSearchQ','placeholder',ADD_SEARCH_PH[t]||'搜索视频...');
  set('addSearchTip','textContent',ADD_SEARCH_TIP[t]||'根据当前选择的视频源类型搜索对应内容');
  // 合集字段
- set('addCollFields','style',{display:(t==='collection')?'':'none'});
- set('addCollAggWrap','style',{display:(t==='collection')?'':'none'});
+ set('addCollFields','style',(t==='collection')?'':'none');
+ set('addCollAggWrap','style',(t==='collection')?'':'none');
  // 番剧选项/合并
- set('addBangumiOpts','style',{display:(t==='bangumi')?'':'none'});
- set('addMergeWrap','style',{display:(t==='bangumi')?'':'none'});
+ set('addBangumiOpts','style',(t==='bangumi')?'':'none');
+ set('addMergeWrap','style',(t==='bangumi')?'':'none');
  // 搜索框旁附加按钮
  const eb=document.getElementById('addExtraBtn');if(eb){let h='';if(t==='collection')h='<button class="ghost" onclick="fetchFollowedCollections()">获取关注的合集</button>';else if(t==='submission')h='<button class="ghost" onclick="pickFollowings()">获取关注</button>';eb.innerHTML=h}
  // 重置选择态

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """把同步结果直接回写 D1（不经过 Worker API）。"""
 import json, os, urllib.request, time
+import concurrent.futures as _cf
 
 _outcome = os.environ.get('SYNC_OUTCOME', 'success')
 # sync 步骤被取消/失败时，即使有旧 sync_result.json 也强制 failed
@@ -27,33 +28,39 @@ def d1(sql, params):
     return None
 
 
-# 找到本轮任务
+# 并行：查本轮任务 + settings（settings 供工作流结束通知用，不依赖任务）
+with _cf.ThreadPoolExecutor(max_workers=2) as _ex:
+    _f_jid = _ex.submit(d1, "SELECT id FROM sync_jobs WHERE status IN ('pending','running') ORDER BY id DESC LIMIT 1", [])
+    _f_set = _ex.submit(d1, "SELECT key,value FROM settings", [])
+    r = _f_jid.result()
+    _set_rows = _f_set.result()
 jid = None
-r = d1("SELECT id FROM sync_jobs WHERE status IN ('pending','running') ORDER BY id DESC LIMIT 1", [])
 try:
     jid = r['result'][0]['results'][0]['id']
 except Exception:
     jid = None
 
-# 更新任务状态
-if jid is not None:
-    d1("UPDATE sync_jobs SET status=?,finished_at=?,summary=?,error=? WHERE id=?",
-       [status, time.strftime('%Y-%m-%d %H:%M:%S'), json.dumps(result, ensure_ascii=False), None, jid])
-    try:
-        d1("UPDATE download_tasks SET status='failed', error='未完成/任务结束', updated_at=? WHERE job_id=? AND status IN ('pending','running')",
-           [time.strftime('%Y-%m-%d %H:%M:%S'), jid])
-    except Exception:
-        pass
-
-# 写日志（关联 job_id，供任务队列按任务查看）——批量一条 INSERT，避免逐条 HTTP 往返
+# 并行：更新任务状态 / 失败未完成任务 / 批量写日志
 _logs = result.get('logs') or []
-if _logs:
-    _now = time.strftime('%Y-%m-%d %H:%M:%S')
-    _vals = ','.join(['(?,?,?,?)'] * len(_logs))
-    _params = []
-    for line in _logs:
-        _params.extend(['info', jid, str(line)[:2000], _now])
-    d1(f"INSERT INTO sync_logs(level,job_id,message,created_at) VALUES {_vals}", _params)
+_now = time.strftime('%Y-%m-%d %H:%M:%S')
+with _cf.ThreadPoolExecutor(max_workers=3) as _ex:
+    _futs = []
+    if jid is not None:
+        _futs.append(_ex.submit(d1, "UPDATE sync_jobs SET status=?,finished_at=?,summary=?,error=? WHERE id=?",
+                                [status, _now, json.dumps(result, ensure_ascii=False), None, jid]))
+        _futs.append(_ex.submit(d1, "UPDATE download_tasks SET status='failed', error='未完成/任务结束', updated_at=? WHERE job_id=? AND status IN ('pending','running')",
+                                [_now, jid]))
+    if _logs:
+        _vals = ','.join(['(?,?,?,?)'] * len(_logs))
+        _params = []
+        for line in _logs:
+            _params.extend(['info', jid, str(line)[:2000], _now])
+        _futs.append(_ex.submit(d1, f"INSERT INTO sync_logs(level,job_id,message,created_at) VALUES {_vals}", _params))
+    for _f in _futs:
+        try:
+            _f.result()
+        except Exception:
+            pass
 print('report done, logs:', len(_logs))
 
 # ===== 工作流结束通知（无论成功/失败/无任务，都发一次）=====
@@ -61,7 +68,8 @@ try:
     import sys as _sys
     _sys.path.insert(0, 'scripts')
     import sync as _sync
-    _sync.SETTINGS = {r['key']: _sync._parse(r['value']) for r in (d1("SELECT key,value FROM settings", []) or {}).get('result', [{}])[0].get('results', [])}
+    _rows = (_set_rows or {}).get('result', [{}])[0].get('results', [])
+    _sync.SETTINGS = {x['key']: _sync._parse(x['value']) for x in _rows}
     _ch = str(_sync.SETTINGS.get('notify_channel') or _sync.SETTINGS.get('active_channel') or 'none').strip()
     if _ch and _ch != 'none':
         _ok = status == 'success'

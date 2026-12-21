@@ -279,14 +279,18 @@ button.ghost:hover{box-shadow:none}
 @keyframes toastIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 /* ==== 移动端紧凑适配（单行优先，无横向溢出） ==== */
-@media(max-width:768px){
- html{-webkit-text-size-adjust:100%}
- /* 侧栏抽屉 */
- .sidebar{display:flex;position:fixed;left:0;top:0;bottom:0;z-index:60;transform:translateX(-105%);transition:transform .2s;width:min(78vw,280px)}
+/* 对齐原版 IsCompact：≤1080px 侧边栏改抽屉，不占内容宽度 */
+@media(max-width:1080px){
+ .sidebar{display:flex;position:fixed;left:0;top:0;bottom:0;z-index:60;transform:translateX(-105%);transition:transform .2s ease-out;width:min(78vw,280px)}
  .sidebar.open{transform:none;box-shadow:0 10px 30px rgb(0 0 0/.25)}
  .sidebar-mask{display:none;position:fixed;inset:0;background:rgb(0 0 0/.4);z-index:55}
  .sidebar-mask.show{display:block}
  .sb-trigger{display:inline-flex}
+ .main{width:100%}
+}
+@media(prefers-reduced-motion:reduce){.sidebar{transition:none}}
+@media(max-width:768px){
+ html{-webkit-text-size-adjust:100%}
  .content{padding:12px clamp(10px,3vw,14px) calc(70px + env(safe-area-inset-bottom))!important}
  .card{padding:clamp(10px,3vw,14px);border-radius:10px;margin-bottom:10px;overflow:hidden}
  .card h2{font-size:clamp(14px,4vw,16px);margin-bottom:10px}

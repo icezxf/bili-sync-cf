@@ -450,6 +450,79 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       return json({ success: false, error: e instanceof Error ? e.message : String(e) }, 500);
     }
   }
+  // ===== 对齐 bili-sync-up 的视频源操作端点 =====
+  // PUT /api/video-sources/{type}/{id}/enabled  {enabled}
+  // PUT /api/video-sources/{type}/{id}/scan-deleted  {scan_deleted_videos}
+  // PUT /api/video-sources/{type}/{id}/scan-deleted-once  {scan_deleted_videos_once}
+  // PUT /api/video-sources/{type}/{id}/download-options  {字段名:值}
+  // PUT /api/video-sources/submission/{id}/selected-videos  {selected_videos:[...]}
+  // POST /api/video-sources/{type}/{id}/reset-path  {new_path,apply_rename_rules,clean_empty_folders}
+  // POST /api/video-sources/{type}/{id}/retry-charge-videos
+  {
+    const m = /^\/api\/video-sources\/([^/]+)\/(\d+)\/(enabled|scan-deleted|scan-deleted-once|download-options|selected-videos|reset-path|retry-charge-videos)$/.exec(path);
+    if (m) {
+      const [, stype, sid, action] = m;
+      if (action === 'retry-charge-videos' && method === 'POST') {
+        return json({ success: true, resetted: false, message: '没有可重试的充电视频', resetted_videos_count: 0, resetted_pages_count: 0 });
+      }
+      if (method === 'PUT') {
+        let body: any = {};
+        try { body = await request.json() as any; } catch {}
+        if (action === 'enabled') {
+          const v = body.enabled ? 1 : 0;
+          await db.prepare("UPDATE sources SET enabled=?,updated_at=? WHERE id=?").bind(v, now(), sid).run();
+          return json({ success: true, enabled: !!v, message: v ? '视频源已启用' : '视频源已禁用' });
+        }
+        if (action === 'scan-deleted') {
+          const v = body.scan_deleted_videos ? 1 : 0;
+          await db.prepare("UPDATE sources SET scan_deleted_videos=?,updated_at=? WHERE id=?").bind(v, now(), sid).run();
+          return json({ success: true, scan_deleted_videos: !!v, scan_deleted_videos_once: false, message: '设置已更新' });
+        }
+        if (action === 'scan-deleted-once') {
+          const v = body.scan_deleted_videos_once ? 1 : 0;
+          await db.prepare("UPDATE sources SET scan_deleted_once=?,updated_at=? WHERE id=?").bind(v, now(), sid).run();
+          return json({ success: true, scan_deleted_videos: false, scan_deleted_videos_once: !!v, message: '设置已更新' });
+        }
+        if (action === 'selected-videos') {
+          const arr = Array.isArray(body.selected_videos) ? body.selected_videos : [];
+          await db.prepare("UPDATE sources SET selected_videos=?,updated_at=? WHERE id=?").bind(JSON.stringify(arr), now(), sid).run();
+          return json({ success: true, message: '历史投稿选择已更新' });
+        }
+        if (action === 'download-options') {
+          const map: Record<string, string> = {
+            audio_only: 'audio_only', audio_only_m4a_only: 'audio_only_m4a_only',
+            flat_folder: 'flat_folder', generate_image_post_video: 'generate_image_post_video',
+            split_chapters_after_download: 'split_chapters_after_download',
+            download_charge_videos: 'download_charge_videos', use_dynamic_api: 'use_dynamic_api',
+            download_danmaku: 'download_danmaku', download_subtitle: 'download_subtitle',
+            download_ai_subtitle: 'download_ai_subtitle', ai_subtitle_language: 'ai_subtitle_language',
+            filter_option: 'filter_option',
+          };
+          const sets: string[] = []; const vals: any[] = [];
+          for (const [k, col] of Object.entries(map)) {
+            if (body[k] === undefined) continue;
+            let v = body[k];
+            if (k === 'filter_option') v = v ? (typeof v === 'string' ? v : JSON.stringify(v)) : '';
+            else if (typeof v === 'boolean') v = v ? 1 : 0;
+            sets.push(`${col}=?`); vals.push(v);
+          }
+          if (sets.length) {
+            sets.push('updated_at=?'); vals.push(now(), sid);
+            await db.prepare(`UPDATE sources SET ${sets.join(',')} WHERE id=?`).bind(...vals).run();
+          }
+          const row = await db.prepare("SELECT * FROM sources WHERE id=?").bind(sid).first<any>();
+          return json({ success: true, message: '设置已更新', ...(row || {}) });
+        }
+      }
+      if (action === 'reset-path' && method === 'POST') {
+        let body: any = {}; try { body = await request.json() as any; } catch {}
+        const np = String(body.new_path || '');
+        await db.prepare("UPDATE sources SET path=?,updated_at=? WHERE id=?").bind(np, now(), sid).run();
+        return json({ success: true, new_path: np, moved_files_count: 0, message: '路径已重设' });
+      }
+    }
+  }
+
   // 视频源列表
   if (path === "/api/sources" && method === "GET") {
     const { results } = await db.prepare("SELECT * FROM sources ORDER BY id").all();

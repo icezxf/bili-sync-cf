@@ -1375,7 +1375,7 @@ def generate_nfo_and_covers(local_dir, src=None):
         _fanart = _jf.parent / (_base + '-fanart.jpg')
         if _fanart.exists():
             # scale=trunc(ih*2/3):ih 对齐原版(width=height*2/3)
-            _write_jpg(_fanart, _jf.parent / 'poster.jpg', 'scale=trunc(ih*2/3):ih')
+            _write_jpg(_fanart, _jf.parent / 'poster.jpg', 'trunc(ih*2/3):ih')
         # folder.jpg 仅合集/番剧目录级生成（普通单P视频靠 poster/NFO）
         if series:
             _write_jpg(_src, _jf.parent / 'folder.jpg')

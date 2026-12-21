@@ -223,28 +223,29 @@ class Cloud139:
             _relay = str(SETTINGS.get('worker_url') or '').strip().rstrip('/')
             _pwd = str(SETTINGS.get('admin_password') or 'admin123').strip()
             # 单片内部重试 3 次（只重传这一片，不重建整个 upload 会话）
+            # 直连优先(实测 5-6MB/s)，失败才回退 CF 中转兜底
             last = None
             for _patt in range(1, 4):
                 try:
-                    if _relay and SETTINGS.get('cloud_upload_relay', True):
-                        try:
-                            _target = _relay_url(_relay, 'put', url=url, token=_pwd)
-                            r = _session.put(_target, data=chunk, headers={'Content-Type': 'application/octet-stream'}, timeout=timeout)
-                            _rj = r.json()
-                            if r.status_code // 100 == 2 and _rj.get('success'):
-                                return
-                            log(f'Worker中转失败(片{idx+1} 第{_patt}次), 回退直连: HTTP {r.status_code} {str(_rj)[:100]}')
-                        except Exception as _re:
-                            log(f'Worker中转异常(片{idx+1} 第{_patt}次), 回退直连: {str(_re)[:100]}')
-                    # 回退：runner 直连预签名 URL（不使用代理）
                     r = _session.put(url, data=chunk, headers={
                         'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))},
                         timeout=timeout)
                     if r.status_code // 100 == 2:
                         return
-                    last = RuntimeError(f'PUT 失败 {r.status_code} {r.text[:150]}')
+                    last = RuntimeError(f'直连 PUT 失败 {r.status_code} {r.text[:100]}')
                 except Exception as _e:
                     last = _e
+                # 直连失败 → 回退 Worker 中转
+                if _relay:
+                    try:
+                        _target = _relay_url(_relay, 'put', url=url, token=_pwd)
+                        r = _session.put(_target, data=chunk, headers={'Content-Type': 'application/octet-stream'}, timeout=timeout)
+                        _rj = r.json()
+                        if r.status_code // 100 == 2 and _rj.get('success'):
+                            log(f'直连失败，中转成功(片{idx+1}): {str(last)[:60]}')
+                            return
+                    except Exception as _re:
+                        pass
                 if _patt < 3:
                     time.sleep(2 * _patt)
             raise last or RuntimeError(f'PUT 失败(片{idx+1})')

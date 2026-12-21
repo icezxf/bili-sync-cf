@@ -156,13 +156,13 @@ export default {
         try {
           const u = new URL(target);
           const hostOk = /(^|\.)(hdslb\.com|biliimg\.com|bilibili\.com|bilivideo\.com|biliapi\.net|ytimg\.com|douyinpic\.com|byteimg\.com|tiktokcdn\.com|tiktokcdn-us\.com|ibytedtos\.com|bytecdn\.cn)$/i.test(u.hostname);
-          if (u.protocol !== "https:" || !hostOk) return new Response("bad url", { status: 400 });
+          if (u.protocol !== "https:" || !hostOk) return new Response("bad url", { status: 400, headers: { "Cache-Control": "no-store" } });
           const r = await fetch(target, { headers: { "Referer": "https://www.bilibili.com/", "User-Agent": "Mozilla/5.0" } });
-          if (!r.ok) return new Response("fetch failed", { status: 502 });
+          if (!r.ok) return new Response("fetch failed", { status: 502, headers: { "Cache-Control": "no-store" } });
           const buf = await r.arrayBuffer();
-          return new Response(buf, { headers: { "Content-Type": r.headers.get("content-type") || "image/jpeg", "Cache-Control": "public, max-age=86400" } });
+          return new Response(buf, { headers: { "Content-Type": r.headers.get("content-type") || "image/jpeg", "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400" } });
         } catch {
-          return new Response("error", { status: 400 });
+          return new Response("error", { status: 400, headers: { "Cache-Control": "no-store" } });
         }
       }
       // Cloudflare Actions 中转上传/API：自带 admin_password 鉴权（?token=），跳过全局 Bearer 校验
@@ -195,10 +195,10 @@ export default {
     if (path === "/icon-192.png" || path === "/icon-512.png") {
       const b64 = path === "/icon-192.png" ? APP_ICON_192 : APP_ICON_512;
       const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-      return new Response(bytes, { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" } });
+      return new Response(bytes, { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400" } });
     }
     if (path === "/icon.svg") {
-      return new Response(APP_ICON_SVG, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" } });
+      return new Response(APP_ICON_SVG, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400" } });
     }
     // ===== 静态页面 =====
     if (path === "/" || path === "/index.html") {

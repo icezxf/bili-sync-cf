@@ -157,8 +157,15 @@ export default {
           const u = new URL(target);
           const hostOk = /(^|\.)(hdslb\.com|biliimg\.com|bilibili\.com|bilivideo\.com|biliapi\.net|ytimg\.com|douyinpic\.com|byteimg\.com|tiktokcdn\.com|tiktokcdn-us\.com|ibytedtos\.com|bytecdn\.cn)$/i.test(u.hostname);
           if (u.protocol !== "https:" || !hostOk) return new Response("bad url", { status: 400, headers: { "Cache-Control": "no-store" } });
-          const r = await fetch(target, { headers: { "Referer": "https://www.bilibili.com/", "User-Agent": "Mozilla/5.0" } });
-          if (!r.ok) return new Response("fetch failed", { status: 502, headers: { "Cache-Control": "no-store" } });
+          let r: Response | null = null;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              const rr = await fetch(target, { headers: { "Referer": "https://www.bilibili.com/", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36" } });
+              if (rr.ok) { r = rr; break; }
+              await new Promise(res => setTimeout(res, 150 * (attempt + 1)));
+            } catch {}
+          }
+          if (!r) return new Response("fetch failed", { status: 502, headers: { "Cache-Control": "no-store" } });
           const buf = await r.arrayBuffer();
           return new Response(buf, { headers: { "Content-Type": r.headers.get("content-type") || "image/jpeg", "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400" } });
         } catch {

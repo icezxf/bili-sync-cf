@@ -25,6 +25,10 @@ def d1(sql, params=()):
             return resp.get('result') or [{}]
         except Exception as e:
             last = e
+            try:
+                print('d1 error body:', getattr(e, 'read', lambda: b'')().decode('utf-8', 'replace')[:500], flush=True)
+            except Exception:
+                pass
             time.sleep(3)
     raise last
 

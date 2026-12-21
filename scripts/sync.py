@@ -1353,11 +1353,12 @@ def generate_nfo_and_covers(local_dir, src=None):
             _same = False
         if not _same:
             _write_jpg(_thumb_src, _jf.parent / (_base + '-thumb.jpg'))
-        # 竖版 poster.jpg：横版 fanart 左右压缩成 2:3(不裁切不变形)，Emby 识别为海报
-        _fanart = _jf.parent / (_base + '-fanart.jpg')
-        if _fanart.exists():
-            _write_jpg(_fanart, _jf.parent / 'poster.jpg', 'scale=400:600:force_original_aspect_ratio=decrease,pad=400:600:(ow-iw)/2:(oh-ih)/2')
-        _write_jpg(_src, _jf.parent / 'folder.jpg')
+        # 目录级 poster/folder 只对合集/番剧生成（对齐原版：普通单P视频不生成，靠 NFO thumb 外链）
+        if series:
+            _fanart = _jf.parent / (_base + '-fanart.jpg')
+            if _fanart.exists():
+                _write_jpg(_fanart, _jf.parent / 'poster.jpg', 'scale=400:600:force_original_aspect_ratio=decrease,pad=400:600:(ow-iw)/2:(oh-ih)/2')
+            _write_jpg(_src, _jf.parent / 'folder.jpg')
         # 清理重复的原图（fanart 已生成即可，thumb 可能跳过）
         if (_jf.parent / (_base + '-fanart.jpg')).exists():
             for _c in _imgs:
@@ -1365,18 +1366,19 @@ def generate_nfo_and_covers(local_dir, src=None):
                     _c.unlink()
                 except Exception:
                     pass
-    # 兜底：其他封面图 -> poster/folder
-    for c in list(local_dir.rglob('*')):
-        if not c.is_file() or c.suffix.lower() not in ('.jpg', '.png', '.webp'):
-            continue
-        if c.name.lower() in ('poster.jpg', 'folder.jpg', 'fanart.jpg') or c.name.lower().endswith(('-thumb.jpg', '-fanart.jpg')):
-            continue
-        _write_jpg(c, c.with_name('poster.jpg'), '400:600')
-        _write_jpg(c, c.with_name('folder.jpg'))
-    # 含视频目录确保有 folder.jpg
-    for vdir in {f.parent for f in local_dir.rglob('*') if f.suffix.lower() in ('.mp4', '.mkv', '.flv', '.webm')}:
-        if (vdir / 'poster.jpg').exists():
-            _write_jpg(vdir / 'poster.jpg', vdir / 'folder.jpg')
+    # 兜底：其他封面图 -> poster/folder（仅合集/番剧）
+    if series:
+        for c in list(local_dir.rglob('*')):
+            if not c.is_file() or c.suffix.lower() not in ('.jpg', '.png', '.webp'):
+                continue
+            if c.name.lower() in ('poster.jpg', 'folder.jpg', 'fanart.jpg') or c.name.lower().endswith(('-thumb.jpg', '-fanart.jpg')):
+                continue
+            _write_jpg(c, c.with_name('poster.jpg'), '400:600')
+            _write_jpg(c, c.with_name('folder.jpg'))
+        # 含视频目录确保有 folder.jpg
+        for vdir in {f.parent for f in local_dir.rglob('*') if f.suffix.lower() in ('.mp4', '.mkv', '.flv', '.webm')}:
+            if (vdir / 'poster.jpg').exists():
+                _write_jpg(vdir / 'poster.jpg', vdir / 'folder.jpg')
     # 合集/番剧：tvshow.nfo 所在根目录补 poster/folder + SeasonXX 素材
     if series:
         for _tn in local_dir.rglob('tvshow.nfo'):

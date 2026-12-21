@@ -3838,6 +3838,20 @@ def process_pending_source_moves(cloud):
                     moved_bytes += sz
                     total += 1
                 except Exception as e:
+                    _es = str(e)
+                    # 04000010 = 云盘文件已不存在（可能早已被删）→ 删掉 D1 映射，让迁移继续，避免每轮死循环重试
+                    if '04000010' in _es:
+                        try:
+                            d1_exec('DELETE FROM cloud_files WHERE id=?', (m.get('id'),))
+                        except Exception:
+                            pass
+                        try:
+                            d1_exec('DELETE FROM danmaku_refresh WHERE item_key=?', (old_path + '/' + str(m.get('file_name') or ''),))
+                        except Exception:
+                            pass
+                        log(f"迁移: 云盘文件已不存在, 移除映射 {old_path}/{m.get('file_name')}")
+                        total += 1
+                        continue
                     log(f"迁移文件失败 {old_path}/{m.get('file_name')}: {e}")
                 finally:
                     try:

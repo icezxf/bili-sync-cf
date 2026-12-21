@@ -256,19 +256,19 @@ async function resolveUid(cookie: string, uid?: string): Promise<string> {
 export async function getUserFavorites(cookie: string, uid = ''): Promise<any[]> {
   uid = await resolveUid(cookie, uid);
   const out: any[] = []; const seen = new Set<string>();
-  const push = (id: any, name: string, count: any, cover = '', upName = '') => {
+  const push = (id: any, name: string, count: any, cover = '', upName = '', desc = '', ctime = 0) => {
     const k = String(id || ''); if (!k || seen.has(k)) return; seen.add(k);
-    out.push({ kind: 'favorite', id: k, name: name || '', count: Number(count || 0), cover: cover || '', up_name: upName || '' });
+    out.push({ kind: 'favorite', id: k, name: name || '', count: Number(count || 0), cover: cover || '', up_name: upName || '', desc: desc || '', ctime: Number(ctime || 0) });
   };
   if (!uid) return out;
   try {
     const j = await biliApi(`/x/v3/fav/folder/created/list-all?up_mid=${encodeURIComponent(uid)}`, cookie);
-    for (const f of (j?.data?.list || [])) push(f.id || f.fid, f.title || '', f.media_count, f.cover || '', '我的收藏夹');
+    for (const f of (j?.data?.list || [])) push(f.id || f.fid, f.title || '', f.media_count, f.cover || '', '我的收藏夹', f.intro || f.desc || '', f.ctime || 0);
   } catch {}
   try {
     const j = await biliApi(`/x/v3/fav/folder/collected/list?up_mid=${encodeURIComponent(uid)}&pn=1&ps=50&platform=web`, cookie);
     for (const f of (j?.data?.list || [])) {
-      if (Number(f.type) === 11) push(f.id || f.fid, f.title || '', f.media_count, f.cover || '', f.upper?.name || '');
+      if (Number(f.type) === 11) push(f.id || f.fid, f.title || '', f.media_count, f.cover || '', f.upper?.name || '', f.intro || f.desc || '', f.ctime || 0);
     }
   } catch {}
   return out;
@@ -279,9 +279,9 @@ export async function getUserFavorites(cookie: string, uid = ''): Promise<any[]>
 export async function getUserCollections(cookie: string, uid = ''): Promise<any[]> {
   uid = await resolveUid(cookie, uid);
   const out: any[] = []; const seen = new Set<string>();
-  const push = (id: any, name: string, cover: string, count: any, upName: string, collType: string, midVal: string) => {
+  const push = (id: any, name: string, cover: string, count: any, upName: string, collType: string, midVal: string, desc = '', ctime = 0) => {
     const k = collType + ':' + String(id || ''); if (!k || seen.has(k)) return; seen.add(k);
-    out.push({ kind: 'collection', id: String(id), mid: String(midVal || ''), name: name || '', cover: cover || '', count: Number(count || 0), up_name: upName || '', collType });
+    out.push({ kind: 'collection', id: String(id), mid: String(midVal || ''), name: name || '', cover: cover || '', count: Number(count || 0), up_name: upName || '', collType, desc: desc || '', ctime: Number(ctime || 0) });
   };
   if (!uid) return out;
   const fetchAll = async (pageSize: number): Promise<boolean> => {

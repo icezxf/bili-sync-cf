@@ -273,7 +273,9 @@ export async function getUserFavorites(cookie: string, uid = ''): Promise<any[]>
   } catch {}
   return out;
 }
-/** 获取用户的合集/系列（创建 + 关注） */
+/** 获取用户的合集/系列（创建 + 关注）——对齐原版：
+ *  seasons_series_list 带 web_location=333.1387，page_size 从 30 降级到 20/10（B站对 30 会返回 -400），
+ *  并循环取完所有分页。 */
 export async function getUserCollections(cookie: string, uid = ''): Promise<any[]> {
   uid = await resolveUid(cookie, uid);
   const out: any[] = []; const seen = new Set<string>();
@@ -282,12 +284,32 @@ export async function getUserCollections(cookie: string, uid = ''): Promise<any[
     out.push({ kind: 'collection', id: String(id), mid: String(midVal || ''), name: name || '', cover: cover || '', count: Number(count || 0), up_name: upName || '', collType });
   };
   if (!uid) return out;
-  try {
-    const j = await biliApi(`/x/polymer/web-space/seasons_series_list?mid=${encodeURIComponent(uid)}&page_num=1&page_size=30`, cookie);
-    const d = j?.data?.items_lists || {};
-    for (const s of (d.seasons_list || [])) { const m = s.meta || s; push(m.season_id || m.id, m.name || m.title || '', m.cover || '', m.total || m.media_count, '', 'season', uid); }
-    for (const s of (d.series_list || [])) { const m = s.meta || s; push(m.series_id || m.id, m.name || m.title || '', m.cover || '', m.total || m.media_count, '', 'series', uid); }
-  } catch {}
+  const fetchAll = async (pageSize: number): Promise<boolean> => {
+    let got = false;
+    for (let page = 1; page <= 20; page++) {
+      let j: any;
+      try {
+        j = await biliApi(`/x/polymer/web-space/seasons_series_list?mid=${encodeURIComponent(uid)}&page_num=${page}&page_size=${pageSize}&web_location=333.1387`, cookie);
+      } catch { return got; }
+      if (j?.code !== 0) return got;
+      const d = j?.data || {};
+      const il = d?.items_lists || {};
+      const sl = Array.isArray(il.seasons_list) ? il.seasons_list : [];
+      const yl = Array.isArray(il.series_list) ? il.series_list : [];
+      for (const s of sl) { const m = s.meta || s; push(m.season_id || m.id, m.name || m.title || '', m.cover || m.square_cover || '', m.total || m.media_count, '', 'season', uid); got = true; }
+      for (const s of yl) { const m = s.meta || s; push(m.series_id || m.id, m.name || m.title || '', m.cover || m.square_cover || '', m.total || m.media_count, '', 'series', uid); got = true; }
+      const pg = d.page || {};
+      const total = Number(pg.total || 0);
+      if (!sl.length && !yl.length) break;
+      if (total && page * pageSize >= total) break;
+    }
+    return got;
+  };
+  // 原版：30 失败降级 20 再降级 10
+  let ok = await fetchAll(30);
+  if (!ok) ok = await fetchAll(20);
+  if (!ok) await fetchAll(10);
+  // 收藏/订阅的合集（type=21）
   try {
     const j = await biliApi(`/x/v3/fav/folder/collected/list?up_mid=${encodeURIComponent(uid)}&pn=1&ps=50&platform=web`, cookie);
     for (const f of (j?.data?.list || [])) {

@@ -63,19 +63,17 @@ with _cf.ThreadPoolExecutor(max_workers=3) as _ex:
             pass
 print('report done, logs:', len(_logs))
 
-# ===== 工作流结束通知（无论成功/失败/无任务，都发一次）=====
+# ===== 失败时发送错误通知；成功时不再推送 =====
+# 对齐原版：正常结束不推送，云盘有变化时由 sync 阶段的 cloud_changes 通知推送，
+# 扫描完成通知由 enable_scan_notifications 开关+阈值控制。
 try:
     import sys as _sys
     _sys.path.insert(0, 'scripts')
     import sync as _sync
     _rows = (_set_rows or {}).get('result', [{}])[0].get('results', [])
     _sync.SETTINGS = {x['key']: _sync._parse(x['value']) for x in _rows}
-    _ch = str(_sync.SETTINGS.get('notify_channel') or _sync.SETTINGS.get('active_channel') or 'none').strip()
-    if _ch and _ch != 'none':
-        _ok = status == 'success'
-        _title = ('✅ 同步完成' if _ok else '❌ 同步失败') + ' (Bili Sync CF)'
+    if status == 'failed':
         _lines = [
-            f"状态: {status}",
             f"任务ID: {jid if jid is not None else '-'}",
             f"上传: {result.get('uploaded', 0)}",
             f"删除: {result.get('deleted', 0)}",
@@ -84,6 +82,6 @@ try:
         ]
         if result.get('error'):
             _lines.append(f"错误: {str(result.get('error'))[:300]}")
-        _sync.send_notification(_title, '\n'.join(_lines), 'workflow_end')
+        _sync.send_notification('❌ 同步失败 (Bili Sync CF)', '\n'.join(_lines), 'error')
 except Exception as _e:
     print('workflow end notification failed:', _e)

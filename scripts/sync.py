@@ -1480,10 +1480,17 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
     rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
     # 整目录删：一个视频一个目录，删整目录（含 folder/poster 等所有文件）
     deleted = 0
+    try:
+        all_maps = (d1_exec("SELECT id,remote_file_id,remote_path,file_name,video_key FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?", (rel_dir, rel_dir + '/%')).get('result') or [{}])[0].get('results') or []
+    except Exception:
+        all_maps = []
+    _del_cf_ids = []
+    _del_dm_keys = []
+    _del_sync_ids = []
+    _clean_dirs = set()
     for row_id, key, title in to_delete:
         _vid = (key or '').split()[-1] if key else ''
-        # 先按 video_key 反查该视频占用的目录；旧记录(无video_key)回退按标题匹配文件名定位目录
-        all_maps = d1_exec("SELECT id,remote_file_id,remote_path,file_name,video_key FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?", (rel_dir, rel_dir + '/%')).get('result', [{}])[0].get('results', [])
+        # 按 video_key 反查该视频占用的目录；旧记录(无video_key)回退按标题匹配文件名定位目录
         video_dirs = {str(m.get('remote_path')) for m in all_maps if m.get('video_key') and m.get('video_key') == _vid and m.get('remote_path')}
         if not video_dirs and title:
             video_dirs = {str(m.get('remote_path')) for m in all_maps if title in str(m.get('file_name') or '') and m.get('remote_path')}
@@ -1494,23 +1501,33 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
                 fids = [str(m.get('remote_file_id')) for m in to_remove if m.get('remote_file_id')]
                 if fids:
                     cloud.remove(fids)
-                    time.sleep(2)
                 for m in to_remove:
-                    d1_exec('DELETE FROM cloud_files WHERE id=?', (m.get('id'),))
-                    try:
-                        d1_exec('DELETE FROM danmaku_refresh WHERE item_key=?', (str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or ''),))
-                    except Exception:
-                        pass
-                for d in sorted(video_dirs, key=lambda x: len(x), reverse=True):
-                    try:
-                        cloud.cleanup_empty_dirs(d)
-                    except Exception:
-                        pass
+                    _del_cf_ids.append(m.get('id'))
+                    _del_dm_keys.append(str(m.get('remote_path') or '') + '/' + str(m.get('file_name') or ''))
+                _clean_dirs |= video_dirs
                 deleted += len(fids)
                 log(f'删除源侧已下架视频(整目录): {title} -> {len(video_dirs)}个目录/{len(fids)}个文件')
             except Exception as e:
                 log(f'删除源侧已下架视频失败 {title}: {e}')
-        d1_exec('DELETE FROM synced_items WHERE id=?', (row_id,))
+        _del_sync_ids.append(row_id)
+    # 批量 D1 删除（避免逐行 HTTP 往返）
+    try:
+        if _del_cf_ids:
+            _ph = ','.join('?' * len(_del_cf_ids))
+            d1_exec(f'DELETE FROM cloud_files WHERE id IN ({_ph})', tuple(_del_cf_ids))
+        if _del_dm_keys:
+            _ph = ','.join('?' * len(_del_dm_keys))
+            d1_exec(f'DELETE FROM danmaku_refresh WHERE item_key IN ({_ph})', tuple(_del_dm_keys))
+        if _del_sync_ids:
+            _ph = ','.join('?' * len(_del_sync_ids))
+            d1_exec(f'DELETE FROM synced_items WHERE id IN ({_ph})', tuple(_del_sync_ids))
+    except Exception as e:
+        log(f'批量删除 D1 记录失败: {e}')
+    for d in sorted(_clean_dirs, key=lambda x: len(x), reverse=True):
+        try:
+            cloud.cleanup_empty_dirs(d)
+        except Exception:
+            pass
     if deleted:
         log(f'源 {src["name"]} 扫描已删除：删除 {deleted} 个云盘文件')
         stats['deleted'] += deleted
@@ -4033,34 +4050,32 @@ def main():
             stats['deleted'] += _moved_n
     except Exception as _e:
         log(f'处理源目录迁移失败: {_e}')
+    # 这些清理彼此独立（各查各的 D1 + 云盘），并行执行省掉串行等待
+    _clean_jobs = [
+        ('清理孤立云盘文件', lambda: process_orphan_cloud_files(cloud), 'deleted'),
+        ('清理0字节云盘文件', lambda: _clean_zero_byte_cloud_files(cloud), 'deleted'),
+        ('清理错误季级NFO', lambda: _clean_wrong_series_metadata(cloud), 'deleted'),
+        ('清理空壳视频目录', lambda: _clean_empty_video_dirs(cloud), 'deleted'),
+        ('清理历史中间产物', lambda: _clean_legacy_intermediate_cloud_files(cloud), 'deleted'),
+        ('清理多余封面', lambda: _clean_legacy_extra_covers(cloud), 'deleted'),
+        ('重传待上传文件', lambda: process_pending_file_uploads(cloud), 'uploaded'),
+    ]
     try:
-        stats['deleted'] += process_orphan_cloud_files(cloud) or 0
+        from concurrent.futures import ThreadPoolExecutor as _TPE
+        with _TPE(max_workers=6) as _ex:
+            _futs = [(_nm, _kd, _ex.submit(_fn)) for _nm, _fn, _kd in _clean_jobs]
+            for _nm, _kd, _f in _futs:
+                try:
+                    _n = _f.result() or 0
+                except Exception as _e:
+                    log(f'{_nm}失败: {_e}')
+                    _n = 0
+                if _kd == 'uploaded':
+                    stats['uploaded'] += _n
+                else:
+                    stats['deleted'] += _n
     except Exception as _e:
-        log(f'清理孤立云盘文件失败: {_e}')
-    try:
-        stats['deleted'] += _clean_zero_byte_cloud_files(cloud) or 0
-    except Exception as _e:
-        log(f'清理0字节云盘文件失败: {_e}')
-    try:
-        stats['deleted'] += _clean_wrong_series_metadata(cloud) or 0
-    except Exception as _e:
-        log(f'清理错误季级NFO失败: {_e}')
-    try:
-        stats['deleted'] += _clean_empty_video_dirs(cloud) or 0
-    except Exception as _e:
-        log(f'清理空壳视频目录失败: {_e}')
-    try:
-        stats['deleted'] += _clean_legacy_intermediate_cloud_files(cloud) or 0
-    except Exception as _e:
-        log(f'清理历史中间产物失败: {_e}')
-    try:
-        stats['deleted'] += _clean_legacy_extra_covers(cloud) or 0
-    except Exception as _e:
-        log(f'清理多余封面失败: {_e}')
-    try:
-        stats['uploaded'] += process_pending_file_uploads(cloud) or 0
-    except Exception as _e:
-        log(f'重传待上传文件失败: {_e}')
+        log(f'并行清理失败: {_e}')
     try:
         process_pending_danmaku(cloud)
     except Exception as _e:

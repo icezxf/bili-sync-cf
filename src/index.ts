@@ -151,6 +151,7 @@ export default {
       // 封面/图片代理（<img> 无法带 Authorization，限定域名白名单）
       if (path === "/api/cover" && method === "GET") {
         let target = url.searchParams.get("url") || "";
+        if (target.startsWith("//")) target = "https:" + target;
         if (target.startsWith("http://")) target = "https://" + target.slice(7);
         try {
           const u = new URL(target);

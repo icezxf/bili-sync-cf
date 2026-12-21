@@ -4289,23 +4289,31 @@ def main():
             except Exception as _e:
                 log(f'创建下载任务失败: {_e}')
 
+            import threading as _thr_up
+            _up_lock = _thr_up.Lock()
+            _dir_lock = _thr_up.Lock()
+
             def _after_upload(f, relp, fid, target_dir, _vk):
-                d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key,source_id) VALUES(?,?,?,?,?,?,?,?)',
-                        (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), _vk, src.get('id')))
-                if relp.as_posix() in ass_meta:
-                    _ass_rows.append((ass_meta[relp.as_posix()], target_dir, f.name, fid))
-                lstats['uploaded'] += 1
-                try:
-                    f.unlink()  # 传完即删，本地不留存
-                except Exception:
-                    pass
+                with _up_lock:
+                    try:
+                        d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key,source_id) VALUES(?,?,?,?,?,?,?,?)',
+                                (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), _vk, src.get('id')))
+                    except Exception:
+                        pass
+                    if relp.as_posix() in ass_meta:
+                        _ass_rows.append((ass_meta[relp.as_posix()], target_dir, f.name, fid))
+                    lstats['uploaded'] += 1
+                    try:
+                        f.unlink()  # 传完即删，本地不留存
+                    except Exception:
+                        pass
 
             _upload_files = sorted(
                 [f for f in out.rglob('*') if f.is_file()],
                 key=lambda _p: (0 if _p.suffix.lower() in _MEDIA_EXT else 1, str(_p)))
-            for f in _upload_files:
+            def _upload_one(f):
                 if not f.is_file():
-                    continue
+                    return
                 relp = f.relative_to(out)
                 _is_media = f.suffix.lower() in _MEDIA_EXT
                 _vk = None
@@ -4322,31 +4330,40 @@ def main():
                         if _dv and len(_dv) == 1:
                             _vk = next(iter(_dv))
                 if _vk and _vk in _task_vids:
-                    _st = _task_status_cache.get(_vk)
-                    if _st is None:
-                        _st = task_status_for(src, _vk)
-                        _task_status_cache[_vk] = _st
+                    with _up_lock:
+                        _st = _task_status_cache.get(_vk)
+                        _need_start = False
+                        if _st is None:
+                            _task_status_cache[_vk] = _st = task_status_for(src, _vk)
+                        if _st != 'cancelled' and _vk not in _task_started:
+                            _need_start = True
+                            _task_started.add(_vk)
+                        if _st == 'cancelled':
+                            _cancelled_vids.add(_vk)
                     if _st == 'cancelled':
-                        _cancelled_vids.add(_vk)
                         log(f'下载任务已取消，跳过上传: {relp}')
-                        continue
-                    if _vk not in _task_started:
+                        return
+                    if _need_start:
                         mark_task_running(src, _vk)
-                        _task_started.add(_vk)
-                if (not _is_media) and _vk and _vk in _failed_vids:
-                    log(f'视频上传失败，附属文件延后重试: {relp}')
-                    _retry_uploads.append((f, relp, None, _vk, _is_media, 'media failed'))
-                    continue
+                if (not _is_media) and _vk:
+                    with _up_lock:
+                        _media_failed = _vk in _failed_vids
+                    if _media_failed:
+                        log(f'视频上传失败，附属文件延后重试: {relp}')
+                        with _up_lock:
+                            _retry_uploads.append((f, relp, None, _vk, _is_media, 'media failed'))
+                        return
                 rparent = '' if relp.parent.as_posix() in ('', '.') else relp.parent.as_posix()
                 target_dir = rel_dir if not rparent else f'{rel_dir}/{rparent}'
                 fid = None
                 last_err = None
                 # 覆盖旧同名文件，避免 auto_rename 产生重复（支持失败后重试覆盖）
                 try:
-                    if _vk:
-                        _oldmaps = (d1_exec('SELECT id,remote_file_id FROM cloud_files WHERE remote_path=? AND file_name=? AND (video_key IS NULL OR video_key=?)', (target_dir, f.name, _vk)).get('result') or [{}])[0].get('results') or []
-                    else:
-                        _oldmaps = (d1_exec('SELECT id,remote_file_id FROM cloud_files WHERE remote_path=? AND file_name=? AND video_key IS NULL', (target_dir, f.name)).get('result') or [{}])[0].get('results') or []
+                    with _up_lock:
+                        if _vk:
+                            _oldmaps = (d1_exec('SELECT id,remote_file_id FROM cloud_files WHERE remote_path=? AND file_name=? AND (video_key IS NULL OR video_key=?)', (target_dir, f.name, _vk)).get('result') or [{}])[0].get('results') or []
+                        else:
+                            _oldmaps = (d1_exec('SELECT id,remote_file_id FROM cloud_files WHERE remote_path=? AND file_name=? AND video_key IS NULL', (target_dir, f.name)).get('result') or [{}])[0].get('results') or []
                     for _om in _oldmaps:
                         _of = _om.get('remote_file_id')
                         if _of:
@@ -4362,9 +4379,12 @@ def main():
                     pass
                 for _try in range(1, 3):
                     try:
-                        if target_dir not in dir_cache:
-                            dir_cache[target_dir] = cloud_obj.ensure_dir(target_dir)
-                        dir_id = dir_cache[target_dir]
+                        with _dir_lock:
+                            dir_id = dir_cache.get(target_dir)
+                        if not dir_id:
+                            dir_id = cloud_obj.ensure_dir(target_dir)
+                            with _dir_lock:
+                                dir_cache[target_dir] = dir_id
                         fid = cloud_obj.upload(dir_id, str(f))
                         break
                     except Exception as _ue:
@@ -4373,11 +4393,30 @@ def main():
                             time.sleep(5)
                 if not fid:
                     log(f'上传失败(进入重试): {relp} - {last_err}')
-                    if _is_media and _vk:
-                        _failed_vids.add(_vk)
-                    _retry_uploads.append((f, relp, target_dir, _vk, _is_media, str(last_err)))
-                    continue
+                    with _up_lock:
+                        if _is_media and _vk:
+                            _failed_vids.add(_vk)
+                        _retry_uploads.append((f, relp, target_dir, _vk, _is_media, str(last_err)))
+                    return
                 _after_upload(f, relp, fid, target_dir, _vk)
+
+
+            # 并发上传：媒体文件先并发传完，再并发传附属文件（不同文件=不同 upload 会话，互不影响）
+            try:
+                _up_conc = max(1, min(8, int(SETTINGS.get('upload_concurrent_files') or 2)))
+            except Exception:
+                _up_conc = 2
+            _media_up = [f for f in _upload_files if f.suffix.lower() in _MEDIA_EXT]
+            _other_up = [f for f in _upload_files if f.suffix.lower() not in _MEDIA_EXT]
+            if _up_conc > 1 and len(_upload_files) > 1:
+                from concurrent.futures import ThreadPoolExecutor as _UPTPE
+                with _UPTPE(max_workers=_up_conc) as _ex:
+                    list(_ex.map(_upload_one, _media_up))
+                with _UPTPE(max_workers=_up_conc) as _ex:
+                    list(_ex.map(_upload_one, _other_up))
+            else:
+                for _uf in _upload_files:
+                    _upload_one(_uf)
 
             # 收尾重试：再做 2 轮（媒体先重试；媒体成功后其附属文件才能上传）
             for _round in range(2):

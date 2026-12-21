@@ -3768,10 +3768,6 @@ def process_orphan_cloud_files(cloud):
                     pass
     if total:
         log(f'清理孤立云盘目录 {total} 个（不属于任何当前源，整目录删除）')
-        try:
-            send_notification('Bili Sync 清理孤立云盘目录', f'删除不属于任何源的云盘目录 {total} 个', 'cloud_changes')
-        except Exception:
-            pass
     return total
 
 def process_pending_source_moves(cloud):
@@ -4017,35 +4013,38 @@ def main():
     except Exception as _e:
         log(f'处理面板删除请求失败: {_e}')
     try:
-        process_pending_source_moves(cloud)
+        _moved_n = process_pending_source_moves(cloud) or 0
+        if _moved_n:
+            stats['uploaded'] += _moved_n
+            stats['deleted'] += _moved_n
     except Exception as _e:
         log(f'处理源目录迁移失败: {_e}')
     try:
-        process_orphan_cloud_files(cloud)
+        stats['deleted'] += process_orphan_cloud_files(cloud) or 0
     except Exception as _e:
         log(f'清理孤立云盘文件失败: {_e}')
     try:
-        _clean_zero_byte_cloud_files(cloud)
+        stats['deleted'] += _clean_zero_byte_cloud_files(cloud) or 0
     except Exception as _e:
         log(f'清理0字节云盘文件失败: {_e}')
     try:
-        _clean_wrong_series_metadata(cloud)
+        stats['deleted'] += _clean_wrong_series_metadata(cloud) or 0
     except Exception as _e:
         log(f'清理错误季级NFO失败: {_e}')
     try:
-        _clean_empty_video_dirs(cloud)
+        stats['deleted'] += _clean_empty_video_dirs(cloud) or 0
     except Exception as _e:
         log(f'清理空壳视频目录失败: {_e}')
     try:
-        _clean_legacy_intermediate_cloud_files(cloud)
+        stats['deleted'] += _clean_legacy_intermediate_cloud_files(cloud) or 0
     except Exception as _e:
         log(f'清理历史中间产物失败: {_e}')
     try:
-        _clean_legacy_extra_covers(cloud)
+        stats['deleted'] += _clean_legacy_extra_covers(cloud) or 0
     except Exception as _e:
         log(f'清理多余封面失败: {_e}')
     try:
-        process_pending_file_uploads(cloud)
+        stats['uploaded'] += process_pending_file_uploads(cloud) or 0
     except Exception as _e:
         log(f'重传待上传文件失败: {_e}')
     try:

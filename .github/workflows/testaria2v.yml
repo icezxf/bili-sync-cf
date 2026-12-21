@@ -21,4 +21,4 @@ jobs:
       - run: |
           python3 scripts/d1.py "SELECT key,value FROM settings" > settings.json
           python3 scripts/d1.py "SELECT * FROM sources WHERE enabled=1" > sources.json
-      - run: python3 scripts/test_aria2_hdrs.py
+      - run: python3 scripts/test_url_hosts.py

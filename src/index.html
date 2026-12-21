@@ -562,7 +562,7 @@ function renderNav(){
  html+='<div class="nav-bottom">'+NAV_SYSTEM.map(([id,n])=>navItem(id,n)).join('')+'</div>';
  nav.innerHTML=html;
  const tabs=['dashboard','videos','sources','queue','settings'];
- document.getElementById('tabbar').innerHTML=tabs.map(id=>{const p=PAGES.find(x=>x.id===id);const svg=(typeof ICONS!=='undefined'&&ICONS[id])?ICONS[id]:(p&&p.ico&&!p.ico.includes('<svg')?srcSvg(p.ico):(p?p.ico:''));return '<div class="tab '+(id===current?'active':'')+'" onclick="go(\''+id+'\')"><span class="ico">'+svg+'</span>'+esc(p?p.name:id)+'</div>'}).join('');
+ document.getElementById('tabbar').innerHTML=tabs.map(id=>{const p=PAGES.find(x=>x.id===id);const svg=(typeof ICONS!=='undefined'&&ICONS[id])?ICONS[id].replace('<svg ','<svg'+ICON_SV+' '):(p&&p.ico&&!p.ico.includes('<svg')?srcSvg(p.ico):(p?p.ico:''));return '<div class="tab '+(id===current?'active':'')+'" onclick="go(\''+id+'\')"><span class="ico">'+svg+'</span>'+esc(p?p.name:id)+'</div>'}).join('');
 }
 function go(id){current=id;renderNav();renderPage();try{window.scrollTo({top:0,behavior:'smooth'})}catch(e){}const sb=document.getElementById('sidebar');if(sb&&sb.classList.contains('open'))toggleSidebar()}
 function toggleSidebar(){const sb=document.getElementById('sidebar');const mk=document.getElementById('sidebarMask');if(!sb)return;sb.classList.toggle('open');if(mk)mk.classList.toggle('show')}

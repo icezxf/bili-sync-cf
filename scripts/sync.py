@@ -4223,7 +4223,20 @@ def main():
             rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
             # 后台线程：媒体文件立刻上传，与 NFO/封面/弹幕生成并行（上传 42s ∥ 后处理 24s）
             _bg_media_thread = None
-            if SETTINGS.get('pipeline_upload_media', True):
+            # 仅非剧集源启用（剧集源的目录封面判断依赖媒体文件存在）
+            _bg_series = True
+            try:
+                import nfo as _nfo_mod
+                _bg_infos = []
+                for _jf0 in out.rglob('*.info.json'):
+                    try:
+                        _bg_infos.append((_jf0, json.loads(_jf0.read_text(encoding='utf-8'))))
+                    except Exception:
+                        pass
+                _bg_series = _nfo_mod.should_use_series(src, _bg_infos, SETTINGS)
+            except Exception:
+                _bg_series = True
+            if SETTINGS.get('pipeline_upload_media', True) and not _bg_series:
                 import threading as _thr_bg
 
                 def _bg_upload_media():

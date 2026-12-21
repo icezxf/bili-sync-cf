@@ -589,29 +589,51 @@ function latestCls(v){if(!v||v==='1970-01-01 00:00:00')return '';const age=(Date
 function srcIdLine(s){const t=s.type;if(t==='favorite')return '收藏夹ID: '+esc(String(s.source_id||''));if(t==='collection')return '合集ID: '+esc(String(s.source_id||''));if(t==='submission'){let h='UP主ID: '+esc(String(s.source_id||''));try{const a=JSON.parse(s.selected_videos||'[]');if(a.length)h+=' · 已选 '+a.length+' 个历史投稿'}catch(e){}return h}if(t==='bangumi'||t==='pugv'){let h=(t==='pugv'?'课程ID':'主季度ID')+': '+esc(String(s.source_id||''));try{const a=JSON.parse(s.selected_seasons||'[]');if(a.length)h+=' · 已选季度 '+a.length}catch(e){}return h}if(t==='manga')return '漫画ID: '+esc(String(s.source_id||''));if(t==='watch_later')return '稍后再看 (无特定ID)';return '来源: '+esc(String(s.source_type||t))}
 function srcFlags(s){const f=[];const ext=['youtube','douyin','tiktok'].includes(s.type);if(s.audio_only)f.push('<span style="color:oklch(0.6 0.12 80)">仅音频模式</span>');if(s.audio_only_m4a_only)f.push('<span style="color:oklch(0.6 0.12 80)">仅M4A</span>');if(s.flat_folder)f.push('<span style="color:oklch(0.5 0.13 300)">平铺目录</span>');if(s.split_chapters_after_download)f.push('<span style="color:oklch(0.45 0.12 155)">分章下载</span>');if(s.filter_option)f.push('<span style="color:oklch(0.5 0.11 200)">自定义码率</span>');if(!ext&&!s.download_charge_videos)f.push('<span style="color:oklch(0.6 0.13 350)">充电视频下载已禁用</span>');if(s.use_dynamic_api)f.push('<span style="color:oklch(0.5 0.12 250)">动态API已启用</span>');if(s.download_danmaku===0)f.push('<span class="muted">'+(s.type==='youtube'?'直播聊天下载已禁用':'弹幕下载已禁用')+'</span>');if(s.download_subtitle===0)f.push('<span class="muted">字幕下载已禁用</span>');else if(!ext&&s.download_ai_subtitle===0)f.push('<span class="muted">AI 字幕已禁用</span>');else f.push('<span style="color:oklch(0.5 0.12 250)">'+(ext?'字幕':'AI 字幕')+' '+esc(srcLang(s.ai_subtitle_language))+'</span>');if(s.ai_rename)f.push('<span style="color:oklch(0.5 0.12 250)">AI重命名已启用'+(s.ai_rename_video_prompt||s.ai_rename_audio_prompt?'（自定义提示词）':'')+'</span>');return f.length?'<div class="opt-tags">'+f.join('')+'</div>':''}
 function srcLang(v){const m={'zh-CN':'中文','zh-CN+en':'中文 + 英语（双语）','en-US':'英语','ja-JP':'日语','ko-KR':'韩语'};return m[v||'zh-CN']||(v||'中文')}
-function ib(title,cls,fn,on){return '<button class="ib '+(on?'':'off')+(cls?' '+cls:'')+'" title="'+esc(title)+'" onclick="'+fn+'">●</button>'}
+const SRC_ICONS={
+ power:'<path d="M12 2v10"/><path d="M6.2 6.2a8 8 0 1 0 11.6 0"/>',
+ list:'<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/>',
+ activity:'<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+ charge:'<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/>',
+ folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+ rotate:'<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+ history:'<path d="M3 12a9 9 0 1 0 9-9 9 9 0 0 0-9 9z"/><path d="M12 7v5l3 2"/>',
+ sliders:'<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M1 14h6M9 8h6M17 16h6"/>',
+ filter:'<path d="M22 3H2l8 9.5V19l4 2v-8.5z"/>',
+ music:'<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+ fileaudio:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 15h6M12 12v6"/>',
+ foldersync:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11a3 3 0 1 1 3 3M15 14l-3 3-3-3"/>',
+ image:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>',
+ tree:'<path d="M4 3h6v6H4zM14 15h6v6h-6zM7 9v6h7"/>',
+ message:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+ subtitle:'<path d="M4 5h16v14H4z"/><path d="M6 10h5M6 14h8M13 10h5"/>',
+ lang:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/>',
+ sparkle:'<path d="M12 2l1.8 6.2L20 10l-6.2 1.8L12 18l-1.8-6.2L4 10l6.2-1.8z"/><path d="M19 16l.7 2.3L22 19l-2.3.7L19 22l-.7-2.3L16 19l2.3-.7z"/>',
+ trash:'<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
+};
+function srcSvg(name){const p=SRC_ICONS[name]||SRC_ICONS.folder;return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+p+'</svg>'}
+function ib(title,cls,fn,on,icon){return '<button class="ib '+(on?'':'off')+(cls?' '+cls:'')+'" title="'+esc(title)+'" aria-label="'+esc(title)+'" onclick="'+fn+'">'+srcSvg(icon)+'</button>'}
 function srcActions(s){const t=s.type,ext=['youtube','douyin','tiktok'].includes(t),on=!!s.enabled;let h='';
- h+=ib(on?'禁用':'启用','g',"srcToggle('"+t+"',"+s.id+",'enabled',"+(on?0:1)+")",on);
- if(t==='submission')h+=ib('选择历史投稿','p',"srcSelectVideos("+s.id+")",true);
- if(t==='submission')h+=ib('动态API（接口不提供分页，每次仅12条，建议在动态视频较多时开启）','b',"srcToggle('"+t+"',"+s.id+",'use_dynamic_api',"+(s.use_dynamic_api?0:1)+")",!!s.use_dynamic_api);
- if(!ext)h+=ib(s.download_charge_videos!==false?'禁用充电视频下载':'启用充电视频下载','',"srcToggle('"+t+"',"+s.id+",'download_charge_videos',"+(s.download_charge_videos===0?1:0)+")",s.download_charge_videos!==false);
- if(!ext&&!['bangumi','pugv','manga'].includes(t))h+=ib('重试充电视频','',"srcRetryCharge('"+t+"',"+s.id+")",true);
- h+=ib('重设路径','o',"srcResetPath("+s.id+")",true);
- h+=ib(s.scan_deleted_videos?'关闭持续扫描已删除':'持续启用扫描已删除','b',"srcToggle('"+t+"',"+s.id+",'scan_deleted_videos',"+(s.scan_deleted_videos?0:1)+")",!!s.scan_deleted_videos);
- h+=ib(s.scan_deleted_once?'取消本轮扫描已删除':'本轮扫描已删除一次','o',"srcToggle('"+t+"',"+s.id+",'scan_deleted_videos_once',"+(s.scan_deleted_once?0:1)+")",!!s.scan_deleted_once);
- h+=ib(s.filter_option?'编辑源级码率/流过滤':'设置源级码率/流过滤','c',"editSource("+s.id+")",!!s.filter_option);
- h+=ib('关键词过滤','p',"editSource("+s.id+")",!!(s.keyword_filters||s.blacklist_keywords||s.whitelist_keywords));
- h+=ib(s.audio_only?'禁用仅音频模式':'启用仅音频模式','a',"srcToggle('"+t+"',"+s.id+",'audio_only',"+(s.audio_only?0:1)+")",!!s.audio_only);
- if(s.audio_only)h+=ib(s.audio_only_m4a_only?'禁用仅M4A模式':'启用仅M4A模式','a',"srcToggle('"+t+"',"+s.id+",'audio_only_m4a_only',"+(s.audio_only_m4a_only?0:1)+")",!!s.audio_only_m4a_only);
- h+=ib(s.flat_folder?'禁用平铺目录':'启用平铺目录','p',"srcToggle('"+t+"',"+s.id+",'flat_folder',"+(s.flat_folder?0:1)+")",!!s.flat_folder);
- if(!ext)h+=ib(s.split_chapters_after_download?'禁用分章下载':'启用分章下载','',"srcToggle('"+t+"',"+s.id+",'split_chapters_after_download',"+(s.split_chapters_after_download?0:1)+")",!!s.split_chapters_after_download);
- h+=ib(s.download_danmaku===0?(t==='youtube'?'启用直播聊天下载':'启用弹幕下载'):(t==='youtube'?'禁用直播聊天下载':'禁用弹幕下载'),'g',"srcToggle('"+t+"',"+s.id+",'download_danmaku',"+(s.download_danmaku===0?1:0)+")",s.download_danmaku!==0);
- h+=ib(s.download_subtitle===0?'启用字幕下载':'禁用字幕下载','g',"srcToggle('"+t+"',"+s.id+",'download_subtitle',"+(s.download_subtitle===0?1:0)+")",s.download_subtitle!==0);
- if(!ext)h+=ib(s.download_ai_subtitle===0?'启用 AI 字幕下载':'禁用 AI 字幕下载','b',"srcToggle('"+t+"',"+s.id+",'download_ai_subtitle',"+(s.download_ai_subtitle===0?1:0)+")",s.download_ai_subtitle!==0);
+ h+=ib(on?'禁用':'启用','g',"srcToggle('"+t+"',"+s.id+",'enabled',"+(on?0:1)+")",on,'power');
+ if(t==='submission')h+=ib('选择历史投稿','p',"srcSelectVideos("+s.id+")",true,'list');
+ if(t==='submission')h+=ib('动态API（接口不提供分页，每次仅12条，建议在动态视频较多时开启）','b',"srcToggle('"+t+"',"+s.id+",'use_dynamic_api',"+(s.use_dynamic_api?0:1)+")",!!s.use_dynamic_api,'activity');
+ if(!ext)h+=ib(s.download_charge_videos!==false?'禁用充电视频下载':'启用充电视频下载','',"srcToggle('"+t+"',"+s.id+",'download_charge_videos',"+(s.download_charge_videos===0?1:0)+")",s.download_charge_videos!==false,'charge');
+ if(!ext&&!['bangumi','pugv','manga'].includes(t))h+=ib('重试充电视频','',"srcRetryCharge('"+t+"',"+s.id+")",true,'charge');
+ h+=ib('重设路径','o',"srcResetPath("+s.id+")",true,'folder');
+ h+=ib(s.scan_deleted_videos?'关闭持续扫描已删除':'持续启用扫描已删除','b',"srcToggle('"+t+"',"+s.id+",'scan_deleted_videos',"+(s.scan_deleted_videos?0:1)+")",!!s.scan_deleted_videos,'rotate');
+ h+=ib(s.scan_deleted_once?'取消本轮扫描已删除':'本轮扫描已删除一次','o',"srcToggle('"+t+"',"+s.id+",'scan_deleted_videos_once',"+(s.scan_deleted_once?0:1)+")",!!s.scan_deleted_once,'history');
+ h+=ib(s.filter_option?'编辑源级码率/流过滤':'设置源级码率/流过滤','c',"editSource("+s.id+")",!!s.filter_option,'sliders');
+ h+=ib('关键词过滤','p',"editSource("+s.id+")",!!(s.keyword_filters||s.blacklist_keywords||s.whitelist_keywords),'filter');
+ h+=ib(s.audio_only?'禁用仅音频模式':'启用仅音频模式','a',"srcToggle('"+t+"',"+s.id+",'audio_only',"+(s.audio_only?0:1)+")",!!s.audio_only,'music');
+ if(s.audio_only)h+=ib(s.audio_only_m4a_only?'禁用仅M4A模式':'启用仅M4A模式','a',"srcToggle('"+t+"',"+s.id+",'audio_only_m4a_only',"+(s.audio_only_m4a_only?0:1)+")",!!s.audio_only_m4a_only,'fileaudio');
+ h+=ib(s.flat_folder?'禁用平铺目录':'启用平铺目录','p',"srcToggle('"+t+"',"+s.id+",'flat_folder',"+(s.flat_folder?0:1)+")",!!s.flat_folder,'foldersync');
+ if(!ext)h+=ib(s.split_chapters_after_download?'禁用分章下载':'启用分章下载','',"srcToggle('"+t+"',"+s.id+",'split_chapters_after_download',"+(s.split_chapters_after_download?0:1)+")",!!s.split_chapters_after_download,'tree');
+ h+=ib(s.download_danmaku===0?(t==='youtube'?'启用直播聊天下载':'启用弹幕下载'):(t==='youtube'?'禁用直播聊天下载':'禁用弹幕下载'),'g',"srcToggle('"+t+"',"+s.id+",'download_danmaku',"+(s.download_danmaku===0?1:0)+")",s.download_danmaku!==0,'message');
+ h+=ib(s.download_subtitle===0?'启用字幕下载':'禁用字幕下载','g',"srcToggle('"+t+"',"+s.id+",'download_subtitle',"+(s.download_subtitle===0?1:0)+")",s.download_subtitle!==0,'subtitle');
+ if(!ext)h+=ib(s.download_ai_subtitle===0?'启用 AI 字幕下载':'禁用 AI 字幕下载','b',"srcToggle('"+t+"',"+s.id+",'download_ai_subtitle',"+(s.download_ai_subtitle===0?1:0)+")",s.download_ai_subtitle!==0,'lang');
  const langs=[['zh-CN','中文'],['en-US','英语'],['ja-JP','日语'],['ko-KR','韩语']];h+='<select class="slang" title="'+(ext?'字幕优先语言，缺失时按来源语言回退':'AI 字幕优先语言，目标语言缺失时回退中文')+'" onchange="srcLangSet(\''+t+'\','+s.id+',this.value)">'+langs.map(([v,l])=>'<option value="'+v+'"'+((s.ai_subtitle_language||'zh-CN')===v?' selected':'')+'>'+l+'</option>').join('')+'</select>';
- h+=ib('AI重命名设置','b',"editSource("+s.id+")",!!s.ai_rename);
- h+=ib('AI批量重命名历史文件','c',"toast('请到 AI 重命名分组查看历史')",!!s.ai_rename);
- h+=ib('删除','r',"srcDel('"+t+"',"+s.id+",'"+String(s.name||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;')+"')",true);
+ h+=ib('AI重命名设置','b',"editSource("+s.id+")",!!s.ai_rename,'sparkle');
+ h+=ib('AI批量重命名历史文件','c',"toast('请到 AI 重命名分组查看历史')",!!s.ai_rename,'history');
+ h+=ib('删除','r',"srcDel('"+t+"',"+s.id+",'"+String(s.name||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;')+"')",true,'trash');
  return '<div class="sacts">'+h+'</div>'}
 function srcCard(s,key){const bulk=!!SRC_BULK[key],sel=SRC_SEL[key]||new Set();let h='<div class="srcrow">';if(bulk)h+='<input type="checkbox" style="width:auto;accent-color:var(--primary)" '+(sel.has(s.id)?'checked':'')+' onchange="srcSelToggle(\''+key+'\','+s.id+')">';h+='<div class="sinfo"><div class="sname">'+esc(s.name)+' <span class="badge '+(s.enabled?'ok':'')+'">'+(s.enabled?'已启用':'已禁用')+'</span></div><div class="spath" title="'+esc(s.cloud_dir||'')+'">'+esc(s.cloud_dir||'未设置路径')+'</div>';const lc=latestCls(s.latest_row_at);if(lc)h+='<div class="sidline">最新视频时间: <span class="st-tag '+lc+'">'+esc(fmtLatest(s.latest_row_at))+'</span></div>';h+='<div class="sidline">'+srcIdLine(s)+'</div>';if(s.scan_deleted_videos)h+='<div class="sidline" style="color:oklch(0.5 0.12 250)">扫描删除视频已持续启用</div>';else if(s.scan_deleted_once)h+='<div class="sidline" style="color:oklch(0.55 0.13 60)">本轮扫描删除视频已启用</div>';h+=srcFlags(s)+'</div>'+srcActions(s)+'</div>';return h}
 function srcSection(key,title,ico,type){const list=SOURCES.filter(s=>s.type===type),open=SRC_COLLAPSE[key]===true,bulk=!!SRC_BULK[key],sel=SRC_SEL[key]||new Set();let h='<div class="sec-card"><div class="sec-head" onclick="srcCollapse(\''+key+'\')"><div class="ttl">'+(open?'▾':'▸')+' '+ico+' '+esc(title)+'</div><span class="badge">'+list.length+' 个</span></div>';if(open){h+='<div class="sec-body">';if(list.length){h+='<div class="bulkbar"><button class="ghost" onclick="srcBulkToggle(\''+key+'\')">'+(bulk?'退出批量':'批量操作')+'</button>';if(bulk){h+='<span class="muted">已选 '+sel.size+' / '+list.length+'</span><div class="sp"><button class="ghost" onclick="srcSelAll(\''+key+'\')">全选</button><button class="ghost" onclick="srcSelNone(\''+key+'\')">清空</button><button onclick="srcBulkEnable(\''+key+'\',\''+type+'\',1)">批量启用</button><button onclick="srcBulkEnable(\''+key+'\',\''+type+'\',0)">批量禁用</button></div>'}h+='</div>'+list.map(s=>srcCard(s,key)).join('')}else{h+='<p class="muted">暂无'+esc(title)+'</p><button class="ghost" onclick="go(\'add-source\')">➕ 添加'+esc(title)+'</button>'}h+='</div>'}return h+'</div>'}

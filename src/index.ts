@@ -5,7 +5,7 @@
  */
 import { qrStart, qrPoll } from "./qr139";
 import { biliQrGenerate, biliQrPoll } from "./qr_bili";
-import { resolveSourceName, getBiliVideoPages, searchBili, searchBiliPage, getBuvid, searchBiliRaw, getUserFavorites, getUserCollections, getUserVideos, getBangumiSeasons, validateFavorite, getUserFollowings, getPugvUpCourses } from "./bili_meta";
+import { resolveSourceName, getBiliVideoPages, searchBili, searchBiliPage, getBuvid, searchBiliRaw, getUserFavorites, getUserCollections, getUserVideos, getUserVideosPage, getBangumiSeasons, validateFavorite, getUserFollowings, getPugvUpCourses } from "./bili_meta";
 import { makeToken, verifyToken, bearer } from "./auth";
 import INDEX_HTML from './index.html';
 
@@ -410,21 +410,26 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
   if (path === "/api/bili/space" && method === "GET") {
     const mid = (url.searchParams.get("mid") || "").trim();
     const q = (url.searchParams.get("q") || "").trim();
+    const page = Math.max(1, Number(url.searchParams.get("page") || 1) || 1);
+    const page_size = Math.min(50, Math.max(1, Number(url.searchParams.get("page_size") || 20) || 20));
     if (!mid) return json({ success: false, error: "缺少 mid" }, 400);
     try {
-      const list = await getUserVideos(mid, await getBiliCookie(db), q);
-      return json({ success: true, data: list });
+      const r = await getUserVideosPage(mid, await getBiliCookie(db), page, page_size, q);
+      return json({ success: true, data: r.list, total: r.total });
     } catch (e) { return json({ success: false, error: e instanceof Error ? e.message : String(e) }, 500); }
   }
   // 我的合集/系列（创建+关注）
   if (path === "/api/bili/collections" && method === "GET") {
     const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+    const qu = (url.searchParams.get("uid") || "").trim();
     try {
-      let uid = "";
-      try {
-        const row = await db.prepare("SELECT value FROM settings WHERE key='dedeuserid'").first<any>();
-        if (row) { try { uid = String(JSON.parse(row.value)); } catch { uid = String(row.value); } }
-      } catch {}
+      let uid = qu;
+      if (!uid) {
+        try {
+          const row = await db.prepare("SELECT value FROM settings WHERE key='dedeuserid'").first<any>();
+          if (row) { try { uid = String(JSON.parse(row.value)); } catch { uid = String(row.value); } }
+        } catch {}
+      }
       let list = await getUserCollections(await getBiliCookie(db), uid);
       if (q) list = list.filter((x: any) => String(x.name || "").toLowerCase().includes(q));
       return json({ success: true, data: list });

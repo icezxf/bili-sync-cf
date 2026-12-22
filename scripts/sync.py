@@ -1017,7 +1017,7 @@ def fix_multi_page_season_layout(out, src):
         return
     _up_seasonal = (str(SETTINGS.get('collection_folder_mode') or '') == 'up_seasonal'
                     and src.get('type') == 'submission')
-    if not SETTINGS.get('multi_page_use_season_structure', False) and not _up_seasonal:
+    if not SETTINGS.get('multi_page_use_season_structure', True) and not _up_seasonal:
         return
     import re
     groups = {}
@@ -1481,7 +1481,7 @@ def generate_nfo_and_covers(local_dir, src=None):
             _seasons = {}
             for _jf, _info in infos:
                 try:
-                    if _root in _jf.parents:
+                    if _root == _jf.parent or _root in _jf.parents:
                         _sn = int(_info.get('season_number') or 1)
                         _seasons.setdefault(_sn, []).append((_jf, _info))
                 except Exception:
@@ -2443,7 +2443,7 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
                 _has_sel = len(_sel) > 0
             elif isinstance(_sel, str) and _sel.strip() not in ('', '[]'):
                 _has_sel = True
-        if SETTINGS.get('bangumi_use_season_structure', False):
+        if SETTINGS.get('bangumi_use_season_structure', True):
             video_tpl = '{{show_title}}/' + _fs
         elif src.get('download_all_seasons') or _has_sel:
             video_tpl = _bf + '/' + _fs

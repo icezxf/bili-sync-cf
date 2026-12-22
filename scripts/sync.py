@@ -767,9 +767,13 @@ def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_id
     return n
 
 
-def fix_single_page_names(out):
+def fix_single_page_names(out, src=None):
     """单P视频的 yt-dlp 命名会得到 PNA.<title>（playlist_index=NA），
-    对齐 bili-sync-up：单P应该用 page_name 模板重命名（含 time_format 日期格式）。"""
+    对齐 bili-sync-up：单P应该用 page_name 模板重命名（含 time_format 日期格式）。
+    注意：合集/番剧有独立命名规则(collection_unified_name/bangumi_name)，不能用page_name覆盖。"""
+    _st = str((src or {}).get('type') or '')
+    if _st in ('collection', 'bangumi'):
+        return
     import re
     tpl = (SETTINGS.get('page_name') or '{{pubtime}}-{{bvid}}').strip()
     time_fmt = SETTINGS.get('time_format') or '%Y%m%d%H%M%S'
@@ -859,6 +863,48 @@ def _rename_prefix_files(d, old_base, new_base):
                     f.rename(dst)
                 except Exception:
                     pass
+
+
+def fix_collection_episode_numbers(out, src):
+    """对齐原版 get_collection_video_episode_numbers：合集视频按API顺序编号 E01..，
+    修正 yt-dlp 单视频URL导致的 episode_number 缺失(全落成E01)问题。"""
+    if src.get('type') != 'collection':
+        return
+    url = normalize_source_url(src)
+    try:
+        enum = _bili_enum_via_api(src, url)
+    except Exception:
+        enum = None
+    if not enum:
+        return
+    # bvid -> 集号(1-based，API顺序)
+    ep_map = {str(v): i for i, (_k, v) in enumerate(enum, 1)}
+    import re as _re_ep
+    renamed = 0
+    for jf in list(out.rglob('*.info.json')):
+        try:
+            info = json.loads(jf.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        bvid = str(info.get('id') or '')
+        bvid = _re_ep.sub(r'_p\d+$', '', bvid)
+        ep = ep_map.get(bvid)
+        if not ep:
+            continue
+        old_base = jf.name[:-len('.info.json')]
+        # 只处理 SxxEyy 开头的合集统一命名
+        mm = _re_ep.match(r'^(S\d+E)(\d+)(.*)$', old_base)
+        if not mm:
+            continue
+        want_pad = 2
+        new_ep = ('%0' + str(want_pad) + 'd') % ep
+        if mm.group(2) == new_ep:
+            continue
+        new_base = mm.group(1) + new_ep + mm.group(3)
+        _rename_prefix_files(jf.parent, old_base, new_base)
+        renamed += 1
+    if renamed:
+        log(f'合集集号回填: 修正 {renamed} 个视频的 E 编号')
 
 
 def fix_multi_page_names(out, src):
@@ -4553,9 +4599,10 @@ def main():
             # 文件名严格清理（filename_strict_cleaning）
             strict_clean_filenames(out)
             # 单P命名对齐 page_name 模板（yt-dlp 单P会得到 PNA.xxx）
-            fix_single_page_names(out)
+            fix_single_page_names(out, src)
             # 多P合集统一模板补 Pxx；多P Season 目录结构
             try:
+                fix_collection_episode_numbers(out, src)
                 fix_multi_page_names(out, src)
                 fix_multi_page_season_layout(out, src)
                 fix_submission_collection_layout(out, src)

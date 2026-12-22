@@ -1460,7 +1460,7 @@ def generate_nfo_and_covers(local_dir, src=None):
                     pass
             if not src.exists() or src.stat().st_size == 0:
                 return False
-            ff = (SETTINGS.get('ffmpeg_path') or '').strip() or shutil.which('ffmpeg')
+            ff = _resolve_ffmpeg(True)
             if ff:
                 # 用 ASCII 临时路径避免中文/特殊字符导致 ffmpeg "Option not found"
                 import tempfile as _tf
@@ -2384,14 +2384,13 @@ def quality_to_format(src=None):
     # 构造：v1+bestaudio/v2+bestaudio/.../v1+audioPref/v2+audioPref/.../best
     _ap_main = 'bestaudio' + _no_da
     combos = []
-    # 第一轮：每个视频候选配最佳音频（保证有声音，优先级最高）
-    for vp in vparts:
-        combos.append(f'{vp}+{_ap_main}')
-    # 第二轮：每个视频候选配音频格式偏好（hires/mp4a 等）
+    # 按视频优先级分组：每个视频候选内部先试音频偏好(flac/mp4a/码率约束)，
+    # 最后才是 bestaudio 兜底。这样音频质量配置生效，且每个组合都保证 视频+音频。
     for vp in vparts:
         for ap in aparts:
             if ap != _ap_main:
                 combos.append(f'{vp}+{ap}')
+        combos.append(f'{vp}+{_ap_main}')
     combos.append('best')
     seen = set(); out = []
     for c in combos:
@@ -2604,7 +2603,7 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
         if _scan_batch > 0:
             cmd += ['--max-downloads', str(_scan_batch)]
     # 风控/限速/并发/批量设置（对齐 bili-sync-up 配置）
-    _ffp = str(SETTINGS.get('ffmpeg_path') or '').strip()
+    _ffp = _resolve_ffmpeg(False)
     if _ffp:
         cmd += ['--ffmpeg-location', _ffp]
     _frag_added = False
@@ -3854,6 +3853,22 @@ def _upper_root_rel():
     return '/'.join([x for x in [rr, up] if x])
 
 
+def _resolve_ffmpeg(exe=False):
+    """解析 ffmpeg 路径：配置可能是目录或可执行文件。
+    - exe=True：返回可执行文件路径（封面转换 subprocess 用）
+    - exe=False：返回给 yt-dlp --ffmpeg-location 的值（目录或文件均可）
+    """
+    raw = str(SETTINGS.get('ffmpeg_path') or '').strip()
+    if not raw:
+        return shutil.which('ffmpeg') if exe else ''
+    if Path(raw).is_dir():
+        cand = Path(raw) / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
+        return str(cand) if cand.exists() else (shutil.which('ffmpeg') if exe else raw)
+    if exe:
+        return raw
+    return raw
+
+
 def _source_rel_dir(src, platform):
     """源的云盘根目录：优先 cloud_dir；否则按平台/源名自动分。
     合集源(unified)例外：源名常与合集名相同，若再拼 high-level 源名会重复一层，
@@ -4952,13 +4967,21 @@ def main():
             # 所有 info.json 读取完毕，清理 yt-dlp 中间产物（对齐原版只上传最终文件）
             _clean_intermediate_sidecars(out)
             downloaded = [f for f in out.rglob('*') if f.is_file()]  # 重新收集最终文件
+            # 媒体完整性校验（对齐原版 validate_media_file）：跳过空的/异常小的媒体文件，
+            # 避免 yt-dlp 合并失败留下的半成品被当正常文件上传。
+            _MEDIA_CHECK = {'.mp4', '.mkv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.aac', '.ogg', '.opus', '.wav', '.ts'}
+            _bad_media = [f for f in downloaded if f.suffix.lower() in _MEDIA_CHECK and f.stat().st_size < 10240]
+            if _bad_media:
+                for _bm in _bad_media:
+                    log(f'媒体文件异常小({_bm.stat().st_size}B)，跳过上传: {_bm.name}')
+                downloaded = [f for f in downloaded if f not in _bad_media]
             try:
                 _set_job_progress(f'上传: {src.get("name") or ""}')
             except Exception:
                 pass
             # 上传该源所有文件（视频 + 元数据 sidecar），保留相对目录层级（对齐 bili-sync-up），传完即删
             # 视频优先上传；单文件失败进入重试列表（收尾再试 2 轮）；最终失败的视频不写 archive
-            _MEDIA_EXT = {'.mp4', '.mkv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.aac', '.ogg'}
+            _MEDIA_EXT = {'.mp4', '.mkv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.aac', '.ogg', '.opus', '.wav', '.ts'}
             dir_cache = {}
             _failed_vids = set()
             _cancelled_vids = set()

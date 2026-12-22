@@ -1503,10 +1503,10 @@ def generate_nfo_and_covers(local_dir, src=None):
 def scan_source_deleted(src, cloud, remote_root, platform, stats):
     """扫描源侧已删除视频：yt-dlp 列出源当前视频ID，与 synced_items 对比，
     删除源里已不存在但云盘还留着的视频（对齐 bili-sync-up 的 scan_deleted_videos）。"""
-    # 只支持可全量枚举的源；增量/缓存类源跳过（与 bili-sync-up 一致）
-    if src.get('type') in ('watch_later', 'collection', 'favorite', 'submission', 'youtube', 'bangumi', 'pugv', 'manga'):
-        pass  # 这些可枚举
-    else:
+    # 对齐 bili-sync-up workflow_sync_delete.rs:77-90：
+    # 剧集型源(番剧/课程/漫画)受增量水位与缓存影响，无法保证"没见到==源里已删除"，
+    # 必须排除以防误删整目录。只保留可全量枚举且按完整列表比对的源。
+    if src.get('type') not in ('watch_later', 'collection', 'favorite', 'submission', 'youtube', 'douyin', 'tiktok'):
         return
     url = normalize_source_url(src)
     if not url:
@@ -1766,7 +1766,7 @@ def _bili_enum_via_api(src, url):
         for pn in range(1, 201):
             if _ct_ba == 'series':
                 j = _bili_http_get(_wbi_signed_url('/x/series/archives', {
-                    'mid': mid, 'series_id': sid, 'only_normal': 'true', 'sort': 'desc', 'pn': pn, 'ps': 30,
+                    'mid': mid, 'series_id': sid, 'only_normal': 'true', 'sort': 'asc', 'pn': pn, 'ps': 30,
                 })).json()
                 if j.get('code') not in (0, None):
                     raise RuntimeError(f"series code {j.get('code')} {j.get('message')}")
@@ -1789,7 +1789,15 @@ def _bili_enum_via_api(src, url):
             for x in arr:
                 bv = str(x.get('bvid') or '')
                 if bv:
-                    out.append(('BiliBili', bv))
+                    if _ct_ba != 'series':
+                        # 记录 pubdate 供 SeasonHeadTailOldestFirst 判定
+                        try:
+                            _pd = int(x.get('pubdate') or x.get('ctime') or 0)
+                        except Exception:
+                            _pd = 0
+                        out.append(('BiliBili', bv, _pd))
+                    else:
+                        out.append(('BiliBili', bv))
             try:
                 total = int(pg.get('total') or 0)
             except Exception:
@@ -1798,6 +1806,14 @@ def _bili_enum_via_api(src, url):
                 break
             if len(arr) < size:
                 break
+        # 原版 SeasonHeadTailOldestFirst：首条比末条新则反转，保证 E01=最旧
+        if _ct_ba != 'series':
+            try:
+                if len(out) >= 2 and out[0][2] > out[-1][2]:
+                    out.reverse()
+            except Exception:
+                pass
+            out = [(k, v) for k, v, _pd in out]
         return out
     except Exception as e:
         log(f'B站API枚举报错(回退yt-dlp): {e}')
@@ -4428,13 +4444,15 @@ def main():
             def _bg_scan_del():
                 try:
                     scan_source_deleted(src, cloud_obj, remote_root, platform, stats)
+                    # once 标志必须在扫描真正完成后才清除（对齐原版 workflow.rs:2301/2314-2360）：
+                    # 若枚举/删除中途失败，保留 once 让下一轮重试，而不是本轮开始就丢掉。
+                    if src.get('scan_deleted_once'):
+                        d1_exec('UPDATE sources SET scan_deleted_once=0 WHERE id=?', (src['id'],))
                 except Exception as _e:
-                    log(f'扫描下架失败 {src.get("name")}: {_e}')
+                    log(f'扫描下架失败 {src.get("name")}: {_e}（保留 scan_deleted_once 下轮重试）')
 
             _scan_thread = _thr_sc.Thread(target=_bg_scan_del, daemon=True)
             _scan_thread.start()
-            if src.get('scan_deleted_once'):
-                d1_exec('UPDATE sources SET scan_deleted_once=0 WHERE id=?', (src['id'],))
         _stg = str(SETTINGS.get('download_staging_dir') or '').strip()
         if _stg:
             out = Path(_stg) / f"src_{src['id']}"
@@ -4513,7 +4531,9 @@ def main():
             try:
                 _cv = int(SETTINGS.get('concurrent_video') or 3)
                 if _large_active:
-                    _cv = max(_cv, int(SETTINGS.get('large_source_concurrent_video') or 1))
+                    # 对齐原版 LargeSourceDownloadPolicy：大源降低并发到1（风控），
+                    # 原为 max 会反向抬高，失去保护。
+                    _cv = min(_cv, int(SETTINGS.get('large_source_concurrent_video') or 1))
             except Exception:
                 _cv = 0
             _parallel = False

@@ -879,21 +879,49 @@ def strict_clean_filenames(out):
         t = _re.sub(r' {2,}', ' ', ''.join(res)).strip(' .')
         return t or 'unnamed'
 
-    for p in sorted([x for x in out.rglob('*') if x.is_file()], key=lambda x: len(x.name), reverse=True):
-        nn = clean(p.name)
-        if nn == p.name:
-            continue
-        dst = p.with_name(nn)
-        i = 1
-        while dst.exists() and dst != p:
-            stem = nn.rsplit('.', 1)[0] if '.' in nn else nn
-            ext = ('.' + nn.rsplit('.', 1)[1]) if '.' in nn else ''
-            dst = p.with_name(f'{stem}_{i}{ext}')
-            i += 1
-        try:
-            p.rename(dst)
-        except Exception:
-            pass
+    # 按目录分组处理：同一 info.json 的所有关联文件(媒体/nfo/ass/封面)必须一起改名，
+    # 否则视频改了名而 info.json 没改 → 后续 fix_*/generate_nfo 找不到 base，产物失联。
+    from collections import defaultdict
+    by_dir = defaultdict(list)
+    for p in [x for x in out.rglob('*') if x.is_file()]:
+        by_dir[p.parent].append(p)
+    for d, files in by_dir.items():
+        # 以 info.json 的 base 为单位分组
+        bases = {}
+        for p in files:
+            if p.name.endswith('.info.json'):
+                bases[p.name[:-len('.info.json')]] = None
+        # 计算每个 base 清洗后的新名，冲突加后缀
+        used = set()
+        base_map = {}
+        for old_base in sorted(bases, key=len, reverse=True):
+            nb = clean(old_base)
+            cand = nb; i = 1
+            while cand in used:
+                cand = f'{nb}_{i}'; i += 1
+            used.add(cand)
+            base_map[old_base] = cand
+        # 无 info.json 的游离文件（封面等）单独处理
+        for p in files:
+            old_base = p.name[:-len('.info.json')] if p.name.endswith('.info.json') else None
+            if old_base in base_map:
+                new_base = base_map[old_base]
+                suffix = p.name[len(old_base):]  # .mp4 / .nfo / .info.json / -fanart.jpg ...
+                dst = d / (new_base + suffix)
+                if dst != p and not dst.exists():
+                    try: p.rename(dst)
+                    except Exception: pass
+            elif not p.name.endswith('.info.json'):
+                nn = clean(p.name)
+                if nn != p.name:
+                    dst = p.with_name(nn)
+                    i = 1
+                    while dst.exists() and dst != p:
+                        stem = nn.rsplit('.', 1)[0] if '.' in nn else nn
+                        ext = ('.' + nn.rsplit('.', 1)[1]) if '.' in nn else ''
+                        dst = p.with_name(f'{stem}_{i}{ext}'); i += 1
+                    try: p.rename(dst)
+                    except Exception: pass
 
 
 def _rename_prefix_files(d, old_base, new_base):
@@ -1180,7 +1208,10 @@ def skip_bangumi_preview_files(out, src):
                 except Exception:
                     pass
         if vid:
-            removed_ids.add(vid)
+            # archive 记录的是主BVID(不带_pN)，多P必须剥离才能匹配上
+            import re as _re_ba
+            _bm = _re_ba.match(r'^(BV[0-9A-Za-z]{10})_p\d+$', vid)
+            removed_ids.add(_bm.group(1) if _bm else vid)
         removed += 1
     if removed_ids:
         arc = WORKDIR / f'archive_{src["id"]}.txt'
@@ -1231,7 +1262,9 @@ def filter_charge_videos(out, src):
                 except Exception:
                     pass
         if vid:
-            removed_ids.add(vid)
+            import re as _re_cv
+            _cm = _re_cv.match(r'^(BV[0-9A-Za-z]{10})_p\d+$', vid)
+            removed_ids.add(_cm.group(1) if _cm else vid)
         removed += 1
     if removed_ids:
         arc = WORKDIR / f'archive_{src["id"]}.txt'
@@ -1598,13 +1631,16 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
             return
     # 查该源已同步的视频
     rows = d1_exec('SELECT id,item_key,title FROM synced_items WHERE source_id=?', (src['id'],)).get('result', [{}])[0].get('results', [])
+    import re as _re_del
+    def _norm_bv(v):
+        m = _re_del.match(r'^(BV[0-9A-Za-z]{10})_p\d+$', str(v or ''))
+        return m.group(1) if m else str(v or '')
     to_delete = [(r['id'], r.get('item_key'), r.get('title')) for r in rows
-                 if r.get('item_key') and r['item_key'].split()[-1] not in current_ids]
+                 if r.get('item_key') and _norm_bv(r['item_key'].split()[-1]) not in current_ids]
     if not to_delete:
         return
-    # 云盘目录：优先 cloud_dir
-    custom = (src.get('cloud_dir') or '').strip()
-    sub_dir = custom if custom else f'{platform}/{src["name"]}'
+    # 云盘目录：用统一 helper（合集源单层目录）
+    sub_dir = _source_rel_dir(src, platform)
     rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
     # 整目录删：一个视频一个目录，删整目录（含 folder/poster 等所有文件）
     deleted = 0
@@ -2669,8 +2705,14 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     if src.get('download_danmaku', 1):
         cmd += ['--write-comments']
     if src.get('audio_only'):
-        afmt = 'bestaudio[ext=m4a]/bestaudio' if src.get('audio_only_m4a_only') else 'bestaudio/best'
-        cmd += ['-f', afmt, '--extract-audio']
+        if src.get('audio_only_m4a_only'):
+            # 仅M4A：只选 m4a 音轨，强制转码输出 .m4a（原版 audio_only 恒输出 m4a）
+            afmt = 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]'
+            cmd += ['-f', afmt, '--extract-audio', '--audio-format', 'm4a']
+        else:
+            # 仅音频：纯音轨，不要 best 兜底（best会选DASH混合流浪费流量）
+            afmt = 'bestaudio'
+            cmd += ['-f', afmt, '--extract-audio']
     else:
         # yt-dlp 没有 --write-nfo；用 info.json + description，下载后由 generate_nfo 生成 NFO
         cmd += ['--write-thumbnail', '--write-info-json', '--write-description']
@@ -3490,9 +3532,10 @@ def _parallel_download(cmd, archive_path, platform, conc, timeout, src=None, ent
     _dl_t0 = time.time()
     pair_opts = {'-f', '--download-archive', '-o', '--max-downloads', '--playlist-end', '--concurrent-fragments',
                  '--sub-langs', '--limit-rate', '--sleep-requests', '--downloader', '--downloader-args',
-                 '--ffmpeg-location'}
+                 '--ffmpeg-location', '--audio-format'}
     flag_drop = {'--write-thumbnail', '--write-info-json', '--write-description', '--write-comments',
-                 '--write-subs', '--write-auto-subs', '--extract-audio', '--break-on-existing'}
+                 '--write-subs', '--write-auto-subs', '--break-on-existing'}
+    # 注意：--extract-audio 与 --audio-format 不能丢，audio_only 源走并行时也必须抽音
     enum = []
     i = 0
     while i < len(base):

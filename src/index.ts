@@ -674,6 +674,52 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     return json({ success: true, token: await makeToken(newPwd), message: "密码已修改，请用新密码重新登录" });
   }
 
+  // 通知状态 + 测试推送（对齐 bili-sync-up /api/notification/status|test）
+  if (path === "/api/notification/status" && method === "GET") {
+    const { results } = await db.prepare("SELECT key,value FROM settings").all<any>();
+    const cfg: Record<string, any> = {};
+    for (const r of results) { try { cfg[r.key] = JSON.parse(r.value); } catch { cfg[r.key] = r.value; } }
+    const channel = String(cfg.notify_channel || cfg.active_channel || 'none');
+    const configured = channel === 'serverchan' ? !!cfg.serverchan_key
+      : channel === 'serverchan3' ? !!(cfg.serverchan3_uid && cfg.serverchan3_sendkey)
+      : channel === 'wecom' ? !!(cfg.wecom_webhook || cfg.wecom_webhook_url)
+      : channel === 'webhook' ? !!cfg.webhook_url
+      : false;
+    return json({ success: true, data: { configured, enabled: channel !== 'none', channel } });
+  }
+  if (path === "/api/notification/test" && method === "POST") {
+    const { results } = await db.prepare("SELECT key,value FROM settings").all<any>();
+    const cfg: Record<string, any> = {};
+    for (const r of results) { try { cfg[r.key] = JSON.parse(r.value); } catch { cfg[r.key] = r.value; } }
+    const channel = String(cfg.notify_channel || cfg.active_channel || 'none');
+    const title = 'Bili Sync 测试推送';
+    const content = '这是一条测试推送消息。\n如果您收到此消息，说明通知配置正确。';
+    try {
+      let url = '', body: any = null, headers: Record<string,string> = { 'Content-Type': 'application/json' };
+      if (channel === 'serverchan') {
+        url = `https://sctapi.ftqq.com/${cfg.serverchan_key}.send`;
+        body = { title, desp: content };
+      } else if (channel === 'serverchan3') {
+        url = `https://${cfg.serverchan3_uid}.push.ft07.com/send/${cfg.serverchan3_sendkey}.send`;
+        body = { title, desp: content };
+      } else if (channel === 'wecom') {
+        url = String(cfg.wecom_webhook || cfg.wecom_webhook_url || '');
+        body = { msgtype: 'text', text: { content: `${title}\n${content}` } };
+      } else if (channel === 'webhook') {
+        url = String(cfg.webhook_url || '');
+        body = { source: 'bili-sync-cf', title, content, channel: 'webhook', event: 'test_notification', sent_at: new Date().toISOString() };
+        const bearer = String(cfg.webhook_bearer || cfg.webhook_bearer_token || '');
+        if (bearer) headers['Authorization'] = `Bearer ${bearer}`;
+      } else {
+        return json({ success: false, error: '未选择通知渠道' }, 400);
+      }
+      const resp = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+      return json({ success: resp.ok, message: resp.ok ? '测试推送已发送' : `推送失败 HTTP ${resp.status}` });
+    } catch (e: any) {
+      return json({ success: false, error: String(e) }, 500);
+    }
+  }
+
   // 设置读写
   if (path === "/api/settings" && method === "GET") {
     const { results } = await db.prepare("SELECT key,value FROM settings").all();

@@ -3256,17 +3256,47 @@ def ai_rename_videos(src, out):
         title = info.get('title') or ''
         uploader = info.get('uploader') or info.get('channel') or ''
         desc = (info.get('description') or '')[:800]
-        user = (prompt_cfg + '\n\n' if prompt_cfg else '') + (
-            f'视频标题：{title}\nUP主：{uploader}\n简介：{desc}\n\n'
-            '请生成一个新的视频文件名（不带扩展名），只返回 JSON 字符串数组，例如 ["新标题"]，不要解释。')
+        # 对齐 bili-sync-up AiRenameContext：补 BV号/时长/发布日期/清晰度/集数/类型/目录结构
+        bvid = str(info.get('id') or '')
+        import re as _re_ai
+        _mp = _re_ai.match(r'^(BV[0-9A-Za-z]{10})_p(\d+)$', bvid)
+        if _mp:
+            bvid = _mp.group(1)
+        dur = int(info.get('duration') or 0)
+        dur_txt = f'{dur // 60}分{dur % 60}秒' if dur else ''
+        pub = str(info.get('upload_date') or '')
+        width, height = info.get('width') or 0, info.get('height') or 0
+        res = f'{width}x{height}' if width and height else ''
+        pidx = info.get('playlist_index')
+        pg = info.get('page_count') or info.get('n_entries')
+        is_multi = bool(_mp) or (isinstance(pg, int) and pg > 1)
+        kind = '多P' if is_multi else '单P'
+        ctx_lines = [
+            f'视频标题：{title}',
+            f'UP主：{uploader}',
+            f'简介：{desc}',
+        ]
+        if bvid.startswith('BV'): ctx_lines.append(f'BV号：{bvid}')
+        if dur_txt: ctx_lines.append(f'时长：{dur_txt}')
+        if pub: ctx_lines.append(f'发布日期：{pub}')
+        if res: ctx_lines.append(f'清晰度：{res}')
+        if is_multi:
+            ctx_lines.append(f'类型：{kind}')
+            if pidx: ctx_lines.append(f'当前分P：{pidx}')
+            if pg: ctx_lines.append(f'总分P数：{pg}')
+        user = (prompt_cfg + '\n\n' if prompt_cfg else '') + '\n'.join(ctx_lines) + (
+            '\n\n请生成一个新的视频文件名（不带扩展名），只返回 JSON 字符串数组，例如 ["新标题"]，不要解释。'
+            '\n注意：多P视频请保留分P序号（如 P01），番剧/合集请保留 S01E01 格式。')
         if _hist:
             _hist_txt = '\n\n此前的命名风格参考：\n' + '\n'.join(
                 (f"用户: {h.get('content')}" if h.get('role') == 'user' else f"助手: {h.get('content')}") for h in _hist)
             user = user + _hist_txt
         try:
+            content = ''
             if provider == 'deepseek_web':
                 content = _deepseek_web_chat(web_token, user, timeout=timeout)
             else:
+                # 对齐 bili-sync-up AI_MAX_ATTEMPTS=3 + 退避(1.5/3s)
                 _msgs = [{'role': 'system', 'content': '你是文件命名助手，严格遵循之前的命名风格，只返回 JSON 数组，不要解释。'}]
                 for h in _hist:
                     if h.get('role') in ('user', 'assistant'):
@@ -3278,13 +3308,28 @@ def ai_rename_videos(src, out):
                     'temperature': 0.1,
                     'max_tokens': 300,
                 }
-                r = requests.post(base_url + '/chat/completions', json=body,
-                                  headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
-                                  timeout=timeout)
-                if r.status_code // 100 != 2:
-                    log(f'AI重命名请求失败: HTTP {r.status_code} {r.text[:120]}')
+                _last_err = ''
+                for _att in range(3):
+                    try:
+                        r = requests.post(base_url + '/chat/completions', json=body,
+                                          headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
+                                          timeout=timeout)
+                        if r.status_code // 100 == 2:
+                            content = (((r.json() or {}).get('choices') or [{}])[0].get('message') or {}).get('content') or ''
+                            if content:
+                                break
+                            _last_err = '返回内容为空'
+                        else:
+                            _last_err = f'HTTP {r.status_code} {r.text[:80]}'
+                            if r.status_code in (400, 401, 403, 404):
+                                break  # 参数/鉴权错误不重试
+                    except Exception as _re:
+                        _last_err = str(_re)[:80]
+                    if _att < 2:
+                        time.sleep(1.5 * (_att + 1))
+                if not content:
+                    log(f'AI重命名失败(重试3次): {_last_err}')
                     continue
-                content = (((r.json() or {}).get('choices') or [{}])[0].get('message') or {}).get('content') or ''
         except Exception as e:
             log(f'AI重命名失败: {e}')
             continue

@@ -739,11 +739,18 @@ def finish_download_tasks(src, vids, failed_vids, cancelled_vids):
         return
     _job = _current_job_id()
     now_s = time.strftime('%Y-%m-%d %H:%M:%S')
+    # failed/cancelled 里的 key 可能带 _pN（来自info.json id），vids 是纯BV，需归一化
+    import re as _re_fin
+    def _nz(v):
+        m = _re_fin.match(r'^(BV[0-9A-Za-z]{10})_p\d+$', str(v or ''))
+        return m.group(1) if m else str(v or '')
+    _failed_n = {_nz(x) for x in (failed_vids or [])}
+    _cancel_n = {_nz(x) for x in (cancelled_vids or [])}
     for vid in vids:
-        if vid in cancelled_vids:
+        if vid in _cancel_n:
             continue
         try:
-            if vid in failed_vids:
+            if vid in _failed_n:
                 d1_exec("UPDATE download_tasks SET status='failed', error='上传失败', updated_at=? WHERE job_id=? AND source_id=? AND bvid=? AND status!='cancelled'",
                         (now_s, _job, src.get('id'), str(vid)))
             else:
@@ -780,14 +787,19 @@ def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_id
             d1_exec(sql, params)
         except Exception:
             pass
+    import re as _re_sav
+    def _norm_sv(v):
+        m = _re_sav.match(r'^(BV[0-9A-Za-z]{10})_p\d+$', str(v or ''))
+        return m.group(1) if m else str(v or '')
+    _excl_norm = {_norm_sv(x) for x in (exclude_ids or [])}
     for line in Path(archive_path).read_text(encoding='utf-8').splitlines():
         key = line.strip()
         if not key:
             continue
         vid = key.split()[-1]
-        if exclude_ids and vid in exclude_ids:
+        if _excl_norm and vid in _excl_norm:
             continue
-        meta = metas.get(vid) or {}
+        meta = metas.get(vid) or metas.get(_norm_sv(vid)) or {}
         title = meta.get('title') or titles.get(vid, '')
         cover = meta.get('cover') or ''
         upload_date = meta.get('upload_date') or ''

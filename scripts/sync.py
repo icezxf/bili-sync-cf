@@ -3910,16 +3910,25 @@ def _clean_legacy_extra_covers(cloud):
     - 源根目录里误生成的 Season01-thumb/poster/fanart.jpg（series 判定错误时期）
     """
     try:
-        rows = (d1_exec("SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE lower(file_name) LIKE '%-poster.jpg' OR lower(file_name) LIKE 'season%thumb.jpg' OR lower(file_name) LIKE 'season%poster.jpg' OR lower(file_name) LIKE 'season%fanart.jpg'").get('result') or [{}])[0].get('results') or []
+        rows = (d1_exec("SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE lower(file_name) IN ('poster.jpg','folder.jpg') OR lower(file_name) LIKE '%-poster.jpg' OR lower(file_name) LIKE 'season%thumb.jpg' OR lower(file_name) LIKE 'season%poster.jpg' OR lower(file_name) LIKE 'season%fanart.jpg'").get('result') or [{}])[0].get('results') or []
     except Exception:
         return 0
     if not rows:
         return 0
     import re as _sre
+    try:
+        _legacy_roots = _protected_source_rel_dirs() or []
+    except Exception:
+        _legacy_roots = []
     to_remove = []
     for r in rows:
         name = str(r.get('file_name') or '').lower()
         rp = str(r.get('remote_path') or '')
+        # poster.jpg/folder.jpg：源根目录里的属于旧结构残留，删；视频/合集/季目录里的是合法封面，保留
+        if name in ('poster.jpg', 'folder.jpg'):
+            _is_src_root = any(str(rp).strip('/') == str(p).strip('/') for p in _legacy_roots)
+            if not _is_src_root:
+                continue
         # SeasonXX 图：只在非 Season 目录（源根目录）才删；真正 Season 目录里的保留
         if name.startswith('season') and (name.endswith('-thumb.jpg') or name.endswith('-poster.jpg') or name.endswith('-fanart.jpg')):
             if _sre.search(r'Season\s*\d+', rp, _sre.I):

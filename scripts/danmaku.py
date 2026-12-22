@@ -126,21 +126,24 @@ def parse_danmaku_protobuf(buf):
     return out
 
 
-def fetch_danmaku(cid, aid=0, segments=6):
-    """拉所有分段的弹幕"""
+def fetch_danmaku(cid, aid=0, segments=0, duration_ms=0):
+    """拉所有分段的弹幕。原版按 duration.div_ceil(360) 分段(每段6分钟)，
+    单段失败仅 warn 继续（不中断），避免长视频被截断。"""
+    if not segments:
+        # duration_ms 为毫秒；每360秒一段，至少1段
+        import math
+        segments = max(1, math.ceil((duration_ms or 0) / 1000 / 360)) if duration_ms else 6
     elems = []
     for seg in range(1, segments + 1):
         url = f'https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid={cid}&pid={aid}&segment_index={seg}'
         try:
             raw = _http_get(url)
-            if not raw:
-                break
-            got = parse_danmaku_protobuf(raw)
-            if not got:
-                break
-            elems.extend(got)
+            got = parse_danmaku_protobuf(raw) if raw else []
+            if got:
+                elems.extend(got)
+            # 空段/失败不 break：原版单段失败warn后继续拉后续段
         except Exception:
-            break
+            continue
     # 去重
     seen = set(); uniq = []
     for e in elems:
@@ -269,7 +272,7 @@ def download_danmaku_for_video(bvid, title, cfg=None, aid=0):
         return {}
     out = {}
     for p in pages:
-        elems = fetch_danmaku(p['cid'], p['aid'] or aid)
+        elems = fetch_danmaku(p['cid'], p['aid'] or aid, duration_ms=p.get('duration', 0))
         part_title = p['part'] or title
         ass = elems_to_ass(elems, part_title, cfg=cfg)
         out[p['page']] = {'ass': ass, 'count': len(elems), 'cid': p['cid']}

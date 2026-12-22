@@ -170,9 +170,21 @@ class Cloud139:
         raise RuntimeError(f'下载失败 {file_id}: {last}')
 
     def list_dir(self, parent='/'):
-        d = self.call('/file/list', {'parentFileId': parent, 'pageInfo': {'pageCursor': '', 'pageSize': 100},
-                                     'orderBy': 'updated_at', 'orderDirection': 'DESC'}, parent)
-        return d.get('items', []) if d else []
+        # 139 list 分页：单页100，按 cursor 翻完，避免目录>100项时 ensure_dir 找不到已有目录而重复创建
+        items = []
+        cursor = ''
+        for _pg in range(50):  # 最多5000项，防止异常无限翻页
+            d = self.call('/file/list', {'parentFileId': parent, 'pageInfo': {'pageCursor': cursor, 'pageSize': 100},
+                                         'orderBy': 'updated_at', 'orderDirection': 'DESC'}, parent)
+            if not d:
+                break
+            items.extend(d.get('items', []) or [])
+            if not d.get('hasMore'):
+                break
+            cursor = d.get('nextCursor') or d.get('pageCursor') or ''
+            if not cursor:
+                break
+        return items
 
     def ensure_dir(self, path):
         parent = '/'
@@ -243,7 +255,12 @@ class Cloud139:
                 # 直连失败 → 回退 Worker 中转
                 if _relay:
                     try:
-                        _target = _relay_url(_relay, 'put', url=url, token=_pwd)
+                        # CF Worker relay-put 要求 mode=139 才放行非 cmecloud 的预签名URL；
+                        # 缺此参数会 400 'target host not allowed' 导致中转兜底失效。
+                        _put_params = {'url': url, 'token': _pwd}
+                        if str(SETTINGS.get('relay_provider') or 'cf').lower() != 'edgeone':
+                            _put_params['mode'] = '139'
+                        _target = _relay_url(_relay, 'put', **_put_params)
                         r = _session.put(_target, data=chunk, headers={'Content-Type': 'application/octet-stream'}, timeout=timeout)
                         _rj = r.json()
                         if r.status_code // 100 == 2 and _rj.get('success'):
@@ -3315,8 +3332,13 @@ def ensure_danmaku_refresh_table():
             item_key TEXT NOT NULL UNIQUE,
             bvid TEXT, page INTEGER, title TEXT, upload_date TEXT, source_id INTEGER,
             remote_path TEXT, file_name TEXT, remote_file_id TEXT,
-            last_update INTEGER, updated_at TEXT
+            last_update INTEGER, frozen_done INTEGER DEFAULT 0, updated_at TEXT
         )""")
+        # 兼容旧表：缺列则补
+        try:
+            d1_exec('ALTER TABLE danmaku_refresh ADD COLUMN frozen_done INTEGER DEFAULT 0')
+        except Exception:
+            pass
     except Exception as e:
         log(f'创建 danmaku_refresh 表失败: {e}')
 
@@ -3360,9 +3382,13 @@ def refresh_danmaku_due(cloud):
         elif age <= cold_days:
             interval = cold_days_i * 86400
         else:
-            continue
+            # 原版 Frozen：超龄后做最后一次同步并永久冻结，不再无限刷新
+            if int(r.get('frozen_done') or 0):
+                continue
+            interval = 0  # 立即触发最后一次
+            r['_do_freeze'] = True  # 临时标记：本次同步成功后写入 frozen_done
         last = int(r.get('last_update') or 0)
-        if now - last < interval:
+        if interval and now - last < interval:
             continue
         bvid = r.get('bvid') or ''
         if not str(bvid).startswith('BV'):
@@ -3402,8 +3428,9 @@ def refresh_danmaku_due(cloud):
                 except Exception:
                     pass
                 tsnow = time.strftime('%Y-%m-%d %H:%M:%S')
-                d1_exec('UPDATE danmaku_refresh SET remote_file_id=?, last_update=?, updated_at=? WHERE id=?',
-                        (fid, now, tsnow, r.get('id')))
+                _fdone = 1 if r.get('_do_freeze') else int(r.get('frozen_done') or 0)
+                d1_exec('UPDATE danmaku_refresh SET remote_file_id=?, last_update=?, frozen_done=?, updated_at=? WHERE id=?',
+                        (fid, now, _fdone, tsnow, r.get('id')))
                 if old_fid:
                     d1_exec('UPDATE cloud_files SET remote_file_id=?, size=?, created_at=? WHERE remote_file_id=?',
                             (fid, len(data['ass'].encode('utf-8')), tsnow, old_fid))
@@ -4771,15 +4798,25 @@ def main():
                             info = json.loads(jf.read_text(encoding='utf-8'))
                         except Exception:
                             continue
-                        bvid = info.get('id') or ''
-                        if not str(bvid).startswith('BV'):
+                        raw_id = str(info.get('id') or '')
+                        # 多P info.json 的 id 形如 BVxxx_pN：剥离 _pN 得到纯BVID
+                        import re as _re_dm
+                        _mp = _re_dm.match(r'^(BV[0-9A-Za-z]{10})_p(\d+)$', raw_id)
+                        bvid = _mp.group(1) if _mp else raw_id
+                        if not bvid.startswith('BV'):
                             continue
-                        title = info.get('title') or str(bvid)
+                        title = info.get('title') or bvid
                         res = _dm.download_danmaku_for_video(bvid, title, cfg=SETTINGS)
-                        for page, data in res.items():
+                        # 每个 info.json 对应一个P：只写当前P的ASS，不能把res里所有P写到同一路径互相覆盖。
+                        try:
+                            cur_page = int(_mp.group(2)) if _mp else int(info.get('playlist_index') or 1)
+                        except Exception:
+                            cur_page = 1
+                        data = res.get(cur_page) or (res.get(1) if len(res) == 1 else None)
+                        if data:
                             ass_path = jf.with_name(jf.name.replace('.info.json', '.zh-CN.default.ass'))
                             ass_path.write_text(data['ass'], encoding='utf-8')
-                            log(f'弹幕: {title[:20]} P{page} {data["count"]}条')
+                            log(f'弹幕: {title[:20]} P{cur_page} {data["count"]}条')
                 except Exception as e:
                     log(f'弹幕下载失败: {e}')
             # 等后台上传线程结束（避免与后续清理/重试冲突）
@@ -4804,8 +4841,12 @@ def main():
                         _pg = int(_inf.get('playlist_index') or 1)
                     except Exception:
                         _pg = 1
+                    import re as _re_bvid
+                    _rid = str(_inf.get('id') or '')
+                    _bm = _re_bvid.match(r'^(BV[0-9A-Za-z]{10})_p(\d+)$', _rid)
+                    _pure_bv = _bm.group(1) if _bm else _rid
                     ass_meta[_ass.relative_to(out).as_posix()] = {
-                        'bvid': str(_inf.get('id')), 'page': _pg, 'title': _inf.get('title') or '',
+                        'bvid': _pure_bv, 'page': _pg, 'title': _inf.get('title') or '',
                         'upload_date': _inf.get('upload_date') or ''}
             _ass_rows = []
             _name_to_vid = {}

@@ -3647,7 +3647,7 @@ def _all_source_rel_dirs():
     rr = str(SETTINGS.get('mobile139_remote_root') or '').strip()
     out = []
     for s in rows:
-        sub = (s.get('cloud_dir') or '').strip() or f"{platform_of(s)}/{s.get('name') or ''}"
+        sub = _source_rel_dir(s, platform_of(s))
         out.append('/'.join([p for p in [rr, sub] if p]))
     return out
 
@@ -3701,6 +3701,18 @@ def _upper_root_rel():
     return '/'.join([x for x in [rr, up] if x])
 
 
+def _source_rel_dir(src, platform):
+    """源的云盘根目录：优先 cloud_dir；否则按平台/源名自动分。
+    合集源(unified)例外：源名常与合集名相同，若再拼 high-level 源名会重复一层，
+    对齐原版"源根/合集名"：cloud_dir 空时合集源只用平台名当源根。"""
+    custom = str((src or {}).get('cloud_dir') or '').strip()
+    if custom:
+        return custom
+    if (src or {}).get('type') == 'collection':
+        return str(platform or 'B站')
+    return f'{platform}/{src["name"]}'
+
+
 def _protected_source_rel_dirs():
     """所有存在源的云盘目录（含已禁用） + 待迁移的旧/新目录，返回降序列表；查询失败返回 None。"""
     try:
@@ -3713,7 +3725,7 @@ def _protected_source_rel_dirs():
     rr = str(SETTINGS.get('mobile139_remote_root') or '').strip()
     dirs = set()
     for s in rows:
-        sub = (s.get('cloud_dir') or '').strip() or f"{platform_of(s)}/{s.get('name') or ''}"
+        sub = _source_rel_dir(s, platform_of(s))
         rel = '/'.join([p for p in [rr, sub] if p])
         if rel:
             dirs.add(rel)
@@ -4618,8 +4630,7 @@ def main():
             # AI重命名（源级 ai_rename + 全局 ai_rename_enabled）
             ai_rename_videos(src, out)
             # 提前算云盘目录（供后台上传用；后面还会再算一次，值相同）
-            custom_dir = (src.get('cloud_dir') or '').strip()
-            sub_dir = custom_dir if custom_dir else f'{platform}/{src["name"]}'
+            sub_dir = _source_rel_dir(src, platform)
             rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
             # 后台线程：媒体文件立刻上传，与 NFO/封面/弹幕生成并行（上传 42s ∥ 后处理 24s）
             _bg_media_thread = None
@@ -4731,8 +4742,7 @@ def main():
                 except Exception:
                     pass
             # 云盘目录：优先用源单独设置的 cloud_dir，否则按平台/源名自动分（4平台分开）
-            custom_dir = (src.get('cloud_dir') or '').strip()
-            sub_dir = custom_dir if custom_dir else f'{platform}/{src["name"]}'
+            sub_dir = _source_rel_dir(src, platform)
             rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
             # 记录弹幕 ASS 元数据（供 danmaku_update 定期刷新）
             ass_meta = {}

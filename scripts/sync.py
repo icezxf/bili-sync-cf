@@ -696,17 +696,22 @@ def create_pending_download_tasks(src, archive_titles, archive_path):
     job_id = _current_job_id()
     now_s = time.strftime('%Y-%m-%d %H:%M:%S')
     vids = set()
+    # 批量 INSERT：每任务9个参数，每批10条
+    _tbatch = []
     for vid, title in archive_titles.items():
         if vid not in saved_ids:
             continue
+        _tbatch.append((job_id, src.get('id'), src.get('name') or '', str(vid), str(title or ''),
+                        'pending', '', now_s, now_s))
+        vids.add(vid)
+    for _i in range(0, len(_tbatch), 10):
+        _chunk = _tbatch[_i:_i + 10]
         try:
-            d1_exec(
-                'INSERT INTO download_tasks(job_id,source_id,source_name,bvid,title,status,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
-                (job_id, src.get('id'), src.get('name') or '', str(vid), str(title or ''),
-                 'pending', '', now_s, now_s))
-            vids.add(vid)
+            vals = ','.join(['(?,?,?,?,?,?,?,?,?)'] * len(_chunk))
+            params = [x for row in _chunk for x in row]
+            d1_exec('INSERT INTO download_tasks(job_id,source_id,source_name,bvid,title,status,error,created_at,updated_at) VALUES ' + vals, params)
         except Exception as e:
-            log(f'创建下载任务失败 {vid}: {e}')
+            log(f'批量创建下载任务失败: {e}')
     return vids
 
 
@@ -757,6 +762,24 @@ def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_id
     metas = metas or {}
     n = 0
     now_str = time.strftime('%Y-%m-%d %H:%M:%S')
+    # 批量 UPSERT：原来每视频 INSERT+UPDATE 两条写，合并成一条 ON CONFLICT DO UPDATE。
+    # D1 单查询绑定参数上限100，每视频9个参数 → 每批10条。
+    batch = []
+    def _flush():
+        if not batch:
+            return
+        vals = ','.join(['(?,?,?,?,?,?,?,?,?)'] * len(batch))
+        params = []
+        for row in batch:
+            params.extend(row)
+        sql = ('INSERT INTO synced_items(source_id,item_key,title,status,cover,upload_date,duration,created_at,updated_at) VALUES ' + vals +
+               ' ON CONFLICT(source_id,item_key) DO UPDATE SET title=excluded.title,cover=excluded.cover,'
+               'upload_date=excluded.upload_date,duration=excluded.duration,updated_at=excluded.updated_at '
+               "WHERE synced_items.status!='deleted'")
+        try:
+            d1_exec(sql, params)
+        except Exception:
+            pass
     for line in Path(archive_path).read_text(encoding='utf-8').splitlines():
         key = line.strip()
         if not key:
@@ -772,15 +795,11 @@ def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_id
             duration = int(meta.get('duration') or 0)
         except Exception:
             duration = 0
-        d1_exec('INSERT OR IGNORE INTO synced_items(source_id,item_key,title,status,cover,upload_date,duration,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
-                (src_id, key, title, 'synced', cover, upload_date, duration, now_str, now_str))
-        # 更新已有非删除记录的元数据（标题/封面/日期/时长）
-        try:
-            d1_exec("UPDATE synced_items SET title=?, cover=?, upload_date=?, duration=?, updated_at=? WHERE source_id=? AND item_key=? AND status!='deleted'",
-                    (title, cover, upload_date, duration, now_str, src_id, key))
-        except Exception:
-            pass
+        batch.append((src_id, key, title, 'synced', cover, upload_date, duration, now_str, now_str))
         n += 1
+        if len(batch) >= 10:
+            _flush(); batch = []
+    _flush()
     return n
 
 

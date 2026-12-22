@@ -46,8 +46,27 @@ except Exception:
     jid = None
 
 # 并行：更新任务状态 / 失败未完成任务 / 批量写日志
-_logs = result.get('logs') or []
+# 精简日志：只保留排障有用的行（失败/错误/风控/汇总/完成），避免每轮70条info全入库烧D1额度
+_all_logs = result.get('logs') or []
+_KW = ('失败', '错误', 'ERROR', '异常', '跳过', '风控', '完成:', '无新视频', '枚举无条目', '处理源')
+_logs = []
+for _ln in _all_logs:
+    _s = str(_ln)
+    if any(_k in _s for _k in _KW) or len(_logs) < 3:  # 保留前3条做上下文
+        _logs.append(_s)
+    if len(_logs) >= 60:  # 硬上限
+        break
 _now = time.strftime('%Y-%m-%d %H:%M:%S')
+# 清理7天前的旧日志（控制历史累积）
+try:
+    d1("DELETE FROM sync_logs WHERE created_at < datetime('now', '-7 days')", [])
+except Exception:
+    pass
+# download_tasks 只保留最近200条（任务进度看板用，无需长期留存）
+try:
+    d1("DELETE FROM download_tasks WHERE id NOT IN (SELECT id FROM download_tasks ORDER BY id DESC LIMIT 200)", [])
+except Exception:
+    pass
 with _cf.ThreadPoolExecutor(max_workers=3) as _ex:
     _futs = []
     if jid is not None:

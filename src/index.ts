@@ -603,7 +603,11 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       ai_rename_video_prompt: '', ai_rename_audio_prompt: '', filter_option: '', selected_seasons: '', selected_videos: '',
       ai_rename_enable_multi_page: 0, ai_rename_enable_collection: 0, ai_rename_enable_bangumi: 0, ai_rename_rename_parent_dir: 0,
     };
+    let oldSrc: any = null;
+    if (hasId) { try { oldSrc = await db.prepare("SELECT * FROM sources WHERE id=?").bind(body.id).first<any>(); } catch {} }
     const vals = cols.map(c => {
+      // 更新时：前端未提交的字段保留旧值，避免整行覆盖导致 path/filter_option 等丢失
+      if (hasId && oldSrc && !(c in body)) return oldSrc[c] ?? defaults[c];
       let v = body[c];
       if (v === undefined || v === null) v = defaults[c];
       if (boolCols.has(c)) v = v ? 1 : 0;
@@ -614,8 +618,6 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       return boolCols.has(c) ? 0 : '';
     });
     if (hasId) {
-      let oldSrc: any = null;
-      try { oldSrc = await db.prepare("SELECT * FROM sources WHERE id=?").bind(body.id).first<any>(); } catch {}
       const sets = cols.map(c => `${c}=?`).join(',');
       await db.prepare(`UPDATE sources SET ${sets},updated_at=? WHERE id=?`).bind(...vals, now(), body.id).run();
       // 云盘目录/源名变化 → 排队迁移旧云盘文件

@@ -98,6 +98,8 @@ CREATE TABLE IF NOT EXISTS synced_items (
   cover TEXT,                      -- 封面 URL（视频列表/详情页）
   upload_date TEXT,                -- 发布日期 YYYYMMDD
   duration INTEGER,                -- 时长（秒）
+  upper_name TEXT,                 -- UP主名
+  size INTEGER DEFAULT 0,          -- 文件大小（字节）
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(source_id, item_key)

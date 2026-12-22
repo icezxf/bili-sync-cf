@@ -33,6 +33,7 @@ SOURCES = json.load(open('sources.json'))
 LOG_LINES = []
 _DELETED_THIS_RUN = set()  # 本轮 scan_source_deleted 已删除的 bvid，防止 save_archive 用旧archive写回(resurrect)
 _SYNC_WRITE_FAILURES = [0]  # D1 写回失败计数，供 report 判定任务成败
+_SYNC_ITEMS_COLS_READY = False
 
 def log(msg):
     line = str(msg)
@@ -776,9 +777,18 @@ def finish_download_tasks(src, vids, failed_vids, cancelled_vids):
 
 def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_ids=None):
     """把 yt-dlp archive 文件里的增删记录写回 D1（item_key = 'extractor id' 行）。
-    同时写入视频元数据（title/cover/upload_date/duration），供面板视频列表/详情页显示。"""
+    同时写入视频元数据（title/cover/upload_date/duration/upper_name/size），供面板显示。"""
     if not Path(archive_path).exists():
         return 0
+    # 兼容旧表：缺列则补（一次性，失败忽略）
+    global _SYNC_ITEMS_COLS_READY
+    if not _SYNC_ITEMS_COLS_READY:
+        for _col, _ddl in (('upper_name', 'TEXT'), ('size', 'INTEGER DEFAULT 0')):
+            try:
+                d1_exec(f'ALTER TABLE synced_items ADD COLUMN {_col} {_ddl}')
+            except Exception:
+                pass
+        _SYNC_ITEMS_COLS_READY = True
     titles = titles or {}
     metas = metas or {}
     n = 0
@@ -790,13 +800,14 @@ def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_id
     def _flush():
         if not batch:
             return
-        vals = ','.join(['(?,?,?,?,?,?,?,?,?)'] * len(batch))
+        vals = ','.join(['(?,?,?,?,?,?,?,?,?,?,?)'] * len(batch))
         params = []
         for row in batch:
             params.extend(row)
-        sql = ('INSERT INTO synced_items(source_id,item_key,title,status,cover,upload_date,duration,created_at,updated_at) VALUES ' + vals +
+        sql = ('INSERT INTO synced_items(source_id,item_key,title,status,cover,upload_date,duration,created_at,updated_at,upper_name,size) VALUES ' + vals +
                ' ON CONFLICT(source_id,item_key) DO UPDATE SET title=excluded.title,cover=excluded.cover,'
-               'upload_date=excluded.upload_date,duration=excluded.duration,updated_at=excluded.updated_at '
+               'upload_date=excluded.upload_date,duration=excluded.duration,updated_at=excluded.updated_at,'
+               'upper_name=excluded.upper_name,size=excluded.size '
                "WHERE synced_items.status!='deleted'")
         try:
             d1_exec(sql, params)
@@ -824,7 +835,8 @@ def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_id
             duration = int(meta.get('duration') or 0)
         except Exception:
             duration = 0
-        batch.append((src_id, key, title, 'synced', cover, upload_date, duration, now_str, now_str))
+        batch.append((src_id, key, title, 'synced', cover, upload_date, duration, now_str, now_str,
+                      meta.get('upper_name') or '', meta.get('size') or 0))
         n += 1
         if len(batch) >= 10:
             _flush(); batch = []
@@ -4815,6 +4827,8 @@ def main():
                                 'cover': _info.get('thumbnail') or '',
                                 'upload_date': str(_info.get('upload_date') or ''),
                                 'duration': int(_info.get('duration') or 0),
+                                'upper_name': _info.get('uploader') or _info.get('channel') or '',
+                                'size': int(_info.get('file_size') or 0),
                             }
                         lstats['video_titles'].append(_info.get('title') or _vid)
                 except Exception:

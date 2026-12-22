@@ -895,6 +895,13 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const platform = url.searchParams.get("platform") || "";
     const status = url.searchParams.get("status") || "";
     const vidParam = url.searchParams.get("id");
+    const sort = url.searchParams.get("sort") || "added_desc";
+    const orderBy: Record<string, string> = {
+      added_desc: "i.id DESC", added_asc: "i.id ASC",
+      pub_desc: "i.upload_date DESC", pub_asc: "i.upload_date ASC",
+      name_asc: "i.title ASC", name_desc: "i.title DESC",
+      size_desc: "i.size DESC", size_asc: "i.size ASC",
+    };
     const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get("page_size")) || 24));
     let _show_deleted = false;
@@ -926,7 +933,7 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const offset = (page - 1) * pageSize;
     const { results } = await db.prepare(
-      "SELECT i.*, s.name AS source_name, s.type AS source_type FROM synced_items i LEFT JOIN sources s ON i.source_id=s.id" + where + " ORDER BY i.id DESC LIMIT ? OFFSET ?"
+      "SELECT i.*, s.name AS source_name, s.type AS source_type FROM synced_items i LEFT JOIN sources s ON i.source_id=s.id" + where + " ORDER BY " + (orderBy[sort] || "i.id DESC") + " LIMIT ? OFFSET ?"
     ).bind(...binds, pageSize, offset).all();
     return json({ success: true, data: results, total, page, page_size: pageSize, total_pages: totalPages });
   }

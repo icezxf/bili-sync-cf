@@ -903,6 +903,33 @@ def fix_single_page_names(out, src=None):
                     pass
 
 
+def normalize_subtitle_sidecars(out):
+    """对齐 bili-sync-up subtitle_sidecar_path：
+    B站 AI 字幕轨 lan=ai-zh 等非BCP-47标记，yt-dlp 生成 xxx.ai-zh.srt，
+    媒体库(Jellyfin/Emby)会当成未知语言轨。归一为 xxx.zh-CN.ai.srt：
+    语言标签合法，且 .ai 后缀与人工轨 xxx.zh-CN.srt 区分不覆盖。"""
+    import re as _re_sub
+    _alias = {'ai-zh': 'zh-CN', 'ai-zh-cn': 'zh-CN', 'ai-zh-hant': 'zh-TW',
+              'ai-en': 'en', 'ai-ja': 'ja', 'ai-ko': 'ko', 'ai-es': 'es', 'ai-fr': 'fr'}
+    for f in list(out.rglob('*')):
+        if not f.is_file():
+            continue
+        m = _re_sub.match(r'^(.*?)\.(ai-[A-Za-z0-9_-]+)\.(srt|vtt)$', f.name)
+        if not m:
+            continue
+        base, lang, ext = m.group(1), m.group(2).lower(), m.group(3)
+        tag = _alias.get(lang)
+        if not tag:
+            # 通用：ai-xx -> xx（去掉ai-前缀），非法字符替换为-
+            tag = _re_sub.sub(r'[^a-z0-9-]', '-', lang[3:]).strip('-') or 'und'
+        dst = f.with_name(f'{base}.{tag}.ai.{ext}')
+        if dst != f and not dst.exists():
+            try:
+                f.rename(dst)
+            except Exception:
+                pass
+
+
 def strict_clean_filenames(out):
     """filename_strict_cleaning：去掉 emoji/颜文字变体选择符/零宽字符等特殊字符。"""
     if not SETTINGS.get('filename_strict_cleaning', True):
@@ -4856,6 +4883,8 @@ def main():
                 log(f'多P命名/目录后处理失败: {_e}')
             # AI重命名（源级 ai_rename + 全局 ai_rename_enabled）
             ai_rename_videos(src, out)
+            # 字幕轨语言标签归一（ai-zh -> zh-CN.ai，媒体库可识别）
+            normalize_subtitle_sidecars(out)
             # 媒体完整性校验：物理删除异常小的媒体文件（合并失败残留的半成品），
             # 必须在后台上传线程启动前做，否则两处 rglob 都会把半成品当正常文件上传。
             _MEDIA_CHECK = {'.mp4', '.mkv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.aac', '.ogg', '.opus', '.wav', '.ts'}

@@ -2333,14 +2333,35 @@ def quality_to_format(src=None):
     abmin = {'64k': 64, '128k': 128, '192k': 192, '320k': 320}.get(str(amin), 64)
     _no_da = '[acodec!=ec-3][acodec!=ac-3]' if no_dolby_audio else ''
     if not no_hires:
-        aparts.append('bestaudio[acodec=flac]' + _no_da + '/bestaudio[acodec^=mp4a]' + _no_da)
+        aparts.append('bestaudio[acodec=flac]' + _no_da)
+        aparts.append('bestaudio[acodec^=mp4a]' + _no_da)
     abitrate = {'hires': 0, '320k': 320, '192k': 192, '128k': 128, '64k': 64}.get(str(amax), 0)
     if abitrate:
         aparts.append(f'bestaudio[abr<={abitrate}][abr>={abmin}]' + _no_da)
     aparts.append(f'bestaudio[abr>={abmin}]' + _no_da)
     aparts.append('bestaudio' + _no_da)
-    asel = '/'.join(dict.fromkeys(aparts))
-    return f'{vsel}+{asel}/best'
+    aparts = list(dict.fromkeys(aparts))
+    # 关键：yt-dlp 中 + 优先级高于 /。"v1/v2+audio" 会让 v1 变成纯视频(无音轨)→没声音。
+    # 正确做法：每个视频候选都 + 一个音频组。yt-dlp 支持方括号字段里的列表，
+    # 这里用 bestaudio 单选择器作主音频（原版也是先定视频质量再配最佳音频），
+    # 并保留音频格式偏好作为音频侧的回退顺序。
+    # 构造：v1+bestaudio/v2+bestaudio/.../v1+audioPref/v2+audioPref/.../best
+    _ap_main = 'bestaudio' + _no_da
+    combos = []
+    # 第一轮：每个视频候选配最佳音频（保证有声音，优先级最高）
+    for vp in vparts:
+        combos.append(f'{vp}+{_ap_main}')
+    # 第二轮：每个视频候选配音频格式偏好（hires/mp4a 等）
+    for vp in vparts:
+        for ap in aparts:
+            if ap != _ap_main:
+                combos.append(f'{vp}+{ap}')
+    combos.append('best')
+    seen = set(); out = []
+    for c in combos:
+        if c not in seen:
+            seen.add(c); out.append(c)
+    return '/'.join(out)
 
 def normalize_source_url(src):
     """把源配置规范化为 yt-dlp 可识别的 URL（支持纯 mid / media_id / ss号 等输入）。"""

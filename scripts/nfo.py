@@ -215,6 +215,8 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
         f'  <showtitle>{_x(uploader)}</showtitle>',
         f'  <studio>{_x(uploader)}</studio>',
         f'  <aired>{_date(uploaded)}</aired>',
+        f'  <dateadded>{_x(uploaded)} 00:00:00</dateadded>',
+        f'  <originaltitle>{_x(title)}</originaltitle>',
         f'  <runtime>{duration // 60}</runtime>',
         f'  <plot>{_cdata(desc)}</plot>',
         '  <outline/>',
@@ -263,7 +265,7 @@ def episode_nfo(info, season=1, episode=1, cfg=None):
     return '\n'.join(lines) + '\n'
 
 
-def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='', cfg=None, uploader_face='', uploader_id='', rating='', view_count='', like_count='', total_seasons=None, total_episodes=None):
+def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='', cfg=None, uploader_face='', uploader_id='', rating='', view_count='', like_count='', total_seasons=None, total_episodes=None, bvid='', season_id='', media_id=''):
     """剧集总信息 tvshow.nfo"""
     cfg = cfg or {}
     lines = [
@@ -275,12 +277,20 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
         f'  <studio>{_x(_clean(uploader) or _clean(cfg.get("nfo_default_studio") or ""))}</studio>',
         f'  <year>{_x(str(uploaded)[:4])}</year>',
         f'  <premiered>{_date(uploaded)}</premiered>',
+        f'  <aired>{_date(uploaded)}</aired>',
+        f'  <dateadded>{_x(uploaded)} 00:00:00</dateadded>',
         f'  <plot>{_cdata(_clean(intro))}</plot>',
         '  <outline/>',
         '  <lockdata>true</lockdata>',
         f'  <status>{_x(cfg.get("nfo_default_tvshow_status") or "Continuing")}</status>',
     ]
-    _country = _clean(cfg.get('nfo_default_country') or '')
+    if bvid:
+        lines.append(f'  <uniqueid type="bilibili" default="true">{_x(bvid)}</uniqueid>')
+    if season_id:
+        lines.append(f'  <uniqueid type="bilibili_season">{_x(season_id)}</uniqueid>')
+    if media_id:
+        lines.append(f'  <uniqueid type="bilibili_media">{_x(media_id)}</uniqueid>')
+    _country = _clean(cfg.get('nfo_default_country') or '') or '中国'
     if _country:
         lines.append(f'  <country>{_x(_country)}</country>')
     _mpaa = _clean(cfg.get('nfo_default_mpaa') or '')
@@ -308,7 +318,7 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
     return '\n'.join(lines) + '\n'
 
 
-def season_nfo(show_name, season, intro, uploaded, cfg=None, rating='', total_episodes=None):
+def season_nfo(show_name, season, intro, uploaded, cfg=None, rating='', total_episodes=None, bvid='', season_id='', media_id=''):
     """季信息 season.nfo"""
     lines = [
         '<?xml version="1.0" encoding="utf-8" standalone="yes"?>',
@@ -318,6 +328,8 @@ def season_nfo(show_name, season, intro, uploaded, cfg=None, rating='', total_ep
         f'  <showtitle>{_x(_clean(show_name))}</showtitle>',
         f'  <year>{_x(str(uploaded)[:4])}</year>',
         f'  <premiered>{_date(uploaded)}</premiered>',
+        f'  <aired>{_date(uploaded)}</aired>',
+        f'  <dateadded>{_x(uploaded)} 00:00:00</dateadded>',
         f'  <plot>{_cdata(_clean(intro))}</plot>',
         '  <outline/>',
         '  <lockdata>true</lockdata>',
@@ -448,7 +460,7 @@ def write_series_nfos(series_root, src, infos, cfg=None):
         seasons.setdefault(season, []).append((jf, info, ep))
     show_root.mkdir(parents=True, exist_ok=True)
     (show_root / 'tvshow.nfo').write_text(
-        tvshow_nfo(show_name, uploader, intro, uploaded, poster, fanart, cfg, first.get('uploader_face') or '', str(first.get('uploader_id') or ''), first.get('rating_score') or '', first.get('view_count') or '', first.get('like_count') or '', total_seasons=len(seasons), total_episodes=len(entries)), encoding='utf-8')
+        tvshow_nfo(show_name, uploader, intro, uploaded, poster, fanart, cfg, first.get('uploader_face') or '', str(first.get('uploader_id') or ''), first.get('rating_score') or '', first.get('view_count') or '', first.get('like_count') or '', total_seasons=len(seasons), total_episodes=len(entries), bvid=str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or '')), encoding='utf-8')
     for season, eps in sorted(seasons.items()):
         sdir = eps[0][0].parent if use_season else series_root
         sdir.mkdir(parents=True, exist_ok=True)

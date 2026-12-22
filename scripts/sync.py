@@ -790,8 +790,15 @@ def fix_single_page_names(out, src=None):
             base = parts[0].strip()
             fmt = parts[1].strip() if len(parts) > 1 and parts[1].strip() else None
             if base in ('pubtime', 'fav_time'):
-                raw_date = str(info.get('upload_date') or '')
                 f = fmt or time_fmt
+                ts = info.get('timestamp')
+                if base == 'pubtime' and ts and ('%H' in f or '%M' in f or '%S' in f):
+                    try:
+                        import datetime as _d
+                        return _d.datetime.utcfromtimestamp(float(ts) + 28800).strftime(f)
+                    except Exception:
+                        pass
+                raw_date = str(info.get('upload_date') or '')
                 try:
                     import datetime as _d
                     return _d.datetime.strptime(raw_date, '%Y%m%d').strftime(f)
@@ -2204,6 +2211,10 @@ def template_to_ytdlp(tpl):
         fmt = parts[1].strip() if len(parts) > 1 and parts[1].strip() else None
         if base in ('pubtime', 'fav_time'):
             f = fmt or (SETTINGS.get('time_format') or '%Y%m%d%H%M%S')
+            if base == 'pubtime' and ('%H' in f or '%M' in f or '%S' in f):
+                # 原版 pubtime 用B站API的秒级pubdate(北京时间)；upload_date只有日期精度会补000000。
+                # yt-dlp timestamp 是Unix秒，+28800 转北京时间。
+                return f'%(timestamp+28800>{f})s'
             return f'%(upload_date>{f})s'
         return mapping.get(base, '')
     t = re.sub(r'\{\{([^}]+)\}\}', repl, tpl)
@@ -2265,31 +2276,33 @@ def quality_to_format(src=None):
                 out.append(m)
         return out or ['avc', 'hev', 'av01']
     codec_order = _codec_tokens(codec)
-    no_dolby = bool(_pick('no_dolby_video', default=False)) or bool(_pick('no_dolby_audio', default=False))
+    no_dolby_video = bool(_pick('no_dolby_video', default=False))
+    no_dolby_audio = bool(_pick('no_dolby_audio', default=False))
     no_hdr = bool(_pick('no_hdr', default=False))
     no_hires = bool(_pick('no_hires', default=False))
     # 视频选择器：按高度范围 + 编码优先级（yt-dlp 过滤器需分开写 [a][b]）
+    # 禁用HDR/杜比时，所有候选（含最终兜底）都必须带约束，否则会回退到HDR/杜比版本。
+    _vdr = ''
+    if no_hdr or no_dolby_video:
+        _vdr = '[dynamic_range=SDR]'  # SDR 同时排除了 HDR 与 Dolby Vision
     vparts = []
     for c in codec_order:
         base = f'bestvideo[height>={hmin}][height<={hmax}][vcodec^={c}]'
-        if no_hdr:
-            vparts.append(base + '[dynamic_range=SDR]')
-        vparts.append(base)
-    vparts.append(f'bestvideo[height>={hmin}][height<={hmax}]')
-    if no_hdr:
-        vparts.append(f'bestvideo[height>={hmin}][height<={hmax}][dynamic_range=SDR]')
-    vparts.append('bestvideo')
+        vparts.append(base + _vdr if _vdr else base)
+    vparts.append(f'bestvideo[height>={hmin}][height<={hmax}]' + _vdr if _vdr else f'bestvideo[height>={hmin}][height<={hmax}]')
+    vparts.append('bestvideo' + _vdr if _vdr else 'bestvideo')
     vsel = '/'.join(vparts)
     # 音频选择器
     aparts = []
     abmin = {'64k': 64, '128k': 128, '192k': 192, '320k': 320}.get(str(amin), 64)
+    _no_da = '[acodec!=ec-3][acodec!=ac-3]' if no_dolby_audio else ''
     if not no_hires:
-        aparts.append('bestaudio[acodec=flac]/bestaudio[acodec^=mp4a]')
+        aparts.append('bestaudio[acodec=flac]' + _no_da + '/bestaudio[acodec^=mp4a]' + _no_da)
     abitrate = {'hires': 0, '320k': 320, '192k': 192, '128k': 128, '64k': 64}.get(str(amax), 0)
     if abitrate:
-        aparts.append(f'bestaudio[abr<={abitrate}][abr>={abmin}]')
-    aparts.append(f'bestaudio[abr>={abmin}]')
-    aparts.append('bestaudio')
+        aparts.append(f'bestaudio[abr<={abitrate}][abr>={abmin}]' + _no_da)
+    aparts.append(f'bestaudio[abr>={abmin}]' + _no_da)
+    aparts.append('bestaudio' + _no_da)
     asel = '/'.join(dict.fromkeys(aparts))
     return f'{vsel}+{asel}/best'
 
@@ -2486,7 +2499,9 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
            '-f', fmt,
            '--download-archive', str(archive),
            '-o', str(out / out_tpl)]
-    if SETTINGS.get('enable_incremental_fetch', True) and is_list:
+    # 原版 collection 恒全量拉取(collection.rs:53-57)：合集顺序不严格，
+    # --break-on-existing 遇到已存在文件会提前停，漏掉排在后面的新视频。
+    if SETTINGS.get('enable_incremental_fetch', True) and is_list and _stype != 'collection':
         cmd += ['--break-on-existing']
     if is_list and platform == 'B站':
         try:
@@ -3539,11 +3554,23 @@ def _parallel_download(cmd, archive_path, platform, conc, timeout, src=None, ent
         except Exception:
             pass
         wcmd = worker_base + ['--download-archive', part_arch, u]
-        try:
-            rr = subprocess.run(wcmd, capture_output=True, text=True, timeout=timeout)
-            return (idx, key, vid, rr.returncode, part_arch, (rr.stderr or '')[-300:])
-        except Exception as e:
-            return (idx, key, vid, 1, part_arch, str(e))
+        # 原版 retry_failed_videos_once + 子任务重试：并行单视频失败重试2次(共3次)，
+        # 指数退避；识别风控错误后放慢重试。
+        _tries = 3
+        _err = ''
+        for _att in range(1, _tries + 1):
+            try:
+                rr = subprocess.run(wcmd, capture_output=True, text=True, timeout=timeout)
+                if rr.returncode == 0:
+                    return (idx, key, vid, 0, part_arch, '')
+                _err = (rr.stderr or '')[-300:]
+            except Exception as e:
+                _err = str(e)
+            if _att < _tries:
+                _risk = any(k in str(_err) for k in ('412', '风控', 'risk', '429', 'Too Many Requests', '-403', '-509'))
+                _wait = (30 if _risk else 3) * _att
+                time.sleep(min(_wait, 60))
+        return (idx, key, vid, 1, part_arch, _err)
 
     ok = 0
     with _TPE(max_workers=max(1, conc)) as ex:

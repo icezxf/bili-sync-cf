@@ -17,14 +17,14 @@ async function biliApi(path: string, cookie = ''): Promise<any> {
 }
 
 /** 根据类型 + ID/链接 解析源名称 */
-export async function resolveSourceName(type: string, rawId: string): Promise<string> {
+export async function resolveSourceName(type: string, rawId: string, cookie = ''): Promise<string> {
   const id = (rawId || '').trim();
   if (type === 'watch_later') return '稍后再看';
 
   if (type === 'submission') {
     const m = /space\.bilibili\.com\/(\d+)/.exec(id) || /^(\d+)$/.exec(id);
     if (!m) throw new Error('请输入UP主 mid 或空间链接（space.bilibili.com/xxx）');
-    const j = await biliApi(`/x/web-interface/card?mid=${m[1]}`);
+    const j = await biliApi(`/x/web-interface/card?mid=${m[1]}`, cookie);
     const name = j?.data?.card?.name;
     if (!name) throw new Error('未获取到UP主名称');
     return name;
@@ -33,7 +33,7 @@ export async function resolveSourceName(type: string, rawId: string): Promise<st
   if (type === 'favorite') {
     const m = /[?&](?:fid|media_id)=(\d+)/.exec(id) || /favlist\/(\d+)/.exec(id) || /^(\d+)$/.exec(id);
     if (!m) throw new Error('请输入收藏夹 media_id 或收藏夹链接');
-    const j = await biliApi(`/x/v3/fav/folder/info?media_id=${m[1]}`);
+    const j = await biliApi(`/x/v3/fav/folder/info?media_id=${m[1]}`, cookie);
     const title = j?.data?.title;
     if (!title) throw new Error('未获取到收藏夹名称');
     return title;
@@ -42,7 +42,7 @@ export async function resolveSourceName(type: string, rawId: string): Promise<st
   if (type === 'bangumi') {
     const m = /(?:ss|season_id=)(\d+)/i.exec(id) || /^(\d+)$/.exec(id);
     if (!m) throw new Error('请输入番剧 ss 号或番剧链接');
-    const j = await biliApi(`/pgc/view/web/season?season_id=${m[1]}`);
+    const j = await biliApi(`/pgc/view/web/season?season_id=${m[1]}`, cookie);
     const title = j?.result?.title || j?.data?.title;
     if (!title) throw new Error('未获取到番剧名称');
     return title;
@@ -63,7 +63,7 @@ export async function resolveSourceName(type: string, rawId: string): Promise<st
     const midM = /space\.bilibili\.com\/(\d+)/.exec(id) || /^(\d+)/.exec(id);
     const sidM = /[?&]sid=(\d+)/.exec(id) || /\/lists\/(\d+)/.exec(id) || /season_id=(\d+)/.exec(id);
     if (!midM || !sidM) throw new Error('合集请填带 mid 和 sid 的链接（如 space.bilibili.com/xxx/channel/collectiondetail?sid=xxx）');
-    const j = await biliApi(`/x/polymer/web-space/seasons_series_list?mid=${midM[1]}&page_num=1&page_size=100`);
+    const j = await biliApi(`/x/polymer/web-space/seasons_series_list?mid=${midM[1]}&page_num=1&page_size=100`, cookie);
     const lists = j?.data?.items_lists?.seasons_list || j?.data?.items_lists?.series_list || [];
     const found = lists.find((s: any) => String(s?.meta?.season_id) === sidM[1] || String(s?.meta?.series_id) === sidM[1]);
     if (found?.meta?.name) return found.meta.name;

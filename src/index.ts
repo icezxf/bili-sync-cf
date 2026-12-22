@@ -139,6 +139,25 @@ export default {
 
     // ===== API =====
     if (path.startsWith("/api/")) {
+      // 首次初始化检查（免鉴权）：是否已设置管理员密码
+      if (path === "/api/setup/check" && method === "GET") {
+        const row = await env.DB.prepare("SELECT value FROM settings WHERE key='admin_password'").first<{value:string}>();
+        const has = !!row && !!String(row.value || '').trim();
+        return json({ success: true, needs_setup: !has, has_password: has });
+      }
+      // 首次设置密码（免鉴权，但仅在从未设置过时允许；防止未登录篡改）
+      if (path === "/api/setup/password" && method === "POST") {
+        const row = await env.DB.prepare("SELECT value FROM settings WHERE key='admin_password'").first<{value:string}>();
+        if (row && String(row.value || '').trim()) return json({ success: false, error: '密码已设置，请登录后修改' }, 403);
+        try {
+          const body = await request.json() as any;
+          const pwd = String(body.password || '').trim();
+          if (pwd.length < 6) return json({ success: false, error: '密码至少6位' }, 400);
+          await env.DB.prepare("INSERT INTO settings(key,value,updated_at) VALUES('admin_password',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at")
+            .bind(JSON.stringify(pwd), now()).run();
+          return json({ success: true, message: '密码已设置，请登录' });
+        } catch (e: any) { return json({ success: false, error: String(e) }, 500); }
+      }
       // 登录接口免鉴权
       if (path === "/api/login" && method === "POST") {
         try {
@@ -327,7 +346,8 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const type = url.searchParams.get("type") || "";
     const rawId = url.searchParams.get("id") || "";
     try {
-      const name = await resolveSourceName(type, rawId);
+      const cookie = await getBiliCookie(env.DB);
+      const name = await resolveSourceName(type, rawId, cookie);
       return json({ success: true, name });
     } catch (e) {
       return json({ success: false, error: e instanceof Error ? e.message : String(e) });
@@ -482,13 +502,15 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
         }
         if (action === 'scan-deleted') {
           const v = body.scan_deleted_videos ? 1 : 0;
-          await db.prepare("UPDATE sources SET scan_deleted_videos=?,updated_at=? WHERE id=?").bind(v, now(), sid).run();
-          return json({ success: true, scan_deleted_videos: !!v, scan_deleted_videos_once: false, message: '设置已更新' });
+          // 互斥：开持续扫描时清掉 once（对齐原版 resolve_scan_deleted_modes）
+          await db.prepare("UPDATE sources SET scan_deleted_videos=?, scan_deleted_once=0, updated_at=? WHERE id=?").bind(v, now(), sid).run();
+          return json({ success: true, scan_deleted_videos: !!v, scan_deleted_once: false, message: '设置已更新' });
         }
         if (action === 'scan-deleted-once') {
           const v = body.scan_deleted_videos_once ? 1 : 0;
-          await db.prepare("UPDATE sources SET scan_deleted_once=?,updated_at=? WHERE id=?").bind(v, now(), sid).run();
-          return json({ success: true, scan_deleted_videos: false, scan_deleted_videos_once: !!v, message: '设置已更新' });
+          // 互斥：开 once 时清掉持续扫描
+          await db.prepare("UPDATE sources SET scan_deleted_once=?, scan_deleted_videos=0, updated_at=? WHERE id=?").bind(v, now(), sid).run();
+          return json({ success: true, scan_deleted_videos: false, scan_deleted_once: !!v, message: '设置已更新' });
         }
         if (action === 'selected-videos') {
           const arr = Array.isArray(body.selected_videos) ? body.selected_videos : [];
@@ -570,13 +592,13 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const boolCols = new Set(['enabled','scan_deleted_videos','scan_deleted_once','download_subtitle','download_danmaku','audio_only','flat_folder','ai_rename','season_structure','generate_image_post_video','audio_only_m4a_only','download_ai_subtitle','download_charge_videos','split_chapters_after_download','use_dynamic_api','collection_aggregate_enabled','download_all_seasons','ai_rename_enable_multi_page','ai_rename_enable_collection','ai_rename_enable_bangumi','ai_rename_rename_parent_dir']);
     // 未传字段用 schema 默认值（对齐 bili-sync-up），避免 undefined→0
     const defaults: Record<string, any> = {
-      enabled: 1, scan_deleted_videos: 1, scan_deleted_once: 0,
+      enabled: 1, scan_deleted_videos: 0, scan_deleted_once: 0,
       download_subtitle: 1, download_danmaku: 1, audio_only: 0, flat_folder: 0,
       ai_rename: 0, season_structure: 1, generate_image_post_video: 0, audio_only_m4a_only: 0,
       path: '', cloud_dir: '', property: {}, keyword_filters: '', blacklist_keywords: '', whitelist_keywords: '',
       min_duration: 0, max_duration: 0, ai_rename_prompt: '', ai_subtitle_language: 'zh-CN',
       published_after: '', published_before: '', subtitle_language: '', source_id: '',
-      download_ai_subtitle: 0, download_charge_videos: 0, split_chapters_after_download: 0, use_dynamic_api: 0,
+      download_ai_subtitle: 1, download_charge_videos: 1, split_chapters_after_download: 0, use_dynamic_api: 0,
       collection_aggregate_enabled: 0, download_all_seasons: 0, collection_type: 'season', cover: '',
       ai_rename_video_prompt: '', ai_rename_audio_prompt: '', filter_option: '', selected_seasons: '', selected_videos: '',
       ai_rename_enable_multi_page: 0, ai_rename_enable_collection: 0, ai_rename_enable_bangumi: 0, ai_rename_rename_parent_dir: 0,
@@ -585,7 +607,7 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       let v = body[c];
       if (v === undefined || v === null) v = defaults[c];
       if (boolCols.has(c)) v = v ? 1 : 0;
-      if (c === 'property') return JSON.stringify(v || {});
+      if (c === 'property') return typeof v === 'string' ? (v || '{}') : JSON.stringify(v || {});
       if (c === 'filter_option') return typeof v === 'string' ? v : JSON.stringify(v ?? null);
       if (typeof v === 'string') return v;
       if (typeof v === 'number') return v;
@@ -636,6 +658,8 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const id = path.split("/")[3];
     let src: any = null;
     try { src = await db.prepare("SELECT * FROM sources WHERE id=?").bind(id).first<any>(); } catch {}
+    // 源不存在时直接返回，绝不能构造 rel_dir 入队（否则会整目录删除云盘根/平台目录）
+    if (!src) return json({ success: true, message: "源不存在，无需删除" });
     try { await db.prepare("CREATE TABLE IF NOT EXISTS pending_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, video_key TEXT, title TEXT, created_at TEXT)").run(); } catch {}
     try { await db.prepare("CREATE TABLE IF NOT EXISTS pending_source_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, name TEXT, type TEXT, rel_dir TEXT, created_at TEXT)").run(); } catch {}
     try {
@@ -657,6 +681,10 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       if (vk) await db.prepare("INSERT INTO pending_deletions(video_key,title,created_at) VALUES(?,?,?)").bind(vk, r.title || "", now()).run();
     }
     try { await db.prepare("DELETE FROM danmaku_refresh WHERE source_id=?").bind(id).run(); } catch {}
+    // 清理该源的所有引用表残留，避免 pending_source_moves 继续迁移已删源目录
+    try { await db.prepare("DELETE FROM download_tasks WHERE source_id=?").bind(id).run(); } catch {}
+    try { await db.prepare("DELETE FROM ai_rename_history WHERE source_id=?").bind(id).run(); } catch {}
+    try { await db.prepare("DELETE FROM pending_source_moves WHERE source_id=?").bind(id).run(); } catch {}
     await db.prepare("DELETE FROM synced_items WHERE source_id=?").bind(id).run();
     await db.prepare("DELETE FROM sources WHERE id=?").bind(id).run();
     return json({ success: true, message: "源已删除，关联云盘文件（含元数据/封面）将在下次同步时清理并清理空目录" });
@@ -1043,9 +1071,13 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
     const what = body.what || "";
     let n = 0;
     if (what === "logs") {
-      await db.prepare("DELETE FROM sync_logs").run();
+      const r = await db.prepare("DELETE FROM sync_logs").run();
+      n = r.success ? (r.meta?.changes || 0) : 0;
     } else if (what === "jobs") {
-      await db.prepare("DELETE FROM sync_jobs").run();
+      // 只删终态任务，保留 pending/running（否则破坏 job_start/sync/report 状态回写）
+      const r = await db.prepare("DELETE FROM sync_jobs WHERE status NOT IN ('pending','running')").run();
+      n = r.success ? (r.meta?.changes || 0) : 0;
+      try { await db.prepare("DELETE FROM download_tasks WHERE status NOT IN ('pending','running')").run(); } catch {}
     } else if (what === "orphan_files") {
       // 清理 synced_items 里已无对应源的孤儿记录
       const r = await db.prepare("DELETE FROM synced_items WHERE source_id NOT IN (SELECT id FROM sources)").run();

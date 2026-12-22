@@ -110,6 +110,7 @@ export async function biliQrPoll(
           buvid4: cookies['buvid4'] || '',
           dedeuserid: cookies['DedeUserID'] || '',
           ac_time_value: data?.data?.ticket || cookies['ac_time_value'] || '',
+          dedeuserid_ck_md5: cookies['DedeUserID__ckMd5'] || cookies['DedeUserID_ckMd5'] || '',
         },
       };
     }

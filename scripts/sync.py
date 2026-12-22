@@ -32,6 +32,7 @@ SOURCES = json.load(open('sources.json'))
 
 LOG_LINES = []
 _DELETED_THIS_RUN = set()  # 本轮 scan_source_deleted 已删除的 bvid，防止 save_archive 用旧archive写回(resurrect)
+_SYNC_WRITE_FAILURES = [0]  # D1 写回失败计数，供 report 判定任务成败
 
 def log(msg):
     line = str(msg)
@@ -609,6 +610,16 @@ def process_pending_file_uploads(cloud):
             if not target or not fname:
                 d1_exec('DELETE FROM pending_file_uploads WHERE id=?', (r.get('id'),))
                 continue
+            # 新鲜度校验：若本轮已成功上传同名文件(cloud_files 的 created_at 比 pending 新)，
+            # 说明云盘上已是新内容，丢弃旧的 pending 内容，避免用上轮旧文件覆盖。
+            try:
+                _fresh = (d1_exec('SELECT created_at FROM cloud_files WHERE remote_path=? AND file_name=? ORDER BY created_at DESC LIMIT 1',
+                                  (target, fname)).get('result') or [{}])[0].get('results') or []
+                if _fresh and str(_fresh[0].get('created_at') or '') > str(r.get('created_at') or ''):
+                    d1_exec('DELETE FROM pending_file_uploads WHERE id=?', (r.get('id'),))
+                    continue
+            except Exception:
+                pass
             _b64field = str(r.get('content_b64') or '')
             _chunk_key = None
             if _b64field.startswith('CHUNKED:'):
@@ -775,6 +786,7 @@ def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_id
     # 批量 UPSERT：原来每视频 INSERT+UPDATE 两条写，合并成一条 ON CONFLICT DO UPDATE。
     # D1 单查询绑定参数上限100，每视频9个参数 → 每批10条。
     batch = []
+    _write_failed = [0]
     def _flush():
         if not batch:
             return
@@ -788,8 +800,9 @@ def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_id
                "WHERE synced_items.status!='deleted'")
         try:
             d1_exec(sql, params)
-        except Exception:
-            pass
+        except Exception as e:
+            _write_failed[0] += len(batch)
+            log(f'写回 synced_items 失败({len(batch)}条): {str(e)[:100]}')
     import re as _re_sav
     def _norm_sv(v):
         m = _re_sav.match(r'^(BV[0-9A-Za-z]{10})_p\d+$', str(v or ''))
@@ -816,6 +829,7 @@ def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_id
         if len(batch) >= 10:
             _flush(); batch = []
     _flush()
+    _SYNC_WRITE_FAILURES[0] += _write_failed[0]
     return n
 
 
@@ -1991,7 +2005,12 @@ _BILI_VIEW_CACHE = {}
 
 def _enrich_bili_info(info):
     """用 B站 view/tag API 补全 yt-dlp info 缺的元数据（失败忽略）。"""
+    import re as _re_ei
     bvid = str(info.get('id') or '')
+    # 多P id 是 BVxxx_pN，view API 只认纯BV，必须剥离
+    _m = _re_ei.match(r'^(BV[0-9A-Za-z]{10})_p\d+$', bvid)
+    if _m:
+        bvid = _m.group(1)
     d = {}
     if bvid.startswith('BV'):
         if bvid in _BILI_VIEW_CACHE:
@@ -5066,10 +5085,9 @@ def main():
                             _vk = next(iter(_dv))
                 if _vk and _vk in _task_vids:
                     with _up_lock:
-                        _st = _task_status_cache.get(_vk)
+                        # 每次都查D1实时状态：用户取消后必须立即生效，不能缓存旧状态
+                        _st = task_status_for(src, _vk)
                         _need_start = False
-                        if _st is None:
-                            _task_status_cache[_vk] = _st = task_status_for(src, _vk)
                         if _st != 'cancelled' and _vk not in _task_started:
                             _need_start = True
                             _task_started.add(_vk)
@@ -5347,6 +5365,10 @@ def main():
         refresh_danmaku_due(cloud)
     except Exception as _e:
         log(f'弹幕更新调度失败: {_e}')
+    # D1 写回失败必须反映为任务失败，否则 report 判 success 但账本缺失导致下轮重复下载
+    if _SYNC_WRITE_FAILURES[0]:
+        log(f'D1 写回失败 {_SYNC_WRITE_FAILURES[0]} 条，本轮标记为失败以确保重试')
+        stats['failed'] += _SYNC_WRITE_FAILURES[0]
     stats['logs'] = LOG_LINES
     json.dump(stats, open('sync_result.json', 'w'), ensure_ascii=False)
     log(f'完成: {stats}')

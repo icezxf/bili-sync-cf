@@ -418,7 +418,15 @@ def write_series_nfos(series_root, src, infos, cfg=None):
     if use_season and entries:
         try:
             import os as _os
-            show_root = Path(_os.path.commonpath([str(e[0].parent.parent) for e in entries]))
+            # 视频在 合集根/Season NN/ 时，tvshow.nfo 应在 合集根（parent.parent）；
+            # 视频直接在 合集根/ 时（无Season子目录），tvshow.nfo 就在 合集根（parent）。
+            _parents = []
+            for e in entries:
+                pp = e[0].parent
+                if re.search(r'Season\s*\d+', str(pp)):
+                    pp = pp.parent
+                _parents.append(str(pp))
+            show_root = Path(_os.path.commonpath(_parents))
         except Exception:
             show_root = series_root
     else:

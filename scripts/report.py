@@ -4,9 +4,20 @@ import json, os, urllib.request, urllib.error, time
 import concurrent.futures as _cf
 
 _outcome = os.environ.get('SYNC_OUTCOME', 'success')
-# sync 步骤被取消/失败时，即使有旧 sync_result.json 也强制 failed
+# sync 步骤被取消/失败时强制 failed，但保留 sync_result.json 的真实日志/错误供前端排障
 if _outcome not in ('success', ''):
-    result = {'uploaded': 0, 'failed': 1, 'error': f'sync步骤{_outcome}', 'message': '同步未完成', 'logs': []}
+    try:
+        _partial = json.load(open('sync_result.json')) if os.path.exists('sync_result.json') else {}
+    except Exception:
+        _partial = {}
+    _err = str(_partial.get('error') or '') or f'sync步骤{_outcome}'
+    result = {
+        'uploaded': _partial.get('uploaded', 0),
+        'failed': _partial.get('failed', 1) or 1,
+        'error': _err,
+        'message': '同步未完成',
+        'logs': _partial.get('logs', []),  # 保留崩溃前已写的日志
+    }
     status = 'failed'
 else:
     result = json.load(open('sync_result.json')) if os.path.exists('sync_result.json') else {'uploaded': 0, 'failed': 0, 'error': '', 'message': '本轮无启用的源或云盘未启用', 'logs': []}

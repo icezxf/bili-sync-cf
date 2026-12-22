@@ -5431,4 +5431,22 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception as _fatal:
+        import traceback as _tb
+        _msg = f'{type(_fatal).__name__}: {_fatal}'
+        print(f'[sync] 致命错误: {_msg}', flush=True)
+        try:
+            print(_tb.format_exc(), flush=True)
+        except Exception:
+            pass
+        # 崩溃时也写 result，让 report.py 能把真实错误和已收集日志回写前端
+        try:
+            LOG_LINES.append(f'致命错误: {_msg}')
+            json.dump({'uploaded': 0, 'failed': 1, 'error': _msg[:500],
+                       'logs': LOG_LINES[-200:]},
+                      open('sync_result.json', 'w'), ensure_ascii=False)
+        except Exception:
+            pass
+        raise

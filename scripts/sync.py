@@ -3208,7 +3208,8 @@ def _deepseek_web_chat(token, prompt, timeout=60):
 
 
 def ai_rename_videos(src, out):
-    """按 AI 重命名设置（ai_rename_enabled + 源 ai_rename）调用 OpenAI 兼容接口或 DeepSeek Web 给视频改名。"""
+    """按 AI 重命名设置调用 OpenAI 兼容接口或 DeepSeek Web 给视频改名。
+    对齐 bili-sync-up：按批(每批10)一次请求返回 JSON 数组，条数不符降级逐条。"""
     if not SETTINGS.get('ai_rename_enabled') or not src.get('ai_rename'):
         return
     if requests is None:
@@ -3243,23 +3244,13 @@ def ai_rename_videos(src, out):
         prompt_cfg = (src.get('ai_rename_video_prompt') or '').strip() or (src.get('ai_rename_prompt') or '').strip() or (SETTINGS.get('ai_video_prompt') or '').strip()
     import re
     from collections import Counter as _Counter
-    _jfs = list(out.rglob('*.info.json'))
-    _allow_multi = bool(src.get('ai_rename_enable_multi_page'))
-    _dir_n = _Counter(str(p.parent) for p in _jfs)
-    for jf in _jfs:
-        if not _allow_multi and _dir_n.get(str(jf.parent), 0) > 1:
-            continue
-        try:
-            info = json.loads(jf.read_text(encoding='utf-8'))
-        except Exception:
-            continue
+
+    def _context_of(jf, info):
         title = info.get('title') or ''
         uploader = info.get('uploader') or info.get('channel') or ''
         desc = (info.get('description') or '')[:800]
-        # 对齐 bili-sync-up AiRenameContext：补 BV号/时长/发布日期/清晰度/集数/类型/目录结构
         bvid = str(info.get('id') or '')
-        import re as _re_ai
-        _mp = _re_ai.match(r'^(BV[0-9A-Za-z]{10})_p(\d+)$', bvid)
+        _mp = re.match(r'^(BV[0-9A-Za-z]{10})_p(\d+)$', bvid)
         if _mp:
             bvid = _mp.group(1)
         dur = int(info.get('duration') or 0)
@@ -3270,69 +3261,49 @@ def ai_rename_videos(src, out):
         pidx = info.get('playlist_index')
         pg = info.get('page_count') or info.get('n_entries')
         is_multi = bool(_mp) or (isinstance(pg, int) and pg > 1)
-        kind = '多P' if is_multi else '单P'
-        ctx_lines = [
-            f'视频标题：{title}',
-            f'UP主：{uploader}',
-            f'简介：{desc}',
-        ]
-        if bvid.startswith('BV'): ctx_lines.append(f'BV号：{bvid}')
-        if dur_txt: ctx_lines.append(f'时长：{dur_txt}')
-        if pub: ctx_lines.append(f'发布日期：{pub}')
-        if res: ctx_lines.append(f'清晰度：{res}')
+        lines = [f'标题：{title}', f'UP主：{uploader}', f'简介：{desc}']
+        if bvid.startswith('BV'): lines.append(f'BV号：{bvid}')
+        if dur_txt: lines.append(f'时长：{dur_txt}')
+        if pub: lines.append(f'发布日期：{pub}')
+        if res: lines.append(f'清晰度：{res}')
         if is_multi:
-            ctx_lines.append(f'类型：{kind}')
-            if pidx: ctx_lines.append(f'当前分P：{pidx}')
-            if pg: ctx_lines.append(f'总分P数：{pg}')
-        user = (prompt_cfg + '\n\n' if prompt_cfg else '') + '\n'.join(ctx_lines) + (
-            '\n\n请生成一个新的视频文件名（不带扩展名），只返回 JSON 字符串数组，例如 ["新标题"]，不要解释。'
-            '\n注意：多P视频请保留分P序号（如 P01），番剧/合集请保留 S01E01 格式。')
-        if _hist:
-            _hist_txt = '\n\n此前的命名风格参考：\n' + '\n'.join(
-                (f"用户: {h.get('content')}" if h.get('role') == 'user' else f"助手: {h.get('content')}") for h in _hist)
-            user = user + _hist_txt
+            lines.append(f'类型：多P')
+            if pidx: lines.append(f'当前分P：{pidx}')
+        return '\n'.join(lines)
+
+    def _apply(jf, info, new_base):
+        """应用一个新名到文件组（一次成功改名）。"""
+        clean = re.sub(r'[\\/:*?"<>|\r\n]+', '_', str(new_base)).strip().strip('.')[:150]
+        old_base = jf.name[:-len('.info.json')]
+        if not clean or clean == old_base:
+            return False
+        info['title'] = clean
         try:
-            content = ''
-            if provider == 'deepseek_web':
-                content = _deepseek_web_chat(web_token, user, timeout=timeout)
-            else:
-                # 对齐 bili-sync-up AI_MAX_ATTEMPTS=3 + 退避(1.5/3s)
-                _msgs = [{'role': 'system', 'content': '你是文件命名助手，严格遵循之前的命名风格，只返回 JSON 数组，不要解释。'}]
-                for h in _hist:
-                    if h.get('role') in ('user', 'assistant'):
-                        _msgs.append({'role': h['role'], 'content': h.get('content') or ''})
-                _msgs.append({'role': 'user', 'content': user})
-                body = {
-                    'model': model,
-                    'messages': _msgs,
-                    'temperature': 0.1,
-                    'max_tokens': 300,
-                }
-                _last_err = ''
-                for _att in range(3):
+            for f in list(jf.parent.iterdir()):
+                if f.name == old_base or f.name.startswith(old_base + '.'):
                     try:
-                        r = requests.post(base_url + '/chat/completions', json=body,
-                                          headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
-                                          timeout=timeout)
-                        if r.status_code // 100 == 2:
-                            content = (((r.json() or {}).get('choices') or [{}])[0].get('message') or {}).get('content') or ''
-                            if content:
-                                break
-                            _last_err = '返回内容为空'
-                        else:
-                            _last_err = f'HTTP {r.status_code} {r.text[:80]}'
-                            if r.status_code in (400, 401, 403, 404):
-                                break  # 参数/鉴权错误不重试
-                    except Exception as _re:
-                        _last_err = str(_re)[:80]
-                    if _att < 2:
-                        time.sleep(1.5 * (_att + 1))
-                if not content:
-                    log(f'AI重命名失败(重试3次): {_last_err}')
-                    continue
+                        f.rename(f.with_name(clean + f.name[len(old_base):]))
+                    except Exception:
+                        pass
+            (jf.parent / (clean + '.info.json')).write_text(json.dumps(info, ensure_ascii=False), encoding='utf-8')
+            _rpd = src.get('ai_rename_rename_parent_dir')
+            _rpd_on = SETTINGS.get('ai_rename_parent_dir') if _rpd is None else bool(_rpd)
+            if _rpd_on and jf.parent != out:
+                try:
+                    _np = jf.parent.with_name(clean)
+                    if not _np.exists():
+                        jf.parent.rename(_np)
+                except Exception:
+                    pass
+            _ai_history_add(_sid, 'user', '为文件生成命名')
+            _ai_history_add(_sid, 'assistant', clean)
+            log(f'AI重命名: {old_base[:30]} -> {clean[:40]}')
+            return True
         except Exception as e:
-            log(f'AI重命名失败: {e}')
-            continue
+            log(f'AI重命名文件失败: {e}')
+            return False
+
+    def _parse_names(content):
         names = []
         try:
             v = json.loads(content)
@@ -3350,38 +3321,82 @@ def ai_rename_videos(src, out):
                 except Exception:
                     pass
             if not names and content.strip():
-                names = [content.strip().splitlines()[0]]
-        if not names:
-            log('AI重命名失败: 无法解析返回')
-            continue
-        new_base = re.sub(r'[\\/:*?"<>|\r\n]+', '_', names[0]).strip().strip('.')[:150]
-        if not new_base:
-            continue
-        old_base = jf.name[:-len('.info.json')]
-        if new_base == old_base:
-            continue
-        info['title'] = new_base
-        try:
-            for f in list(jf.parent.iterdir()):
-                if f.name == old_base or f.name.startswith(old_base + '.'):
-                    f.rename(f.with_name(new_base + f.name[len(old_base):]))
-            (jf.parent / (new_base + '.info.json')).write_text(json.dumps(info, ensure_ascii=False), encoding='utf-8')
-            _rpd = src.get('ai_rename_rename_parent_dir')
-            _rpd_on = SETTINGS.get('ai_rename_parent_dir') if _rpd is None else bool(_rpd)
-            if _rpd_on and jf.parent != out:
+                names = [x.strip() for x in content.strip().splitlines() if x.strip()]
+        return names
+
+    def _call_api(user, want_n):
+        """一次请求返回 want_n 个名字。返回 list[str] 或 None。"""
+        content = ''
+        if provider == 'deepseek_web':
+            content = _deepseek_web_chat(web_token, user, timeout=timeout)
+        else:
+            _msgs = [{'role': 'system', 'content': '你是文件命名助手。为输入的每个视频生成一个新文件名（不带扩展名），严格按输入顺序返回 JSON 字符串数组，数量必须与输入一致，只返回数组不要解释。'}]
+            for h in _hist:
+                if h.get('role') in ('user', 'assistant'):
+                    _msgs.append({'role': h['role'], 'content': h.get('content') or ''})
+            _msgs.append({'role': 'user', 'content': user})
+            body = {'model': model, 'messages': _msgs, 'temperature': 0.1, 'max_tokens': min(300 * want_n, 4096)}
+            _last_err = ''
+            for _att in range(3):
                 try:
-                    _np = jf.parent.with_name(new_base)
-                    if not _np.exists():
-                        jf.parent.rename(_np)
-                except Exception:
-                    pass
-            _ai_history_add(_sid, 'user', '为1个文件生成命名')
-            _ai_history_add(_sid, 'assistant', new_base)
-            log(f'AI重命名: {old_base[:30]} -> {new_base[:40]}')
-        except Exception as e:
-            log(f'AI重命名文件失败: {e}')
+                    r = requests.post(base_url + '/chat/completions', json=body,
+                                      headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
+                                      timeout=timeout)
+                    if r.status_code // 100 == 2:
+                        content = (((r.json() or {}).get('choices') or [{}])[0].get('message') or {}).get('content') or ''
+                        if content:
+                            break
+                        _last_err = '返回内容为空'
+                    else:
+                        _last_err = f'HTTP {r.status_code} {r.text[:80]}'
+                        if r.status_code in (400, 401, 403, 404):
+                            break
+                except Exception as _re:
+                    _last_err = str(_re)[:80]
+                if _att < 2:
+                    time.sleep(1.5 * (_att + 1))
+            if not content:
+                log(f'AI重命名失败(重试3次): {_last_err}')
+                return None
+        return _parse_names(content)
 
-
+    # 收集待处理项
+    _jfs = list(out.rglob('*.info.json'))
+    _allow_multi = bool(src.get('ai_rename_enable_multi_page'))
+    _dir_n = _Counter(str(p.parent) for p in _jfs)
+    items = []
+    for jf in _jfs:
+        if not _allow_multi and _dir_n.get(str(jf.parent), 0) > 1:
+            continue
+        try:
+            info = json.loads(jf.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        items.append((jf, info))
+    if not items:
+        return
+    # 按批(每批10)批量改名
+    _BATCH = 10
+    for _bi in range(0, len(items), _BATCH):
+        chunk = items[_bi:_bi + _BATCH]
+        contexts = [_context_of(jf, info) for jf, info in chunk]
+        numbered = '\n\n'.join(f'【第{i}个】\n{c}' for i, c in enumerate(contexts, 1))
+        user = (prompt_cfg + '\n\n' if prompt_cfg else '') + numbered + (
+            f'\n\n请按输入顺序为这 {len(chunk)} 个视频各生成一个新文件名（不带扩展名），'
+            f'严格返回 JSON 字符串数组，数量必须正好 {len(chunk)} 个，一一对应，只返回数组不要解释。'
+            '\n注意：多P保留分P序号（如 P01），番剧/合集保留 S01E01 格式。')
+        names = _call_api(user, len(chunk))
+        if names and len(names) == len(chunk):
+            for (jf, info), nm in zip(chunk, names):
+                _apply(jf, info, nm)
+        else:
+            # 返回条数不符/失败 → 降级逐条（对齐原版失败降级语义）
+            log(f'AI批量返回条数不符(期望{len(chunk)}，实得{len(names) if names else 0})，降级逐条')
+            for jf, info in chunk:
+                one = _call_api((prompt_cfg + '\n\n' if prompt_cfg else '') + _context_of(jf, info) +
+                                '\n\n请生成一个新文件名（不带扩展名），只返回 JSON 字符串数组 ["新标题"]。', 1)
+                if one:
+                    _apply(jf, info, one[0])
 # ==================== 推送通知（对齐 bili-sync-up） ====================
 import datetime as _dt
 
@@ -3579,12 +3594,43 @@ def send_notification(title, content, event='cloud_changes'):
             elif wf == 'custom':
                 if not (isinstance(cust, str) and cust.strip()):
                     log('通知: Webhook custom 格式但未配置自定义 Body'); return
-                body = cust.replace('{{title}}', title).replace('{{content}}', content).replace('{{event}}', event)
+                import urllib.parse as _up
+                # 对齐 bili-sync-up：6个payload变量 + x_json/x_urlencoded + JSON内标量插值
+                _vars = {
+                    'source': payload['source'], 'title': title, 'content': content,
+                    'channel': 'webhook', 'event': event, 'sent_at': sent_at,
+                }
+                def _render(tpl):
+                    out = tpl
+                    for _k, _v in _vars.items():
+                        out = out.replace('{{' + _k + '}}', str(_v))
+                    out = out.replace('{{x_json}}', json.dumps(payload, ensure_ascii=False))
+                    out = out.replace('{{x_urlencoded}}', _up.quote(str(content), safe=''))
+                    return out
+                # JSON 模板：逐标量插值保持结构；否则纯文本替换
+                _trimmed = cust.strip()
+                if _trimmed.startswith('{') or _trimmed.startswith('['):
+                    try:
+                        _jo = json.loads(_trimmed)
+                        def _deep(o):
+                            if isinstance(o, str): return _render(o)
+                            if isinstance(o, list): return [_deep(x) for x in o]
+                            if isinstance(o, dict): return {k: _deep(v) for k, v in o.items()}
+                            return o
+                        body = json.dumps(_deep(_jo), ensure_ascii=False)
+                    except Exception:
+                        body = _render(cust)
+                else:
+                    body = _render(cust)
                 r = _notify_post(url, data=body.encode('utf-8'), headers=headers, accept=_accept)
             elif wf == 'synology_chat':
                 import urllib.parse as _up
                 txt = (syn if isinstance(syn, str) and syn.strip() else (title + '\n\n' + content))
                 txt = txt.replace('{{title}}', title).replace('{{content}}', content).replace('{{event}}', event)
+                txt = txt.replace('{{source}}', payload['source']).replace('{{channel}}', 'webhook').replace('{{sent_at}}', sent_at)
+                # Synology Chat 纯文本化：去 Markdown 标记
+                txt = re.sub(r'\*\*([^*]+)\*\*', r'\1', txt)
+                txt = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', r'\1 (\2)', txt)
                 syn_payload = json.dumps({'text': txt, 'username': 'bili-sync'}, ensure_ascii=False)
                 form = _up.urlencode({'payload': syn_payload}).encode('utf-8')
                 headers2 = dict(headers)

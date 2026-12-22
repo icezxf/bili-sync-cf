@@ -31,6 +31,7 @@ SETTINGS = {r['key']: _parse(r['value']) for r in json.load(open('settings.json'
 SOURCES = json.load(open('sources.json'))
 
 LOG_LINES = []
+_DELETED_THIS_RUN = set()  # 本轮 scan_source_deleted 已删除的 bvid，防止 save_archive 用旧archive写回(resurrect)
 
 def log(msg):
     line = str(msg)
@@ -477,14 +478,16 @@ _DOWNLOAD_TASKS_TABLE_READY = False
 
 
 def _current_job_id():
-    if _JOB_ID_CACHE.get('done'):
+    if _JOB_ID_CACHE.get('id') is not None:
         return _JOB_ID_CACHE.get('id')
-    _JOB_ID_CACHE['done'] = True
+    # 不永久缓存 None：首次调用可能因job_start与sync的竞态拿不到running job，
+    # 之后应重试，否则 job_id=NULL 导致所有任务UPDATE落空。
     try:
         rows = (d1_exec("SELECT id FROM sync_jobs WHERE status='running' ORDER BY id DESC LIMIT 1").get('result') or [{}])[0].get('results') or []
-        _JOB_ID_CACHE['id'] = rows[0].get('id') if rows else None
+        if rows:
+            _JOB_ID_CACHE['id'] = rows[0].get('id')
     except Exception:
-        _JOB_ID_CACHE['id'] = None
+        pass
     return _JOB_ID_CACHE.get('id')
 
 
@@ -792,6 +795,7 @@ def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_id
         m = _re_sav.match(r'^(BV[0-9A-Za-z]{10})_p\d+$', str(v or ''))
         return m.group(1) if m else str(v or '')
     _excl_norm = {_norm_sv(x) for x in (exclude_ids or [])}
+    _excl_norm |= _DELETED_THIS_RUN  # 排除本轮已下架删除的视频，防止用旧archive写回
     for line in Path(archive_path).read_text(encoding='utf-8').splitlines():
         key = line.strip()
         if not key:
@@ -1681,6 +1685,11 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
             deleted += len(fids)
             log(f'删除源侧已下架视频(整目录): {title} -> {len(video_dirs)}个目录/{len(fids)}个文件')
         _del_sync_ids.append(row_id)
+        # 记录被删 bvid：save_archive 重放旧archive时必须排除，否则下架视频被写回(resurrect)
+        try:
+            _DELETED_THIS_RUN.add(_norm_bv(str(key or '').split()[-1]))
+        except Exception:
+            pass
     # 整目录删：解析目录 fileId，用 batchTrash 删整个目录（递归，连 D1 未登记的文件一起删）
     # 目录级删除前提：目录里没有属于别的视频的文件（避免共享目录/扁平目录误删）
     _to_del_vids = set()
@@ -4586,8 +4595,9 @@ def main():
         except Exception as _e:
             log(f'处理弹幕刷新请求失败: {_e}')
 
-    _th_startup = _thr_su.Thread(target=_bg_startup_cleanups, daemon=True)
-    _th_startup.start()
+    # 用户主动的删除/迁移请求必须同步处理完再开始源同步：
+    # 后台并发会在源上传同名文件时整目录删除，抹掉刚上传的内容（2026-12-22 审计）。
+    _bg_startup_cleanups()
 
     _start_t = time.time()
     _new_videos = 0
@@ -4813,10 +4823,26 @@ def main():
                 log(f'多P命名/目录后处理失败: {_e}')
             # AI重命名（源级 ai_rename + 全局 ai_rename_enabled）
             ai_rename_videos(src, out)
+            # 媒体完整性校验：物理删除异常小的媒体文件（合并失败残留的半成品），
+            # 必须在后台上传线程启动前做，否则两处 rglob 都会把半成品当正常文件上传。
+            _MEDIA_CHECK = {'.mp4', '.mkv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.aac', '.ogg', '.opus', '.wav', '.ts'}
+            for _bad in [f for f in out.rglob('*') if f.is_file() and f.suffix.lower() in _MEDIA_CHECK and f.stat().st_size < 10240]:
+                log(f'媒体文件异常小({_bad.stat().st_size}B)，跳过上传: {_bad.name}')
+                try:
+                    _bad.unlink()
+                except Exception:
+                    pass
             # 提前算云盘目录（供后台上传用；后面还会再算一次，值相同）
             sub_dir = _source_rel_dir(src, platform)
             rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
             # 后台线程：媒体文件立刻上传，与 NFO/封面/弹幕生成并行（上传 42s ∥ 后处理 24s）
+            # 上传前先等下架扫描完成：扫描删除会整目录删云盘文件，
+            # 若与后台上传并行会抹掉刚上传的新文件（2026-12-22 审计）。
+            if _scan_thread is not None:
+                try:
+                    _scan_thread.join()
+                except Exception:
+                    pass
             _bg_media_thread = None
             # 仅非剧集源启用（剧集源的目录封面判断依赖媒体文件存在）
             _bg_series = True
@@ -4978,15 +5004,7 @@ def main():
                     pass
             # 所有 info.json 读取完毕，清理 yt-dlp 中间产物（对齐原版只上传最终文件）
             _clean_intermediate_sidecars(out)
-            downloaded = [f for f in out.rglob('*') if f.is_file()]  # 重新收集最终文件
-            # 媒体完整性校验（对齐原版 validate_media_file）：跳过空的/异常小的媒体文件，
-            # 避免 yt-dlp 合并失败留下的半成品被当正常文件上传。
-            _MEDIA_CHECK = {'.mp4', '.mkv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.aac', '.ogg', '.opus', '.wav', '.ts'}
-            _bad_media = [f for f in downloaded if f.suffix.lower() in _MEDIA_CHECK and f.stat().st_size < 10240]
-            if _bad_media:
-                for _bm in _bad_media:
-                    log(f'媒体文件异常小({_bm.stat().st_size}B)，跳过上传: {_bm.name}')
-                downloaded = [f for f in downloaded if f not in _bad_media]
+            downloaded = [f for f in out.rglob('*') if f.is_file()]  # 重新收集最终文件（异常媒体已在前面物理删除）
             try:
                 _set_job_progress(f'上传: {src.get("name") or ""}')
             except Exception:
@@ -5322,10 +5340,6 @@ def main():
             stats['videos'].extend(_ls.get('videos', []))
             stats['video_titles'].extend(_ls.get('video_titles', []))
 
-    try:
-        _th_startup.join()
-    except Exception:
-        pass
     stats['uploaded'] += _su_state.get('uploaded', 0)
     stats['deleted'] += _su_state.get('deleted', 0)
     _run_auto_cleanups()

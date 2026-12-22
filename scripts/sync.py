@@ -3389,8 +3389,10 @@ def _parallel_download(cmd, archive_path, platform, conc, timeout, src=None, ent
                 entries.append((key, vid))
             log(f'并发下载: B站API枚举 {len(entries)} 条')
             if not entries:
-                log('并发下载: 枚举无条目，回退普通下载')
-                return (False, 0)
+                # API 枚举成功但为空 = 该源确实没有可同步视频（如收藏夹被B站过滤）
+                # 不应回退 yt-dlp：yt-dlp 对收藏夹里的合集条目(非BV)会 KeyError('bvid') 崩溃
+                log('并发下载: 枚举无条目，本源无可同步视频，正常结束')
+                return (True, 0)
         else:
             enum += ['--print', '%(extractor_key)s\t%(id)s', url]
             log('并发下载: 枚举播放列表...')

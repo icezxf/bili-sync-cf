@@ -4370,7 +4370,7 @@ def main():
             ('清理多余封面', lambda: _clean_legacy_extra_covers(cloud), 'deleted'),
             ('重传待上传文件', lambda: process_pending_file_uploads(cloud), 'uploaded'),
         ]
-        for _nm, _kd, _fn in _jobs:
+        for _nm, _fn, _kd in _jobs:
             try:
                 _n = _fn() or 0
             except Exception as _e:

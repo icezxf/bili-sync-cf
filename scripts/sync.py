@@ -3767,7 +3767,7 @@ def _clean_wrong_series_metadata(cloud):
     真正的季级 NFO 应位于季/合集根目录；单视频目录只应有 movie.nfo(xxx.nfo)。
     """
     try:
-        rows = (d1_exec("SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE file_name IN ('season.nfo','tvshow.nfo')").get('result') or [{}])[0].get('results') or []
+        rows = (d1_exec("SELECT id,remote_file_id,remote_path,file_name,source_id FROM cloud_files WHERE file_name IN ('season.nfo','tvshow.nfo')").get('result') or [{}])[0].get('results') or []
     except Exception:
         return 0
     if not rows:
@@ -4355,7 +4355,13 @@ def main():
                 _su_d += _mm
         except Exception as _e:
             log(f'处理源目录迁移失败: {_e}')
-        _clean_jobs = [
+        _su_state['uploaded'] = _su_u
+        _su_state['deleted'] = _su_d
+
+    def _run_auto_cleanups():
+        # 自动清理必须在所有源上传完成后执行：这些清理会扫全盘删“疑似残留”，
+        # 与上传并发时会把刚上传的季级NFO/封面误判为残留删除（2026-12-22 实测事故）。
+        _jobs = [
             ('清理孤立云盘文件', lambda: process_orphan_cloud_files(cloud), 'deleted'),
             ('清理0字节云盘文件', lambda: _clean_zero_byte_cloud_files(cloud), 'deleted'),
             ('清理错误季级NFO', lambda: _clean_wrong_series_metadata(cloud), 'deleted'),
@@ -4364,28 +4370,20 @@ def main():
             ('清理多余封面', lambda: _clean_legacy_extra_covers(cloud), 'deleted'),
             ('重传待上传文件', lambda: process_pending_file_uploads(cloud), 'uploaded'),
         ]
-        try:
-            from concurrent.futures import ThreadPoolExecutor as _TPE2
-            with _TPE2(max_workers=6) as _ex2:
-                _futs2 = [(_nm, _kd, _ex2.submit(_fn)) for _nm, _fn, _kd in _clean_jobs]
-                for _nm, _kd, _f2 in _futs2:
-                    try:
-                        _n2 = _f2.result() or 0
-                    except Exception as _e:
-                        log(f'{_nm}失败: {_e}')
-                        _n2 = 0
-                    if _kd == 'uploaded':
-                        _su_u += _n2
-                    else:
-                        _su_d += _n2
-        except Exception as _e:
-            log(f'并行清理失败: {_e}')
+        for _nm, _kd, _fn in _jobs:
+            try:
+                _n = _fn() or 0
+            except Exception as _e:
+                log(f'{_nm}失败: {_e}')
+                _n = 0
+            if _kd == 'uploaded':
+                stats['uploaded'] += _n
+            else:
+                stats['deleted'] += _n
         try:
             process_pending_danmaku(cloud)
         except Exception as _e:
             log(f'处理弹幕刷新请求失败: {_e}')
-        _su_state['uploaded'] = _su_u
-        _su_state['deleted'] = _su_d
 
     _th_startup = _thr_su.Thread(target=_bg_startup_cleanups, daemon=True)
     _th_startup.start()
@@ -5105,6 +5103,7 @@ def main():
         pass
     stats['uploaded'] += _su_state.get('uploaded', 0)
     stats['deleted'] += _su_state.get('deleted', 0)
+    _run_auto_cleanups()
     try:
         refresh_danmaku_due(cloud)
     except Exception as _e:

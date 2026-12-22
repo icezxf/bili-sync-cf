@@ -2477,6 +2477,106 @@ def quality_to_format(src=None):
             seen.add(c); out.append(c)
     return '/'.join(out)
 
+def download_subtitles_api(info, out_base, src=None):
+    """对齐 bili-sync-up：用 B站 WBI API 下载字幕，生成 SRT sidecar。
+    返回 (生成文件列表, pending_ai)。out_base 是不带扩展名的媒体基础路径(Path)。
+    """
+    import subtitle as _sub
+    created = []
+    bvid = str(info.get('id') or '')
+    import re as _re_sa
+    _m = _re_sa.match(r'^(BV[0-9A-Za-z]{10})_p(\d+)$', bvid)
+    if _m:
+        bvid = _m.group(1)
+    if not bvid.startswith('BV'):
+        return created, False
+    # 1) 拿 aid/cid：优先 info.json，否则 view API
+    aid = info.get('aid') or info.get('__aid')
+    cid = info.get('cid')
+    if not aid or not cid:
+        try:
+            vj = _bili_http_get(f'https://api.bilibili.com/x/web-interface/view?bvid={bvid}', timeout=20).json()
+            vd = vj.get('data') or {}
+            aid = aid or vd.get('aid')
+            pages = vd.get('pages') or []
+            if not cid and pages:
+                # 多P：取信息里的分P序号
+                try:
+                    pidx = int(_m.group(2)) if _m else int(info.get('playlist_index') or 1)
+                except Exception:
+                    pidx = 1
+                cid = pages[min(max(pidx, 1), len(pages)) - 1].get('cid')
+        except Exception:
+            pass
+    if not cid:
+        return created, False
+    # 2) WBI 字幕列表 API
+    try:
+        params = {'cid': str(cid), 'aid': str(aid or '')}
+        if bvid.startswith('BV'):
+            params['bvid'] = bvid
+        url = _wbi_signed_url('/x/player/wbi/v2', params)
+        j = _bili_http_get(url, timeout=30).json()
+        if j.get('code') != 0:
+            return created, False
+        d = j.get('data') or {}
+    except Exception:
+        return created, False
+    login_required = bool(d.get('need_login_subtitle'))
+    sub_data = d.get('subtitle')
+    if not sub_data:
+        return created, (login_required and bool((src or {}).get('download_ai_subtitle')))
+    raw = sub_data.get('subtitles') or []
+    if not isinstance(raw, list):
+        return created, False
+    # 3) 选轨
+    dl_ai = bool((src or {}).get('download_ai_subtitle', SETTINGS.get('download_ai_subtitle', True)))
+    ai_lang = str((src or {}).get('ai_subtitle_language') or SETTINGS.get('ai_subtitle_language') or 'zh-CN')
+    selected = _sub.select_subtitles(raw, download_ai=dl_ai, ai_language=ai_lang)
+    pending_ai = login_required and dl_ai and not any(x[2] for x in selected)
+    # 4) 下载每轨 body + 生成 SRT
+    def _http_text(u):
+        return _bili_http_get(u, timeout=30).text
+    bodies = []
+    for lan, url, is_ai in selected:
+        body = _sub.fetch_subtitle_json(_http_text, url)
+        if body is None:
+            continue
+        cues = _sub.body_to_cues(body)
+        if not cues:
+            continue
+        bodies.append((lan, is_ai, cues))
+    # 5) 双语合并（配置 primary+secondary）
+    pair = _sub.parse_bilingual_pair(ai_lang)
+    if pair and len(bodies) >= 2:
+        pri, sec = pair
+        def pick(lang):
+            for _lan, _is_ai, _cues in bodies:
+                if _sub.language_matches(_lan, lang):
+                    return _cues
+            return None
+        pc, sc = pick(pri), pick(sec)
+        if pc and sc:
+            merged = _sub.merge_bilingual(pc, sc, sec)
+            if merged:
+                from pathlib import Path as _P
+                bipath = _P(str(out_base)).with_suffix('.zh-CN.bilingual.srt')
+                try:
+                    bipath.write_text(merged, encoding='utf-8')
+                    created.append(bipath)
+                except Exception:
+                    pass
+    # 6) 单轨写盘
+    for lan, is_ai, cues in bodies:
+        try:
+            sp = _sub.sidecar_path(out_base, lan, is_ai)
+            sp.write_text(_sub.render_srt(cues), encoding='utf-8')
+            created.append(sp)
+        except Exception:
+            pass
+    return created, pending_ai
+
+
 def normalize_source_url(src):
     """把源配置规范化为 yt-dlp 可识别的 URL（支持纯 mid / media_id / ss号 等输入）。"""
     url = (src.get('source_id') or '').strip()
@@ -2774,7 +2874,11 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
         sub_lang = (src.get('ai_subtitle_language') or '').strip() or 'zh-CN'
         if 'ai-zh' not in sub_lang:
             sub_lang = 'ai-zh,' + sub_lang
-    if src.get('download_subtitle', 1) or src.get('download_ai_subtitle'):
+    # B站字幕改由 API 精确处理（AI/人工/双语/命名），yt-dlp 不再下载B站字幕；
+    # 其它平台(YouTube等)仍走 yt-dlp 字幕。
+    _bili_platform = platform == 'B站' and src.get('type') in (
+        'submission', 'favorite', 'watch_later', 'collection', 'bangumi', 'pugv', 'manga')
+    if (src.get('download_subtitle', 1) or src.get('download_ai_subtitle')) and not _bili_platform:
         cmd += ['--write-subs', '--write-auto-subs']
         if sub_lang:
             cmd += ['--sub-langs', sub_lang]
@@ -5017,6 +5121,24 @@ def main():
                             log(f'弹幕: {title[:20]} P{cur_page} {data["count"]}条')
                 except Exception as e:
                     log(f'弹幕下载失败: {e}')
+            # B站字幕：对齐 bili-sync-up 用 WBI API 下载(AI/人工/双语/命名)
+            if platform == 'B站' and (src.get('download_subtitle', 1) or src.get('download_ai_subtitle')):
+                try:
+                    for jf in out.rglob('*.info.json'):
+                        try:
+                            info = json.loads(jf.read_text(encoding='utf-8'))
+                        except Exception:
+                            continue
+                        if src.get('audio_only'):
+                            continue  # 原版 audio_only 不生成字幕
+                        out_base = jf.with_name(jf.name[:-len('.info.json')])
+                        created, pending = download_subtitles_api(info, out_base, src)
+                        for _sf in created:
+                            log(f'字幕: {_sf.name}')
+                        if pending:
+                            log(f'字幕 AI 轨需登录（need_login_subtitle）: {info.get("title", "")[:20]}')
+                except Exception as e:
+                    log(f'字幕下载失败: {e}')
             # 等后台上传线程结束（避免与后续清理/重试冲突）
             if _bg_media_thread is not None:
                 try:

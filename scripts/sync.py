@@ -771,8 +771,8 @@ def fix_single_page_names(out):
     """单P视频的 yt-dlp 命名会得到 PNA.<title>（playlist_index=NA），
     对齐 bili-sync-up：单P应该用 page_name 模板重命名（含 time_format 日期格式）。"""
     import re
-    tpl = (SETTINGS.get('page_name') or '{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}').strip()
-    time_fmt = SETTINGS.get('time_format') or '%Y-%m-%d'
+    tpl = (SETTINGS.get('page_name') or '{{pubtime}}-{{bvid}}').strip()
+    time_fmt = SETTINGS.get('time_format') or '%Y%m%d%H%M%S'
     for jf in list(out.rglob('*.info.json')):
         try:
             info = json.loads(jf.read_text(encoding='utf-8'))
@@ -2141,7 +2141,7 @@ def template_to_ytdlp(tpl):
         base = parts[0].strip()
         fmt = parts[1].strip() if len(parts) > 1 and parts[1].strip() else None
         if base in ('pubtime', 'fav_time'):
-            f = fmt or (SETTINGS.get('time_format') or '%Y-%m-%d')
+            f = fmt or (SETTINGS.get('time_format') or '%Y%m%d%H%M%S')
             return f'%(upload_date>{f})s'
         return mapping.get(base, '')
     t = re.sub(r'\{\{([^}]+)\}\}', repl, tpl)
@@ -2383,13 +2383,13 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     # 增量：从 D1 加载已同步 ID 生成 archive 文件
     archive = load_archive_from_d1(src['id'])
     # 命名模板对齐 bili-sync-up：文件夹=video_name，文件名=page_name
-    video_tpl = (SETTINGS.get('video_name') or '{{upper_name}}/{{title}}').strip()
-    page_tpl = (SETTINGS.get('page_name') or '{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}').strip()
+    video_tpl = (SETTINGS.get('video_name') or '{{upper_name}}').strip()
+    page_tpl = (SETTINGS.get('page_name') or '{{pubtime}}-{{bvid}}').strip()
     _stype = src.get('type')
     if _stype == 'bangumi':
         page_tpl = (SETTINGS.get('bangumi_name') or 'S{{season_pad}}E{{pid_pad}}').strip()
         _fs = (SETTINGS.get('folder_structure') or 'Season {{season_pad}}').strip()
-        _bf = (SETTINGS.get('bangumi_folder_name') or '{{series_title}}').strip()
+        _bf = (SETTINGS.get('bangumi_folder_name') or '{{title}}').strip()
         _sel = src.get('selected_seasons')
         _has_sel = False
         if _sel:
@@ -2406,7 +2406,7 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     elif _stype == 'collection':
         _mode = str(SETTINGS.get('collection_folder_mode') or 'unified').strip().lower()
         _cname = __import__('re').sub(r'[\\/:*?"<>|]', '_', str(src.get('name') or '合集')).replace('%', '%%').strip() or '合集'
-        _cu = (SETTINGS.get('collection_unified_name') or 'S{{season_pad}}E{{episode_pad}}{{#if is_multi_page}}P{{pid_pad}}{{/if}} - {{title}}').strip()
+        _cu = (SETTINGS.get('collection_unified_name') or 'S01E{{episode_pad}}{{#if is_multi_page}}P{{pid_pad}}{{/if}} - {{title}}').strip()
         if src.get('collection_aggregate_enabled') or _mode == 'up_seasonal':
             video_tpl = '{{upper_name}}/{{upper_name}}合集'
             page_tpl = _cu

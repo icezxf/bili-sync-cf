@@ -524,7 +524,7 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       if (action === 'reset-path' && method === 'POST') {
         let body: any = {}; try { body = await request.json() as any; } catch {}
         const np = String(body.new_path || '');
-        await db.prepare("UPDATE sources SET path=?,updated_at=? WHERE id=?").bind(np, now(), sid).run();
+        await db.prepare("UPDATE sources SET cloud_dir=?,updated_at=? WHERE id=?").bind(np, now(), sid).run();
         return json({ success: true, new_path: np, moved_files_count: 0, message: '路径已重设' });
       }
     }

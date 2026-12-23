@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS sources (
   ai_rename_enable_collection INTEGER NOT NULL DEFAULT 0,
   ai_rename_enable_bangumi INTEGER NOT NULL DEFAULT 0,
   ai_rename_rename_parent_dir INTEGER NOT NULL DEFAULT 0,
+  auto_subscribe INTEGER NOT NULL DEFAULT 0,  -- 由订阅自动同步管理的源
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

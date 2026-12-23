@@ -4187,6 +4187,129 @@ def _resolve_ffmpeg(exe=False):
     return raw
 
 
+def sync_subscribed_sources(cloud, remote_root):
+    """对齐用户需求：自动同步B站订阅的合集/收藏夹。
+    每次同步枚举 /x/v3/fav/folder/collected/list：
+    - 新订阅的合集(type=21)/收藏夹(type=11) → 自动加源(auto_subscribe=1, scan_deleted_videos=1)
+    - 已取消订阅且由本功能管理的源 → 入队删除源+清云盘
+    安全护栏：API失败/空列表/无凭证时不做任何删除，只处理 auto_subscribe=1 的源。
+    """
+    if not SETTINGS.get('auto_subscribe_enabled'):
+        return
+    # 1) 枚举订阅的合集/收藏夹（分页）
+    subs = []
+    try:
+        nav = _bili_http_get('https://api.bilibili.com/x/web-interface/nav', timeout=20).json()
+        uid = str((nav.get('data') or {}).get('mid') or '')
+        if not uid:
+            log('订阅自动同步：未获取到UID，跳过'); return
+        for pn in range(1, 21):
+            j = _bili_http_get(
+                f'https://api.bilibili.com/x/v3/fav/folder/collected/list?up_mid={uid}&pn={pn}&ps=20&platform=web',
+                timeout=20).json()
+            if j.get('code') != 0:
+                raise RuntimeError(f'订阅API code={j.get("code")}')
+            items = (j.get('data') or {}).get('list') or []
+            if not items:
+                break
+            for it in items:
+                tp = int(it.get('type') or 0)
+                if tp not in (11, 21):
+                    continue
+                subs.append({
+                    'key': f'{"favorite" if tp == 11 else "collection"}:{it.get("id")}',
+                    'type': 'favorite' if tp == 11 else 'collection',
+                    'sid': str(it.get('id') or ''),
+                    'name': str(it.get('title') or '').strip(),
+                    'up_mid': str((it.get('upper') or {}).get('mid') or ''),
+                    'up_name': str((it.get('upper') or {}).get('name') or ''),
+                })
+            if len(items) < 20:
+                break
+    except Exception as e:
+        log(f'订阅自动同步：枚举失败，跳过本轮（不删除任何源）: {str(e)[:100]}')
+        return
+    if not subs:
+        log('订阅自动同步：订阅列表为空，跳过本轮（不删除任何源）')
+        return
+    # 2) 读取当前 auto_subscribe=1 的源
+    try:
+        rows = (d1_exec('SELECT id,type,source_id,name FROM sources WHERE auto_subscribe=1').get('result') or [{}])[0].get('results') or []
+    except Exception as e:
+        log(f'订阅自动同步：读取源失败，跳过: {str(e)[:80]}')
+        return
+    import re as _re_subsrc
+    def _norm_key(t, sid):
+        sid = str(sid or '')
+        if t == 'collection':
+            m = _re_subsrc.search(r'(\d+)$', sid)
+            return 'collection:' + (m.group(1) if m else sid)
+        return f'{t}:{sid}'
+    existing = {_norm_key(r.get('type'), r.get('source_id')): r for r in rows}
+    want = {s['key']: s for s in subs}
+    now_s = time.strftime('%Y-%m-%d %H:%M:%S')
+    # 3) 新增订阅源；若已有同类型同ID的手动源则直接接管(标记auto_subscribe=1)，避免重复
+    try:
+        all_rows = (d1_exec('SELECT id,type,source_id FROM sources').get('result') or [{}])[0].get('results') or []
+    except Exception:
+        all_rows = []
+    all_by_key = {_norm_key(r.get('type'), r.get('source_id')): r for r in all_rows}
+    added = 0
+    for key, s in want.items():
+        if key in existing:
+            continue
+        if key in all_by_key:
+            try:
+                d1_exec('UPDATE sources SET auto_subscribe=1, scan_deleted_videos=1, updated_at=? WHERE id=?',
+                        (now_s, all_by_key[key]['id']))
+                log(f'订阅自动同步：接管已有源 {s["name"]} (id={all_by_key[key]["id"]})')
+            except Exception:
+                pass
+            continue
+        if not s['name'] or not s['sid']:
+            continue
+        source_id = s['sid'] if s['type'] == 'favorite' else (f"{s['up_mid']}:{s['sid']}" if s['up_mid'] else s['sid'])
+        try:
+            d1_exec(
+                'INSERT INTO sources(type,name,enabled,source_id,cloud_dir,property,scan_deleted_videos,'
+                'scan_deleted_once,download_subtitle,download_danmaku,download_charge_videos,auto_subscribe,created_at,updated_at) '
+                'VALUES(?,?,1,?,?,?,?,?,?,?,?,?,?,?)',
+                (s['type'], s['name'], source_id, '', '{}', 1, 0, 1, 1, 1, 1, now_s, now_s))
+            added += 1
+            log(f'订阅自动同步：新增源 {s["type"]} {s["name"]} ({source_id})')
+        except Exception as e:
+            log(f'订阅自动同步：新增源失败 {s["name"]}: {str(e)[:80]}')
+    # 4) 删除已取消订阅的自动源（只处理 auto_subscribe=1）
+    removed = 0
+    for key, r in existing.items():
+        if key in want:
+            continue
+        try:
+            rid = r['id']
+            sub_dir = _source_rel_dir(r, platform_of(r))
+            rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
+            d1_exec('INSERT INTO pending_source_deletions(source_id,name,type,rel_dir,created_at) VALUES(?,?,?,?,?)',
+                    (rid, r.get('name') or '', r.get('type') or '', rel_dir, now_s))
+            # 同步清理该源的视频删除队列
+            try:
+                vrows = (d1_exec('SELECT item_key,title FROM synced_items WHERE source_id=?', (rid,)).get('result') or [{}])[0].get('results') or []
+                for vr in vrows:
+                    vk = str(vr.get('item_key') or '').split()[-1]
+                    if vk:
+                        d1_exec('INSERT INTO pending_deletions(video_key,title,created_at) VALUES(?,?,?)', (vk, vr.get('title') or '', now_s))
+            except Exception:
+                pass
+            d1_exec('DELETE FROM danmaku_refresh WHERE source_id=?', (rid,))
+            d1_exec('DELETE FROM synced_items WHERE source_id=?', (rid,))
+            d1_exec('DELETE FROM sources WHERE id=?', (rid,))
+            removed += 1
+            log(f'订阅自动同步：取消订阅，删除源 {r.get("name")} ({rel_dir})')
+        except Exception as e:
+            log(f'订阅自动同步：删除源失败 {r.get("name")}: {str(e)[:80]}')
+    if added or removed:
+        log(f'订阅自动同步完成：新增 {added}，删除 {removed}')
+
+
 def _source_rel_dir(src, platform):
     """源的云盘根目录：优先 cloud_dir；否则按平台/源名自动分。
     合集源(unified)例外：源名常与合集名相同，若再拼 high-level 源名会重复一层，
@@ -4895,6 +5018,13 @@ def main():
     # 用户主动的删除/迁移请求必须同步处理完再开始源同步：
     # 后台并发会在源上传同名文件时整目录删除，抹掉刚上传的内容（2026-12-22 审计）。
     _bg_startup_cleanups()
+    # 订阅自动同步：新增/取消订阅的合集与收藏夹（在源列表确定前执行）
+    try:
+        sync_subscribed_sources(cloud, remote_root)
+        _rows = (d1_exec('SELECT * FROM sources WHERE enabled=1').get('result') or [{}])[0].get('results') or []
+        SOURCES[:] = _rows  # 刷新源快照，使新增订阅源立即进入本轮同步
+    except Exception as _e:
+        log(f'订阅自动同步异常: {str(_e)[:120]}')
 
     _start_t = time.time()
     _new_videos = 0

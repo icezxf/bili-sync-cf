@@ -190,14 +190,55 @@ class Cloud139:
         return items
 
     def ensure_dir(self, path):
-        parent = '/'
-        for part in [p for p in path.split('/') if p.strip()]:
-            hit = [x for x in self.list_dir(parent) if x.get('name') == part and x.get('type') == 'folder']
-            if hit:
-                parent = hit[0]['fileId']
-            else:
-                parent = self.call('/file/create', {'parentFileId': parent, 'name': part, 'type': 'folder'}, parent)['fileId']
-        return parent
+        # 139 的 /file/create 无幂等：并发创建同名目录时会自动加时间戳后缀(auto_rename)，
+        # 导致文件分散到两个目录、且 D1 映射路径错配。实例级锁保证同实例内目录创建串行。
+        import threading as _th_e
+        if not hasattr(self, '_dir_lock'):
+            self._dir_lock = _th_e.Lock()
+        if not hasattr(self, '_dir_alias'):
+            self._dir_alias = {}
+        with self._dir_lock:
+            parent = '/'
+            cur = ''
+            for part in [p for p in path.split('/') if p.strip()]:
+                cur = (cur + '/' + part).strip('/')
+                items = self.list_dir(parent)
+                hit = [x for x in items if x.get('name') == part and x.get('type') == 'folder']
+                if hit:
+                    parent = hit[0]['fileId']
+                else:
+                    res = self.call('/file/create', {'parentFileId': parent, 'name': part, 'type': 'folder'}, parent)
+                    fid = res.get('fileId')
+                    # 核查实际创建的目录名：若被139自动改名，记录别名供 real_path 使用
+                    try:
+                        after = self.list_dir(parent)
+                        created = [x for x in after if x.get('fileId') == fid]
+                        if created and created[0].get('name') != part:
+                            actual = created[0]['name']
+                            self._dir_alias[cur] = actual
+                            log(f'139目录自动改名: {cur} -> {actual}（请检查是否有并发创建）')
+                    except Exception:
+                        pass
+                    parent = fid
+            return parent
+
+    def real_path(self, path):
+        """把期望路径按 139 auto_rename 的别名还原为真实路径。"""
+        alias = getattr(self, '_dir_alias', {})
+        p = str(path or '').strip('/')
+        if p in alias:
+            return p.rsplit('/', 1)[0] + '/' + alias[p] if '/' in p else alias[p]
+        # 逐段替换
+        parts = p.split('/')
+        for i in range(1, len(parts) + 1):
+            sub = '/'.join(parts[:i])
+            if sub in alias:
+                parts[i - 1] = alias[sub]
+                for j in range(i, len(parts)):
+                    sub2 = '/'.join(parts[:j + 1])
+                    if sub2 in alias:
+                        parts[j] = alias[sub2]
+        return '/'.join(parts)
 
     def upload(self, dir_id, file_path):
         """上传文件：5MB 分片（对齐 bili-sync-up 分片协议；分片更小适配慢网络），
@@ -648,7 +689,7 @@ def process_pending_file_uploads(cloud):
             did = cloud.ensure_dir(target)
             fid = cloud.upload(did, str(tmp))
             d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key,source_id) VALUES(?,?,?,?,?,?,?,?)',
-                    (str(tmp), target, fid, fname, len(data), time.strftime('%Y-%m-%d %H:%M:%S'), r.get('video_key'), sid))
+                    (str(tmp), cloud.real_path(target), fid, fname, len(data), time.strftime('%Y-%m-%d %H:%M:%S'), r.get('video_key'), sid))
             try:
                 d1_exec('UPDATE danmaku_refresh SET remote_file_id=? WHERE item_key=?', (fid, target + '/' + fname))
             except Exception:
@@ -1413,7 +1454,7 @@ def upload_upper_assets(cloud, uploaders):
                     pass
                 fid = cloud.upload(did, str(fp))
                 d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key,source_id) VALUES(?,?,?,?,?,?,?,?)',
-                        (str(fp), target, fid, fname, fp.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), None, None))
+                        (str(fp), cloud.real_path(target), fid, fname, fp.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), None, None))
                 n += 1
         except Exception as e:
             log(f'上传UP主缓存失败 {name}: {e}')
@@ -5174,7 +5215,7 @@ def main():
                                 continue
                             try:
                                 d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key,source_id) VALUES(?,?,?,?,?,?,?,?)',
-                                        (str(_f), _td, _fid, _f.name, _fsize, time.strftime('%Y-%m-%d %H:%M:%S'), _vk, src.get('id')))
+                                        (str(_f), cloud_obj.real_path(_td), _fid, _f.name, _fsize, time.strftime('%Y-%m-%d %H:%M:%S'), _vk, src.get('id')))
                             except Exception:
                                 pass
                             lstats['uploaded'] += 1
@@ -5317,7 +5358,7 @@ def main():
                 with _up_lock:
                     try:
                         d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key,source_id) VALUES(?,?,?,?,?,?,?,?)',
-                                (str(f), target_dir, fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), _vk, src.get('id')))
+                                (str(f), cloud_obj.real_path(target_dir), fid, f.name, f.stat().st_size, time.strftime('%Y-%m-%d %H:%M:%S'), _vk, src.get('id')))
                     except Exception:
                         pass
                     if relp.as_posix() in ass_meta:

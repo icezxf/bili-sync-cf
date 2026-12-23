@@ -34,6 +34,7 @@ LOG_LINES = []
 _DELETED_THIS_RUN = set()  # 本轮 scan_source_deleted 已删除的 bvid，防止 save_archive 用旧archive写回(resurrect)
 _SYNC_WRITE_FAILURES = [0]  # D1 写回失败计数，供 report 判定任务成败
 _SYNC_ITEMS_COLS_READY = False
+_AUTO_SUBSCRIBE_COL_READY = False
 
 def log(msg):
     line = str(msg)
@@ -4232,6 +4233,14 @@ def sync_subscribed_sources(cloud, remote_root):
     if not subs:
         log('订阅自动同步：订阅列表为空，跳过本轮（不删除任何源）')
         return
+    # 兼容旧表：确保 auto_subscribe 列存在
+    global _AUTO_SUBSCRIBE_COL_READY
+    if not _AUTO_SUBSCRIBE_COL_READY:
+        try:
+            d1_exec('ALTER TABLE sources ADD COLUMN auto_subscribe INTEGER NOT NULL DEFAULT 0')
+        except Exception:
+            pass
+        _AUTO_SUBSCRIBE_COL_READY = True
     # 2) 读取当前 auto_subscribe=1 的源
     try:
         rows = (d1_exec('SELECT id,type,source_id,name FROM sources WHERE auto_subscribe=1').get('result') or [{}])[0].get('results') or []

@@ -5215,9 +5215,11 @@ def main():
                             cur_page = 1
                         data = res.get(cur_page) or (res.get(1) if len(res) == 1 else None)
                         if data:
-                            ass_path = jf.with_name(jf.name.replace('.info.json', '.zh-CN.default.ass'))
-                            ass_path.write_text(data['ass'], encoding='utf-8')
                             log(f'弹幕: {title[:20]} P{cur_page} {data["count"]}条')
+                            # 0条弹幕不写空ASS文件（对齐原版，避免媒体库识别为坏字幕）
+                            if int(data.get('count') or 0) > 0 and str(data.get('ass') or '').strip():
+                                ass_path = jf.with_name(jf.name.replace('.info.json', '.zh-CN.default.ass'))
+                                ass_path.write_text(data['ass'], encoding='utf-8')
                 except Exception as e:
                     log(f'弹幕下载失败: {e}')
             # B站字幕：对齐 bili-sync-up 用 WBI API 下载(AI/人工/双语/命名)

@@ -5044,13 +5044,21 @@ def main():
                         _vid = str(_info['id'])
                         archive_titles[_vid] = _info.get('title') or ''
                         if _vid not in video_metas:
+                            # 文件大小：info.json 通常无 file_size，从同base媒体文件取实际大小
+                            _size = int(_info.get('file_size') or 0)
+                            if not _size:
+                                _base = _jf.name[:-len('.info.json')]
+                                for _mf in _jf.parent.iterdir():
+                                    if _mf.is_file() and (_mf.name == _base or _mf.name.startswith(_base + '.')) and _mf.suffix.lower() in ('.mp4', '.mkv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.aac', '.ogg', '.opus', '.wav', '.ts'):
+                                        _size = _mf.stat().st_size
+                                        break
                             video_metas[_vid] = {
                                 'title': _info.get('title') or '',
                                 'cover': _info.get('thumbnail') or '',
                                 'upload_date': str(_info.get('upload_date') or ''),
                                 'duration': int(_info.get('duration') or 0),
                                 'upper_name': _info.get('uploader') or _info.get('channel') or '',
-                                'size': int(_info.get('file_size') or 0),
+                                'size': _size,
                             }
                         lstats['video_titles'].append(_info.get('title') or _vid)
                 except Exception:

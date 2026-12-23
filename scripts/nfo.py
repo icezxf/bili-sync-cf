@@ -469,8 +469,10 @@ def write_series_nfos(series_root, src, infos, cfg=None):
             if _infs.get('rating_score') not in (None, '', 0):
                 _srate = _infs.get('rating_score')
                 break
-        (sdir / 'season.nfo').write_text(
-            season_nfo(show_name, season, intro, uploaded, cfg, _srate, total_episodes=len(eps)), encoding='utf-8')
+        # 原版：season.nfo 只在 Season 文件夹结构下生成；平铺模式只有 tvshow.nfo + 每集 nfo
+        if use_season:
+            (sdir / 'season.nfo').write_text(
+                season_nfo(show_name, season, intro, uploaded, cfg, _srate, total_episodes=len(eps)), encoding='utf-8')
         for jf, info, ep in sorted(eps, key=lambda x: x[2]):
             ep_path = Path(str(jf).replace('.info.json', '.nfo'))
             ep_path.write_text(episode_nfo(info, season, ep, cfg), encoding='utf-8')

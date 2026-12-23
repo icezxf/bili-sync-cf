@@ -1672,19 +1672,22 @@ def generate_nfo_and_covers(local_dir, src=None):
                         _seasons.setdefault(_sn, []).append((_jf, _info))
                 except Exception:
                     pass
-            for _sn, _items in _seasons.items():
-                try:
-                    _f0, _ = _items[0]
-                    _b0 = _f0.name[:-len('.info.json')]
-                    _img = _f0.parent / (_b0 + '-fanart.jpg')
-                    if not _img.exists():
-                        _img = _f0.parent / (_b0 + '-thumb.jpg')
-                    if _img.exists():
-                        _write_jpg(_img, _root / ('Season%02d-thumb.jpg' % _sn))
-                        _write_jpg(_img, _root / ('Season%02d-fanart.jpg' % _sn))
-                        _write_jpg(_img, _root / ('Season%02d-poster.jpg' % _sn), '400:600')
-                except Exception:
-                    pass
+            # 原版：SeasonXX-* 季封面只在启用季结构(存在Season子目录)时生成；平铺模式不生成
+            _has_season_dir = any(__import__('re').search(r'Season\s*\d+', str(_jf.parent)) for _jf, _ in infos)
+            if _has_season_dir:
+                for _sn, _items in _seasons.items():
+                    try:
+                        _f0, _ = _items[0]
+                        _b0 = _f0.name[:-len('.info.json')]
+                        _img = _f0.parent / (_b0 + '-fanart.jpg')
+                        if not _img.exists():
+                            _img = _f0.parent / (_b0 + '-thumb.jpg')
+                        if _img.exists():
+                            _write_jpg(_img, _root / ('Season%02d-thumb.jpg' % _sn))
+                            _write_jpg(_img, _root / ('Season%02d-fanart.jpg' % _sn))
+                            _write_jpg(_img, _root / ('Season%02d-poster.jpg' % _sn), '400:600')
+                    except Exception:
+                        pass
 
 def scan_source_deleted(src, cloud, remote_root, platform, stats):
     """扫描源侧已删除视频：yt-dlp 列出源当前视频ID，与 synced_items 对比，

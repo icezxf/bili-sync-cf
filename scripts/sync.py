@@ -2141,6 +2141,26 @@ def _get_uploader_face(info):
 _BILI_VIEW_CACHE = {}
 
 
+_BILI_SIGN_CACHE = {}
+
+
+def _get_uploader_sign(mid):
+    mid = str(mid or '').strip()
+    if not mid:
+        return ''
+    if mid in _BILI_SIGN_CACHE:
+        return _BILI_SIGN_CACHE[mid]
+    sign = ''
+    try:
+        j = _bili_http_get('https://api.bilibili.com/x/web-interface/card?mid=' + mid, timeout=20).json()
+        d = (j.get('data') or {}).get('card') or {}
+        sign = str(d.get('sign') or '').strip()
+    except Exception:
+        sign = ''
+    _BILI_SIGN_CACHE[mid] = sign
+    return sign
+
+
 def _enrich_bili_info(info):
     """用 B站 view/tag API 补全 yt-dlp info 缺的元数据（失败忽略）。"""
     import re as _re_ei
@@ -2168,6 +2188,10 @@ def _enrich_bili_info(info):
             info['uploader_id'] = owner['mid']
         if not info.get('uploader') and owner.get('name'):
             info['uploader'] = owner['name']
+        if not info.get('uploader_sign') and owner.get('mid'):
+            _sg = _get_uploader_sign(owner.get('mid'))
+            if _sg:
+                info['uploader_sign'] = _sg
         if not info.get('categories') and d.get('tname'):
             info['categories'] = [d.get('tname')]
         if not info.get('tagline') and d.get('dynamic'):
@@ -2190,9 +2214,24 @@ def _enrich_bili_info(info):
                 info['ugc_season'] = {'id': _ug.get('id'), 'title': _ug.get('title') or ''}
             if not info.get('series') and _ug.get('title'):
                 info['series'] = _ug.get('title')
+        if d.get('title') and not info.get('title'):
+            info['title'] = d.get('title')
+        if d.get('pic') and not info.get('thumbnail'):
+            info['thumbnail'] = d.get('pic')
+        if d.get('pubdate') not in (None, ''):
+            try:
+                _pd = int(d.get('pubdate'))
+                if not info.get('timestamp'):
+                    info['timestamp'] = _pd
+                if not info.get('upload_date'):
+                    info['upload_date'] = time.strftime('%Y%m%d', time.gmtime(_pd + 28800))
+            except Exception:
+                pass
+        if d.get('duration') not in (None, '') and not info.get('duration'):
+            info['duration'] = d.get('duration')
         if d.get('staff') and not info.get('staff'):
             info['staff'] = d.get('staff')
-        if d.get('desc') and not info.get('description'):
+        if d.get('desc') and (not info.get('description') or str(info.get('description')).strip() in ('-', '—', '无')):
             info['description'] = d.get('desc')
         if d.get('is_upower_exclusive') or d.get('is_upower_play'):
             info['is_charge_video'] = True
@@ -2288,7 +2327,8 @@ def _enrich_favorite_time(src, infos):
         if not ts:
             continue
         try:
-            info['fav_time'] = time.strftime('%Y%m%d', time.gmtime(int(ts)))
+            info['fav_time'] = time.strftime('%Y%m%d', time.gmtime(int(ts) + 28800))
+            info['fav_time_full'] = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(int(ts) + 28800))
             try:
                 jf.write_text(json.dumps(info, ensure_ascii=False), encoding='utf-8')
             except Exception:
@@ -4580,6 +4620,130 @@ def _protected_source_rel_dirs():
     return sorted(dirs, key=len, reverse=True)
 
 
+def _regen_existing_nfos(cloud):
+    """根据 D1 cloud_files + B站 API 重新生成云盘上已有 .nfo（修正旧版内容/日期/重复字段问题）。
+    不重下媒体，只更新 .nfo 文件。"""
+    import nfo as _nfo
+    import re as _re_n
+    cfg = SETTINGS
+    try:
+        srcs = (d1_exec("SELECT * FROM sources WHERE enabled=1").get('result') or [{}])[0].get('results') or []
+    except Exception as e:
+        log(f'NFO重建: 读取源失败 {e}')
+        return 0
+    total = 0
+    for src in srcs:
+        sid = src.get('id')
+        stype = str(src.get('type') or '')
+        try:
+            rows = (d1_exec("SELECT id,remote_file_id,remote_path,file_name,video_key FROM cloud_files WHERE source_id=? AND lower(file_name) LIKE '%.nfo'", (sid,)).get('result') or [{}])[0].get('results') or []
+        except Exception:
+            rows = []
+        if not rows:
+            continue
+        try:
+            vrows = (d1_exec('SELECT item_key,title FROM synced_items WHERE source_id=?', (sid,)).get('result') or [{}])[0].get('results') or []
+        except Exception:
+            vrows = []
+        infos = {}
+        order = []
+        for vr in vrows:
+            key = str(vr.get('item_key') or '').split()[-1]
+            bv = _re_n.sub(r'_p\d+$', '', key)
+            if not bv or bv in infos:
+                continue
+            info = {'id': bv}
+            try:
+                _enrich_bili_info(info)
+            except Exception:
+                pass
+            if not info.get('title'):
+                info['title'] = str(vr.get('title') or '')
+            infos[bv] = info
+            order.append(bv)
+        if not infos:
+            continue
+        # 收藏时间（favorite/watch_later）
+        if stype in ('favorite', 'watch_later') and str(cfg.get('nfo_time_type') or 'favtime') == 'favtime':
+            try:
+                mp = _fetch_fav_time_map(src)
+                for bv, info in infos.items():
+                    ts = mp.get(bv)
+                    if ts:
+                        info['fav_time'] = time.strftime('%Y%m%d', time.gmtime(int(ts) + 28800))
+                        info['fav_time_full'] = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(int(ts) + 28800))
+            except Exception:
+                pass
+        first = infos.get(order[0]) if order else {}
+        show_name = str(src.get('name') or '')
+        uploader = _nfo._clean(first.get('uploader') or '')
+        face = first.get('uploader_face') or ''
+        uid = str(first.get('uploader_id') or '')
+        poster = first.get('thumbnail') or ''
+        for r in rows:
+            fname = str(r.get('file_name') or '')
+            low = fname.lower()
+            vk = str(r.get('video_key') or '')
+            bv = _re_n.sub(r'_p\d+$', '', vk)
+            content = None
+            try:
+                if low == 'tvshow.nfo':
+                    content = _nfo.tvshow_nfo(show_name, uploader, first.get('uploader_sign') or '',
+                                              _nfo._aired_dt(first, cfg), poster, poster, cfg, face, uid,
+                                              total_seasons=1, total_episodes=len(infos),
+                                              bvid=str(first.get('id') or ''))
+                elif low == 'season.nfo':
+                    content = _nfo.season_nfo(show_name, 1, first.get('description') or '',
+                                              _nfo._aired_dt(first, cfg), cfg, total_episodes=len(infos),
+                                              bvid=str(first.get('id') or ''), uploader=uploader,
+                                              uploader_face=face, uploader_id=uid,
+                                              poster_url=poster, fanart_url=poster)
+                else:
+                    info = infos.get(bv)
+                    if not info:
+                        continue
+                    mm = _re_n.match(r'^S(\d+)E(\d+)', fname)
+                    if mm:
+                        content = _nfo.episode_nfo(info, int(mm.group(1)), int(mm.group(2)), cfg)
+                    else:
+                        content = _nfo.movie_nfo(info, cfg)
+            except Exception as e:
+                log(f'NFO重建生成失败 {fname}: {str(e)[:100]}')
+                continue
+            if not content:
+                continue
+            rdir = str(r.get('remote_path') or '').strip()
+            old_fid = str(r.get('remote_file_id') or '')
+            tmp = WORKDIR / 'nfo_regen' / f"{sid}_{r.get('id')}.nfo"
+            try:
+                tmp.parent.mkdir(parents=True, exist_ok=True)
+                tmp.write_text(content, encoding='utf-8')
+                try:
+                    if old_fid:
+                        cloud.remove([old_fid])
+                except Exception:
+                    pass
+                did = cloud.ensure_dir(rdir)
+                real_dir = cloud.real_path(rdir)
+                new_fid = cloud.upload(did, str(tmp))
+                d1_exec('UPDATE cloud_files SET remote_file_id=?, size=?, remote_path=? WHERE id=?',
+                        (new_fid, tmp.stat().st_size, real_dir, r.get('id')))
+                total += 1
+            except Exception as e:
+                log(f'NFO重建上传失败 {fname}: {str(e)[:100]}')
+            finally:
+                try:
+                    if tmp.exists():
+                        tmp.unlink()
+                except Exception:
+                    pass
+        if total:
+            log(f'NFO重建: 已更新 {src.get("name")} 的 {total} 个 nfo')
+    if total:
+        log(f'NFO重建完成: 共更新 {total} 个 nfo')
+    return total
+
+
 def _clean_playlist_meta_uploads(cloud):
     """清理历史 bug 上传的 playlist 级元数据垃圾（yt-dlp 把合集 playlist 写成 S01E00 条目）。
     这些不是视频（集号从1开始，E00 永不合法），删除云盘文件与 D1 映射。"""
@@ -6069,6 +6233,15 @@ def main():
 
     stats['uploaded'] += _su_state.get('uploaded', 0)
     stats['deleted'] += _su_state.get('deleted', 0)
+    if str(SETTINGS.get('nfo_regen_requested') or '').strip().lower() in ('1', 'true', 'yes'):
+        try:
+            _regen_existing_nfos(cloud)
+        except Exception as _e:
+            log(f'NFO重建异常: {str(_e)[:120]}')
+        try:
+            d1_exec("UPDATE settings SET value='false' WHERE key='nfo_regen_requested'")
+        except Exception:
+            pass
     _run_auto_cleanups()
     try:
         refresh_danmaku_due(cloud)

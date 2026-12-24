@@ -110,180 +110,184 @@ def _date(uploaded):
     return ''
 
 
-def movie_nfo(info, cfg=None):
-    """电影/普通视频 NFO（增强版）"""
+def _aired_dt(info, cfg=None):
+    """对齐原版 aired 时间：nfo_time_type=favtime 用收藏时间，否则 pubtime。
+    返回 'YYYY-MM-DD HH:MM:SS' 或 ''。"""
+    info = info or {}
     cfg = cfg or {}
+    tt = str(cfg.get('nfo_time_type') or 'favtime').strip().lower()
+    if tt == 'favtime':
+        fts = str(info.get('fav_time_full') or '').strip()
+        if fts:
+            return fts
+    ts = info.get('timestamp')
+    if ts not in (None, ''):
+        try:
+            import datetime as _dt
+            return _dt.datetime.utcfromtimestamp(float(ts) + 28800).strftime('%Y-%m-%d %H:%M:%S')
+        except Exception:
+            pass
+    if tt == 'favtime':
+        fav = str(info.get('fav_time') or '').strip()
+        if len(fav) >= 8 and fav[:8].isdigit():
+            return f'{fav[:4]}-{fav[4:6]}-{fav[6:8]} 00:00:00'
+    ud = str(info.get('upload_date') or '').strip()
+    if len(ud) >= 8 and ud[:8].isdigit():
+        return f'{ud[:4]}-{ud[4:6]}-{ud[6:8]} 00:00:00'
+    return ''
+
+
+def _dt_parts(dt):
+    """返回 (year, premiered, aired, dateadded)。dt 可为 'YYYY-MM-DD HH:MM:SS' 或 'YYYYMMDD'/'YYYY-MM-DD'。"""
+    dt = str(dt or '').strip()
+    if len(dt) >= 19 and dt[4:5] == '-' and dt[7:8] == '-':
+        return dt[:4], dt[:10], dt[:10], dt
+    if len(dt) >= 10 and dt[4:5] == '-' and dt[7:8] == '-':
+        d10 = dt[:10]
+        return dt[:4], d10, d10, d10 + ' 00:00:00'
+    if len(dt) >= 8 and dt[:8].isdigit():
+        full = f'{dt[:4]}-{dt[4:6]}-{dt[6:8]} 00:00:00'
+        return dt[:4], full[:10], full[:10], full
+    return '', '', '', ''
+
+
+def _studio(cfg):
+    """原版默认 studio = config.default_studio（哔哩哔哩）。"""
+    return _clean((cfg or {}).get('nfo_default_studio') or '哔哩哔哩')
+
+
+def _genres(info, cfg):
+    if not (cfg or {}).get('nfo_include_genre', True):
+        return []
+    tag = list((info or {}).get('tags') or []) + list((info or {}).get('categories') or [])
+    return list(dict.fromkeys([_clean(x) for x in tag if _clean(x)]))
+
+
+def movie_nfo(info, cfg=None):
+    """电影/普通视频 NFO（对齐原版 Movie NFO 字段）。"""
+    cfg = cfg or {}
+    info = info or {}
     title = _clean(info.get('title'))
     orig = _clean(info.get('original_title') or title)
     uploader = _clean(info.get('uploader') or info.get('channel') or '')
-    _studio = uploader or _clean(cfg.get('nfo_default_studio') or '')
-    uploaded = info.get('upload_date') or ''
+    dt = _aired_dt(info, cfg)
+    year, prem, aired, added = _dt_parts(dt)
+    desc = _clean(info.get('description'))
+    bvid = str(info.get('id') or '')
     duration = int(info.get('duration') or 0)
-    desc = _clean(info.get('description'))[:2000]
-    bvid = info.get('id') or ''
-    if str(cfg.get('nfo_time_type') or 'favtime') == 'favtime':
-        uploaded = info.get('fav_time') or uploaded
-    view = info.get('view_count') or info.get('like_count') or 0
-    cats = list(info.get('categories') or []) + list(info.get('tags') or [])
-    include_genre = bool(cfg.get('nfo_include_genre', True))
-    include_bili = bool(cfg.get('nfo_include_bilibili_info', True))
-    include_actor = bool(cfg.get('nfo_include_actor_info', True))
-    thumb = info.get('thumbnail') or ''
     lines = [
         '<?xml version="1.0" encoding="utf-8" standalone="yes"?>',
         '<movie>',
         f'  <title>{_x(title)}</title>',
         f'  <originaltitle>{_x(orig)}</originaltitle>',
-        f'  <sorttitle>{_x(title)}</sorttitle>',
-        f'  <studio>{_x(_studio)}</studio>',
-        f'  <year>{_x(str(uploaded)[:4])}</year>',
-        f'  <premiered>{_date(uploaded)}</premiered>',
-        f'  <aired>{_date(uploaded)}</aired>',
-        f'  <dateadded>{_x(uploaded)} 00:00:00</dateadded>',
-        f'  <originaltitle>{_x(title)}</originaltitle>',
-        f'  <runtime>{duration // 60}</runtime>',
-        f'  <plot>{_cdata(desc)}</plot>',
-        '  <outline/>',
-        '  <lockdata>true</lockdata>',
-        f'  <dateadded>{_date(uploaded)}</dateadded>',
-        f'  <uniqueid type="bilibili" default="true">{_x(bvid)}</uniqueid>',
     ]
     _tagline = _clean(info.get('tagline') or '').strip()
     if _tagline:
         lines.append(f'  <tagline>{_x(_tagline)}</tagline>')
-    try:
-        _rs = info.get('rating_score')
-        if _rs not in (None, '', 0):
-            lines.append(f'  <userrating>{_x(_rs)}</userrating>')
-    except Exception:
-        pass
-    _set = _clean(info.get('series') or info.get('collection') or '').strip()
-    if _set:
-        lines.append('  <set>')
-        lines.append(f'    <name>{_x(_set)}</name>')
-        lines.append('  </set>')
+    lines.append(f'  <sorttitle>{_x(title)}</sorttitle>')
+    lines.append(f'  <plot>{_cdata(desc)}</plot>')
+    lines.append('  <outline/>')
+    lines.append('  <lockdata>true</lockdata>')
+    _mpaa = _clean(cfg.get('nfo_default_mpaa') or '')
+    if _mpaa:
+        lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
+    lines.append(f'  <uniqueid type="bilibili" default="true">{_x(bvid)}</uniqueid>')
+    for g in _genres(info, cfg):
+        lines.append(f'  <genre>{_x(g)}</genre>')
+    _country = _clean(cfg.get('nfo_default_country') or '') or '中国'
+    lines.append(f'  <country>{_x(_country)}</country>')
     _credits, _director = _staff_info(info)
     if _credits:
         lines.append(f'  <credits>{_x(_credits)}</credits>')
     if _director:
         lines.append(f'  <director>{_x(_director)}</director>')
-    _country = _clean(cfg.get('nfo_default_country') or '')
-    if _country:
-        lines.append(f'  <country>{_x(_country)}</country>')
-    _mpaa = _clean(cfg.get('nfo_default_mpaa') or '')
-    if _mpaa:
-        lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
+    if year:
+        lines.append(f'  <year>{_x(year)}</year>')
+        lines.append(f'  <premiered>{_x(prem)}</premiered>')
+        lines.append(f'  <aired>{_x(aired)}</aired>')
+        lines.append(f'  <dateadded>{_x(added)}</dateadded>')
+    lines.append(f'  <studio>{_x(_studio(cfg))}</studio>')
+    lines.extend(_actor_block(info, uploader, cfg))
+    if duration > 0:
+        lines.append(f'  <runtime>{duration // 60}</runtime>')
+    thumb = info.get('thumbnail') or ''
     if thumb:
         lines.append(f'  <thumb>{_x(thumb)}</thumb>')
-        lines.append(f'  <fanart>{_x(thumb)}</fanart>')
-    if include_bili:
-        for label, key in (('播放量', 'view_count'), ('点赞数', 'like_count'), ('投币数', 'coin_count'),
-                           ('评论数', 'comment_count'), ('弹幕数', 'danmaku_count'),
-                           ('收藏数', 'favorite_count'), ('分享数', 'repost_count')):
-            try:
-                val = info.get(key)
-                if val:
-                    lines.append(f'  <tag>{label}: {int(val)}</tag>')
-            except Exception:
-                pass
-    if include_genre:
-        for c in list(dict.fromkeys([_clean(x) for x in cats if _clean(x)]))[:10]:
-            lines.append(f'  <genre>{_x(c)}</genre>')
-    lines.extend(_actor_block(info, uploader, cfg))
     lines.append('</movie>')
     return '\n'.join(lines) + '\n'
 
 
 def episode_nfo(info, season=1, episode=1, cfg=None):
-    """单集 NFO（合集/番剧）"""
+    """单集 NFO（合集/番剧，对齐原版 Episode NFO 字段）。"""
     cfg = cfg or {}
+    info = info or {}
     title = _clean(info.get('title'))
+    orig = _clean(info.get('original_title') or title)
     uploader = _clean(info.get('uploader') or info.get('channel') or '')
-    uploaded = info.get('upload_date') or ''
+    dt = _aired_dt(info, cfg)
+    year, prem, aired, added = _dt_parts(dt)
+    desc = _clean(info.get('description'))
+    bvid = str(info.get('id') or '')
     duration = int(info.get('duration') or 0)
-    desc = _clean(info.get('description'))[:2000]
-    bvid = info.get('id') or ''
-    if str(cfg.get('nfo_time_type') or 'favtime') == 'favtime':
-        uploaded = info.get('fav_time') or uploaded
-    thumb = info.get('thumbnail') or ''
     lines = [
         '<?xml version="1.0" encoding="utf-8" standalone="yes"?>',
         '<episodedetails>',
         f'  <title>{_x(title)}</title>',
-        f'  <season>{season}</season>',
-        f'  <episode>{episode}</episode>',
-        f'  <showtitle>{_x(uploader)}</showtitle>',
-        f'  <studio>{_x(uploader)}</studio>',
-        f'  <aired>{_date(uploaded)}</aired>',
-        f'  <dateadded>{_x(uploaded)} 00:00:00</dateadded>',
-        f'  <originaltitle>{_x(title)}</originaltitle>',
-        f'  <runtime>{duration // 60}</runtime>',
+        f'  <originaltitle>{_x(orig)}</originaltitle>',
         f'  <plot>{_cdata(desc)}</plot>',
         '  <outline/>',
         '  <lockdata>true</lockdata>',
+        f'  <season>{season}</season>',
+        f'  <episode>{episode}</episode>',
     ]
-    # 原版 uniqueid：合法BV且多P(pN)时用 BVID-pN 连字符格式
     import re as _re_bv
     _m_bv = _re_bv.match(r'^(BV[0-9A-Za-z]{10})_p(\d+)$', bvid)
     _uid = (_m_bv.group(1) + '-p' + _m_bv.group(2)) if _m_bv else bvid
     lines.append(f'  <uniqueid type="bilibili" default="true">{_x(_uid)}</uniqueid>')
-    # country / genre / mpaa(默认PG) 对齐原版
-    _country = _clean(str(cfg.get('nfo_default_country') or '中国'))
+    for g in _genres(info, cfg):
+        lines.append(f'  <genre>{_x(g)}</genre>')
+    _country = _clean(cfg.get('nfo_default_country') or '') or '中国'
     lines.append(f'  <country>{_x(_country)}</country>')
-    if cfg.get('nfo_include_genre', True):
-        for _g in (info.get('tags') or [])[:10]:
-            if _g:
-                lines.append(f'  <genre>{_x(_clean(str(_g)))}</genre>')
-    _mpaa_default = _clean(cfg.get('nfo_default_mpaa') or '') or 'PG'
-    lines.append(f'  <mpaa>{_x(_mpaa_default)}</mpaa>')
-    if thumb:
-        lines.append(f'  <thumb>{_x(thumb)}</thumb>')
-    _tagline = _clean(info.get('tagline') or '').strip()
-    if _tagline:
-        lines.append(f'  <tagline>{_x(_tagline)}</tagline>')
-    try:
-        _rs = info.get('rating_score')
-        if _rs not in (None, '', 0):
-            lines.append(f'  <userrating>{_x(_rs)}</userrating>')
-    except Exception:
-        pass
-    if cfg.get('nfo_include_bilibili_info', True):
-        for _label, _key in (('播放量', 'view_count'), ('点赞数', 'like_count'), ('投币数', 'coin_count')):
-            try:
-                _v = info.get(_key)
-                if _v not in (None, '', 0):
-                    lines.append(f'  <tag>{_label}: {int(_v)}</tag>')
-            except Exception:
-                pass
+    _mpaaDefault = _clean(cfg.get('nfo_default_mpaa') or '') or 'PG'
+    lines.append(f'  <mpaa>{_x(_mpaaDefault)}</mpaa>')
+    lines.append(f'  <studio>{_x(_studio(cfg))}</studio>')
+    if aired:
+        lines.append(f'  <aired>{_x(aired)}</aired>')
+        lines.append(f'  <dateadded>{_x(added)}</dateadded>')
+    if duration > 0:
+        lines.append(f'  <runtime>{duration // 60}</runtime>')
+    _rs = info.get('rating_score')
+    if _rs not in (None, '', 0):
+        lines.append(f'  <userrating>{_x(_rs)}</userrating>')
     _credits, _director = _staff_info(info)
-    if _credits:
-        lines.append(f'  <credits>{_x(_credits)}</credits>')
     if _director:
         lines.append(f'  <director>{_x(_director)}</director>')
+    if _credits:
+        lines.append(f'  <credits>{_x(_credits)}</credits>')
     lines.extend(_actor_block(info, uploader, cfg))
     lines.append('</episodedetails>')
     return '\n'.join(lines) + '\n'
 
 
 def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='', cfg=None, uploader_face='', uploader_id='', rating='', view_count='', like_count='', total_seasons=None, total_episodes=None, bvid='', season_id='', media_id=''):
-    """剧集总信息 tvshow.nfo"""
+    """剧集总信息 tvshow.nfo（对齐原版 TVShow NFO 字段）。"""
     cfg = cfg or {}
+    show_name = _clean(show_name)
+    year, prem, aired, added = _dt_parts(uploaded)
     lines = [
         '<?xml version="1.0" encoding="utf-8" standalone="yes"?>',
         '<tvshow>',
-        f'  <title>{_x(_clean(show_name))}</title>',
-        f'  <originaltitle>{_x(_clean(show_name))}</originaltitle>',
-        f'  <showtitle>{_x(_clean(show_name))}</showtitle>',
-        f'  <studio>{_x(_clean(uploader) or _clean(cfg.get("nfo_default_studio") or ""))}</studio>',
-        f'  <year>{_x(str(uploaded)[:4])}</year>',
-        f'  <premiered>{_date(uploaded)}</premiered>',
-        f'  <aired>{_date(uploaded)}</aired>',
-        f'  <dateadded>{_x(uploaded)} 00:00:00</dateadded>',
+        f'  <title>{_x(show_name)}</title>',
+        f'  <originaltitle>{_x(show_name)}</originaltitle>',
+        f'  <sorttitle>{_x(show_name)}</sorttitle>',
+        f'  <set><name>{_x(show_name)}</name></set>',
         f'  <plot>{_cdata(_clean(intro))}</plot>',
         '  <outline/>',
         '  <lockdata>true</lockdata>',
-        f'  <status>{_x(cfg.get("nfo_default_tvshow_status") or "Continuing")}</status>',
     ]
+    _mpaa = _clean(cfg.get('nfo_default_mpaa') or '')
+    if _mpaa:
+        lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
     if bvid:
         lines.append(f'  <uniqueid type="bilibili" default="true">{_x(bvid)}</uniqueid>')
     if season_id:
@@ -291,56 +295,89 @@ def tvshow_nfo(show_name, uploader, intro, uploaded, poster_url='', fanart_url='
     if media_id:
         lines.append(f'  <uniqueid type="bilibili_media">{_x(media_id)}</uniqueid>')
     _country = _clean(cfg.get('nfo_default_country') or '') or '中国'
-    if _country:
-        lines.append(f'  <country>{_x(_country)}</country>')
-    _mpaa = _clean(cfg.get('nfo_default_mpaa') or '')
-    if _mpaa:
-        lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
+    lines.append(f'  <country>{_x(_country)}</country>')
+    lines.append(f'  <status>{_x(cfg.get("nfo_default_tvshow_status") or "Continuing")}</status>')
     if total_seasons not in (None, '', 0):
         lines.append(f'  <totalseasons>{_x(total_seasons)}</totalseasons>')
     if total_episodes not in (None, '', 0):
         lines.append(f'  <totalepisodes>{_x(total_episodes)}</totalepisodes>')
-    if rating not in (None, '', 0):
-        lines.append(f'  <userrating>{_x(rating)}</userrating>')
-    if cfg.get('nfo_include_bilibili_info', True):
-        for _label, _v in (('播放量', view_count), ('点赞数', like_count)):
-            if _v not in (None, '', 0):
-                try:
-                    lines.append(f'  <tag>{_label}: {int(_v)}</tag>')
-                except Exception:
-                    pass
-    if poster_url:
-        lines.append(f'  <thumb aspect="poster">{_x(poster_url)}</thumb>')
-    if fanart_url:
-        lines.append(f'  <fanart><thumb>{_x(fanart_url)}</thumb></fanart>')
+    if year:
+        lines.append(f'  <year>{_x(year)}</year>')
+        lines.append(f'  <premiered>{_x(prem)}</premiered>')
+        lines.append(f'  <aired>{_x(aired)}</aired>')
+        lines.append(f'  <dateadded>{_x(added)}</dateadded>')
+    lines.append(f'  <studio>{_x(_studio(cfg))}</studio>')
     lines.extend(_actor_block({'uploader_face': uploader_face, 'uploader_id': uploader_id}, uploader, cfg))
+    if poster_url:
+        lines.append(f'  <thumb>{_x(poster_url)}</thumb>')
+        if fanart_url:
+            lines.append(f'  <fanart>{_x(fanart_url)}</fanart>')
     lines.append('</tvshow>')
     return '\n'.join(lines) + '\n'
 
 
-def season_nfo(show_name, season, intro, uploaded, cfg=None, rating='', total_episodes=None, bvid='', season_id='', media_id=''):
-    """季信息 season.nfo"""
+_CN_NUM = {1: '一', 2: '二', 3: '三', 4: '四', 5: '五', 6: '六', 7: '七', 8: '八', 9: '九', 10: '十',
+           11: '十一', 12: '十二', 13: '十三', 14: '十四', 15: '十五', 16: '十六', 17: '十七', 18: '十八',
+           19: '十九', 20: '二十'}
+
+
+def _season_cn(n):
+    try:
+        n = int(n)
+    except Exception:
+        n = 1
+    return _CN_NUM.get(n, str(n))
+
+
+def season_nfo(show_name, season, intro, uploaded, cfg=None, rating='', total_episodes=None, bvid='', season_id='', media_id='', uploader='', uploader_face='', uploader_id='', poster_url='', fanart_url=''):
+    """季信息 season.nfo（对齐原版 Season NFO 字段）。"""
+    cfg = cfg or {}
+    base_name = _clean(show_name).strip()
+    if base_name.startswith('合集·'):
+        base_name = base_name[3:].strip()
+    year, prem, aired, added = _dt_parts(uploaded)
+    try:
+        sn = int(season)
+    except Exception:
+        sn = 1
+    display_title = f'第{_season_cn(sn)}季 {base_name}'
     lines = [
         '<?xml version="1.0" encoding="utf-8" standalone="yes"?>',
         '<season>',
-        f'  <title>{_x(_clean(show_name))} 第{season}季</title>',
-        f'  <seasonnumber>{season}</seasonnumber>',
-        f'  <showtitle>{_x(_clean(show_name))}</showtitle>',
-        f'  <year>{_x(str(uploaded)[:4])}</year>',
-        f'  <premiered>{_date(uploaded)}</premiered>',
-        f'  <aired>{_date(uploaded)}</aired>',
-        f'  <dateadded>{_x(uploaded)} 00:00:00</dateadded>',
+        f'  <title>{_x(display_title)}</title>',
+        f'  <originaltitle>{_x(base_name)}</originaltitle>',
+        f'  <seasonnumber>{sn}</seasonnumber>',
+        f'  <sorttitle>{_x(base_name)} 第{sn:02d}季</sorttitle>',
+        f'  <set><name>{_x(base_name)}</name></set>',
         f'  <plot>{_cdata(_clean(intro))}</plot>',
         '  <outline/>',
         '  <lockdata>true</lockdata>',
     ]
     if rating not in (None, '', 0):
         lines.append(f'  <userrating>{_x(rating)}</userrating>')
+    if bvid:
+        lines.append(f'  <uniqueid type="bilibili" default="true">{_x(bvid)}</uniqueid>')
+    if season_id:
+        lines.append(f'  <uniqueid type="bilibili_season">{_x(season_id)}</uniqueid>')
+    if media_id:
+        lines.append(f'  <uniqueid type="bilibili_media">{_x(media_id)}</uniqueid>')
+    _country = _clean(cfg.get('nfo_default_country') or '') or '中国'
+    lines.append(f'  <country>{_x(_country)}</country>')
+    lines.append(f'  <status>{_x(cfg.get("nfo_default_tvshow_status") or "Continuing")}</status>')
     if total_episodes not in (None, '', 0):
         lines.append(f'  <totalepisodes>{_x(total_episodes)}</totalepisodes>')
-    _mpaa = _clean((cfg or {}).get('nfo_default_mpaa') or '')
-    if _mpaa:
-        lines.append(f'  <mpaa>{_x(_mpaa)}</mpaa>')
+    if year:
+        lines.append(f'  <year>{_x(year)}</year>')
+        lines.append(f'  <premiered>{_x(prem)}</premiered>')
+        lines.append(f'  <aired>{_x(aired)}</aired>')
+        lines.append(f'  <dateadded>{_x(added)}</dateadded>')
+    lines.append(f'  <studio>{_x(_studio(cfg))}</studio>')
+    if uploader:
+        lines.extend(_actor_block({'uploader_face': uploader_face, 'uploader_id': uploader_id}, uploader, cfg))
+    if poster_url:
+        lines.append(f'  <thumb>{_x(poster_url)}</thumb>')
+        if fanart_url:
+            lines.append(f'  <fanart>{_x(fanart_url)}</fanart>')
     lines.append('</season>')
     return '\n'.join(lines) + '\n'
 
@@ -460,7 +497,7 @@ def write_series_nfos(series_root, src, infos, cfg=None):
         seasons.setdefault(season, []).append((jf, info, ep))
     show_root.mkdir(parents=True, exist_ok=True)
     (show_root / 'tvshow.nfo').write_text(
-        tvshow_nfo(show_name, uploader, intro, uploaded, poster, fanart, cfg, first.get('uploader_face') or '', str(first.get('uploader_id') or ''), first.get('rating_score') or '', first.get('view_count') or '', first.get('like_count') or '', total_seasons=len(seasons), total_episodes=len(entries), bvid=str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or '')), encoding='utf-8')
+        tvshow_nfo(show_name, uploader, first.get('uploader_sign') or '', _aired_dt(first, cfg), poster, poster, cfg, first.get('uploader_face') or '', str(first.get('uploader_id') or ''), first.get('rating_score') or '', first.get('view_count') or '', first.get('like_count') or '', total_seasons=len(seasons), total_episodes=len(entries), bvid=str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or '')), encoding='utf-8')
     for season, eps in sorted(seasons.items()):
         sdir = eps[0][0].parent if use_season else series_root
         sdir.mkdir(parents=True, exist_ok=True)
@@ -472,7 +509,7 @@ def write_series_nfos(series_root, src, infos, cfg=None):
         # 原版：season.nfo 只在 Season 文件夹结构下生成；平铺模式只有 tvshow.nfo + 每集 nfo
         if use_season:
             (sdir / 'season.nfo').write_text(
-                season_nfo(show_name, season, intro, uploaded, cfg, _srate, total_episodes=len(eps)), encoding='utf-8')
+                season_nfo(show_name, season, intro, _aired_dt(first, cfg), cfg, _srate, total_episodes=len(eps), bvid=str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or ''), uploader=uploader, uploader_face=first.get('uploader_face') or '', uploader_id=str(first.get('uploader_id') or ''), poster_url=poster, fanart_url=poster), encoding='utf-8')
         for jf, info, ep in sorted(eps, key=lambda x: x[2]):
             ep_path = Path(str(jf).replace('.info.json', '.nfo'))
             ep_path.write_text(episode_nfo(info, season, ep, cfg), encoding='utf-8')

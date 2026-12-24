@@ -65,17 +65,23 @@ for _ln in _all_logs:
     _s = str(_ln)
     if any(_k in _s for _k in _KW) or len(_logs) < 3:  # 保留前3条做上下文
         _logs.append(_s)
-    if len(_logs) >= 60:  # 硬上限
+    if len(_logs) >= 40:  # 硬上限
         break
 _now = time.strftime('%Y-%m-%d %H:%M:%S')
-# 清理7天前的旧日志（控制历史累积）
+# 清理7天前的旧日志：仅超1500行时才清理，避免每轮全表扫+DELETE
 try:
-    d1("DELETE FROM sync_logs WHERE created_at < datetime('now', '-7 days')", [])
+    _lc = d1("SELECT COUNT(*) c FROM sync_logs", [])
+    _ln = int(((_lc or {}).get('result') or [{}])[0].get('results') or [{}])[0].get('c') or 0
+    if _ln > 1500:
+        d1("DELETE FROM sync_logs WHERE created_at < datetime('now', '-7 days')", [])
 except Exception:
     pass
-# download_tasks 只保留最近200条（任务进度看板用，无需长期留存）
+# download_tasks 保留最近1000条：仅超过1500条时批量清理，避免每轮都产生V行DELETE写
 try:
-    d1("DELETE FROM download_tasks WHERE id NOT IN (SELECT id FROM download_tasks ORDER BY id DESC LIMIT 200)", [])
+    _cnt = d1("SELECT COUNT(*) c FROM download_tasks", [])
+    _c = int(((_cnt or {}).get('result') or [{}])[0].get('results') or [{}])[0].get('c') or 0
+    if _c > 1500:
+        d1("DELETE FROM download_tasks WHERE id NOT IN (SELECT id FROM download_tasks ORDER BY id DESC LIMIT 1000)", [])
 except Exception:
     pass
 with _cf.ThreadPoolExecutor(max_workers=3) as _ex:

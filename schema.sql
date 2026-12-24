@@ -138,7 +138,14 @@ CREATE TABLE IF NOT EXISTS danmaku_refresh (
 CREATE INDEX IF NOT EXISTS idx_sources_type ON sources(type);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON sync_jobs(status);
 CREATE INDEX IF NOT EXISTS idx_files_remote ON cloud_files(remote_file_id);
-CREATE INDEX IF NOT EXISTS idx_items_source ON synced_items(source_id);
+-- 关键：cloud_files 按路径+文件名查重（每上传文件2次），无索引会全表扫导致 rows_read 暴涨
+CREATE INDEX IF NOT EXISTS idx_files_path_name ON cloud_files(remote_path,file_name);
+CREATE INDEX IF NOT EXISTS idx_files_video_key ON cloud_files(video_key);
+-- download_tasks 每视频4次按 job_id+source_id+bvid 查/更新，无索引全表扫
+CREATE INDEX IF NOT EXISTS idx_tasks_job_src_bvid ON download_tasks(job_id,source_id,bvid);
+-- synced_items 已有 UNIQUE(source_id,item_key) 覆盖 source_id 查询，idx_items_source 冗余，去掉省写入放大
+-- 弹幕刷新按 source_id 删除
+CREATE INDEX IF NOT EXISTS idx_danmaku_source ON danmaku_refresh(source_id);
 
 -- 同步日志
 CREATE TABLE IF NOT EXISTS sync_logs (

@@ -714,6 +714,29 @@ def process_pending_file_uploads(cloud):
     return total
 
 
+_D1_INDEXES_READY = False
+
+def _ensure_d1_indexes():
+    """一次性补关键索引（兼容旧D1库）：消除 cloud_files/download_tasks 的全表扫描。"""
+    global _D1_INDEXES_READY
+    if _D1_INDEXES_READY:
+        return
+    _D1_INDEXES_READY = True
+    _ddls = [
+        "CREATE INDEX IF NOT EXISTS idx_files_path_name ON cloud_files(remote_path,file_name)",
+        "CREATE INDEX IF NOT EXISTS idx_files_video_key ON cloud_files(video_key)",
+        "CREATE INDEX IF NOT EXISTS idx_tasks_job_src_bvid ON download_tasks(job_id,source_id,bvid)",
+        "CREATE INDEX IF NOT EXISTS idx_danmaku_source ON danmaku_refresh(source_id)",
+    ]
+    for _sql in _ddls:
+        try:
+            d1_exec(_sql)
+        except Exception:
+            pass
+
+
+_PROGRESS_LAST = {'text': None, 'cur': None, 'tot': None}
+
 def _set_job_progress(text=None, current=None, total=None):
     try:
         jid = _current_job_id()
@@ -721,6 +744,12 @@ def _set_job_progress(text=None, current=None, total=None):
             return
         if text is None:
             text = ''
+        # 相同进度不重复写 D1（省每轮多次 UPDATE 同一行）
+        _cur = int(current or 0) if current is not None else None
+        _tot = int(total or 0) if total is not None else None
+        if (text, _cur, _tot) == (_PROGRESS_LAST['text'], _PROGRESS_LAST['cur'], _PROGRESS_LAST['tot']):
+            return
+        _PROGRESS_LAST['text'], _PROGRESS_LAST['cur'], _PROGRESS_LAST['tot'] = text, _cur, _tot
         if current is None and total is None:
             d1_exec('UPDATE sync_jobs SET progress_text=? WHERE id=?', (str(text), jid))
         else:
@@ -758,8 +787,9 @@ def create_pending_download_tasks(src, archive_titles, archive_path):
     for vid, title in archive_titles.items():
         if vid not in saved_ids:
             continue
+        # 直接写 running：省去每视频一次 mark_task_running UPDATE，且取消逻辑仍可读 running 状态
         _tbatch.append((job_id, src.get('id'), src.get('name') or '', str(vid), str(title or ''),
-                        'pending', '', now_s, now_s))
+                        'running', '', now_s, now_s))
         vids.add(vid)
     for _i in range(0, len(_tbatch), 10):
         _chunk = _tbatch[_i:_i + 10]
@@ -773,12 +803,8 @@ def create_pending_download_tasks(src, archive_titles, archive_path):
 
 
 def mark_task_running(src, bvid):
-    try:
-        _job = _current_job_id()
-        d1_exec("UPDATE download_tasks SET status='running', updated_at=? WHERE job_id=? AND source_id=? AND bvid=? AND status='pending'",
-                (time.strftime('%Y-%m-%d %H:%M:%S'), _job, src.get('id'), str(bvid)))
-    except Exception:
-        pass
+    # 已在 create_pending_download_tasks 直接写 running，无需再写一次（省 D1 行写入）
+    return
 
 
 def task_status_for(src, bvid):
@@ -803,18 +829,21 @@ def finish_download_tasks(src, vids, failed_vids, cancelled_vids):
         return m.group(1) if m else str(v or '')
     _failed_n = {_nz(x) for x in (failed_vids or [])}
     _cancel_n = {_nz(x) for x in (cancelled_vids or [])}
-    for vid in vids:
-        if vid in _cancel_n:
-            continue
-        try:
-            if vid in _failed_n:
-                d1_exec("UPDATE download_tasks SET status='failed', error='上传失败', updated_at=? WHERE job_id=? AND source_id=? AND bvid=? AND status!='cancelled'",
-                        (now_s, _job, src.get('id'), str(vid)))
-            else:
-                d1_exec("UPDATE download_tasks SET status='success', error='', updated_at=? WHERE job_id=? AND source_id=? AND bvid=? AND status!='cancelled'",
-                        (now_s, _job, src.get('id'), str(vid)))
-        except Exception:
-            pass
+    ok_vids = [str(v) for v in vids if v not in _cancel_n and v not in _failed_n]
+    bad_vids = [str(v) for v in vids if v not in _cancel_n and v in _failed_n]
+    # 批量 UPDATE：每批50个bvid，行数不变但HTTP请求从 V 次降到 1~2 次
+    def _batch_update(group, status, errmsg):
+        for _i in range(0, len(group), 50):
+            _chunk = group[_i:_i + 50]
+            ph = ','.join(['?'] * len(_chunk))
+            sql = (f"UPDATE download_tasks SET status=?, error=?, updated_at=? "
+                   f"WHERE job_id=? AND source_id=? AND bvid IN ({ph}) AND status!='cancelled'")
+            try:
+                d1_exec(sql, (status, errmsg, now_s, _job, src.get('id'), *_chunk))
+            except Exception:
+                pass
+    _batch_update(ok_vids, 'success', '')
+    _batch_update(bad_vids, 'failed', '上传失败')
 
 
 def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_ids=None):
@@ -4977,6 +5006,7 @@ def main():
         return
     cloud = Cloud139(auth)
     _set_job_progress('准备同步')
+    _ensure_d1_indexes()
     ensure_danmaku_refresh_table()
     stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
     # 启动清理放到后台线程，与源处理(下载/上传)并行；结束前再汇总数
@@ -5033,14 +5063,14 @@ def main():
 
     # 用户主动的删除/迁移请求必须同步处理完再开始源同步：
     # 后台并发会在源上传同名文件时整目录删除，抹掉刚上传的内容（2026-12-22 审计）。
-    _bg_startup_cleanups()
-    # 订阅自动同步：新增/取消订阅的合集与收藏夹（在源列表确定前执行）
+    # 订阅自动同步先于启动清理：取消订阅写入的删除队列能在本轮 _bg_startup_cleanups 中立即执行
     try:
         sync_subscribed_sources(cloud, remote_root)
         _rows = (d1_exec('SELECT * FROM sources WHERE enabled=1').get('result') or [{}])[0].get('results') or []
         SOURCES[:] = _rows  # 刷新源快照，使新增订阅源立即进入本轮同步
     except Exception as _e:
         log(f'订阅自动同步异常: {str(_e)[:120]}')
+    _bg_startup_cleanups()
 
     _start_t = time.time()
     _new_videos = 0
@@ -5573,15 +5603,17 @@ def main():
                             _oldmaps = (d1_exec('SELECT id,remote_file_id FROM cloud_files WHERE remote_path=? AND file_name=? AND (video_key IS NULL OR video_key=?)', (target_dir, f.name, _vk)).get('result') or [{}])[0].get('results') or []
                         else:
                             _oldmaps = (d1_exec('SELECT id,remote_file_id FROM cloud_files WHERE remote_path=? AND file_name=? AND video_key IS NULL', (target_dir, f.name)).get('result') or [{}])[0].get('results') or []
-                    for _om in _oldmaps:
-                        _of = _om.get('remote_file_id')
-                        if _of:
-                            try:
-                                cloud_obj.remove([str(_of)])
-                            except Exception:
-                                pass
+                    _old_fids = [str(_om['remote_file_id']) for _om in _oldmaps if _om.get('remote_file_id')]
+                    _old_ids = [_om.get('id') for _om in _oldmaps if _om.get('id')]
+                    if _old_fids:
                         try:
-                            d1_exec('DELETE FROM cloud_files WHERE id=?', (_om.get('id'),))
+                            cloud_obj.remove(_old_fids)
+                        except Exception:
+                            pass
+                    if _old_ids:
+                        try:
+                            _ph = ','.join(['?'] * len(_old_ids))
+                            d1_exec(f'DELETE FROM cloud_files WHERE id IN ({_ph})', tuple(_old_ids))
                         except Exception:
                             pass
                 except Exception:
@@ -5738,7 +5770,6 @@ def main():
         return new_videos
 
     _paused = _paused_platforms()
-    _set_job_progress('清理队列完成，开始同步源')
     _src_list = [s for s in SOURCES if (s.get('source_id') or s.get('type') == 'watch_later')]
     if _paused:
         _before_n = len(_src_list)

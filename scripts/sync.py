@@ -83,6 +83,8 @@ def _relay_url(base, kind, **params):
 
 
 class Cloud139:
+    _relay_only = False  # 本进程内一旦直连不可用就只用 Worker 中转，避免每片等 300s 超时
+
     def __init__(self, auth, proxy=None):
         self.auth = auth.replace('Basic ', '').strip()
         self.phone = base64.b64decode(self.auth).decode().split(':')[1]
@@ -285,18 +287,24 @@ class Cloud139:
             _relay = str(SETTINGS.get('worker_url') or '').strip().rstrip('/')
             _pwd = str(SETTINGS.get('admin_password') or 'admin123').strip()
             # 单片内部重试 3 次（只重传这一片，不重建整个 upload 会话）
-            # 直连优先(实测 5-6MB/s)，失败才回退 CF 中转兜底
+            # 直连优先(实测 5-6MB/s)，失败才回退 CF 中转兜底。
+            # 一旦直连超时，本进程后续分片直接走中转，避免每片都白等 300s 超时。
             last = None
+            _first_direct = not Cloud139._relay_only
             for _patt in range(1, 4):
-                try:
-                    r = _session.put(url, data=chunk, headers={
-                        'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))},
-                        timeout=timeout)
-                    if r.status_code // 100 == 2:
-                        return
-                    last = RuntimeError(f'直连 PUT 失败 {r.status_code} {r.text[:100]}')
-                except Exception as _e:
-                    last = _e
+                if not Cloud139._relay_only:
+                    try:
+                        r = _session.put(url, data=chunk, headers={
+                            'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))},
+                            timeout=timeout)
+                        if r.status_code // 100 == 2:
+                            return
+                        last = RuntimeError(f'直连 PUT 失败 {r.status_code} {r.text[:100]}')
+                        if r.status_code == 403:
+                            Cloud139._relay_only = True
+                    except Exception as _e:
+                        last = _e
+                        Cloud139._relay_only = True
                 # 直连失败 → 回退 Worker 中转
                 if _relay:
                     try:
@@ -309,7 +317,8 @@ class Cloud139:
                         r = _session.put(_target, data=chunk, headers={'Content-Type': 'application/octet-stream'}, timeout=timeout)
                         _rj = r.json()
                         if r.status_code // 100 == 2 and _rj.get('success'):
-                            log(f'直连失败，中转成功(片{idx+1}): {str(last)[:60]}')
+                            if _first_direct:
+                                log(f'直连失败，本次转录改走中转(片{idx+1}): {str(last)[:60]}')
                             return
                     except Exception as _re:
                         pass

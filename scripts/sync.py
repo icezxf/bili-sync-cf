@@ -65,6 +65,22 @@ def sign(body, ts, rnd):
     return md5(md5(b64) + md5(f'{ts}:{rnd}')).upper()
 
 
+def _note_upload_bytes(nbytes):
+    """记录本轮已上传字节数；持续低速(<100KB/s)则标记 slow_abort 快速失败本轮剩余上传。"""
+    try:
+        if Cloud139._up_t0 is None:
+            Cloud139._up_t0 = time.time()
+        Cloud139._up_bytes += int(nbytes or 0)
+        _el = time.time() - Cloud139._up_t0
+        if _el >= 600 and Cloud139._up_bytes >= 8 * 1024 * 1024:
+            if Cloud139._up_bytes / _el < 100 * 1024:
+                if not Cloud139._slow_abort:
+                    log(f'上传速度过低({Cloud139._up_bytes / _el / 1024:.0f}KB/s)，本轮放弃剩余上传等下一轮')
+                Cloud139._slow_abort = True
+    except Exception:
+        pass
+
+
 def _relay_url(base, kind, **params):
     """构造中转 URL。CF Worker 用 /api/cloud/relay-*，EdgeOne 用 /relay139?api= 或 ?url=。"""
     import urllib.parse as _up
@@ -84,6 +100,9 @@ def _relay_url(base, kind, **params):
 
 class Cloud139:
     _relay_only = False  # 本进程内一旦直连不可用就只用 Worker 中转，避免每片等 300s 超时
+    _slow_abort = False  # 本轮上传速度持续低于阈值时放弃剩余上传，避免跑满 6h 被超时取消
+    _up_bytes = 0
+    _up_t0 = None
 
     def __init__(self, auth, proxy=None):
         self.auth = auth.replace('Basic ', '').strip()
@@ -298,6 +317,7 @@ class Cloud139:
                             'Content-Type': 'application/octet-stream', 'Content-Length': str(len(chunk))},
                             timeout=timeout)
                         if r.status_code // 100 == 2:
+                            _note_upload_bytes(len(chunk))
                             return
                         last = RuntimeError(f'直连 PUT 失败 {r.status_code} {r.text[:100]}')
                         if r.status_code == 403:
@@ -317,6 +337,7 @@ class Cloud139:
                         r = _session.put(_target, data=chunk, headers={'Content-Type': 'application/octet-stream'}, timeout=timeout)
                         _rj = r.json()
                         if r.status_code // 100 == 2 and _rj.get('success'):
+                            _note_upload_bytes(len(chunk))
                             if _first_direct:
                                 log(f'直连失败，本次转录改走中转(片{idx+1}): {str(last)[:60]}')
                             return
@@ -330,6 +351,8 @@ class Cloud139:
         _max_attempts = 2 if size > 500 * 1024 * 1024 else 3  # 超大文件减少重建会话轮数
         for attempt in range(1, _max_attempts + 1):
             try:
+                if Cloud139._slow_abort:
+                    raise RuntimeError('本轮上传速度过低(<100KB/s)，跳过剩余上传等待下轮')
                 created = self.call('/file/create', {
                     'parentFileId': dir_id, 'name': name, 'type': 'file', 'contentHash': digest,
                     'contentHashAlgorithm': 'SHA256', 'contentType': 'application/octet-stream',
@@ -366,6 +389,8 @@ class Cloud139:
                 from concurrent.futures import ThreadPoolExecutor as _UPE
                 def _do_part(i_pi):
                     i, pi = i_pi
+                    if Cloud139._slow_abort:
+                        raise RuntimeError('本轮上传速度过低，跳过剩余上传')
                     url = pi.get('uploadUrl') or ''
                     if not url:
                         raise RuntimeError(f'分片 {i+1} 无 uploadUrl: {name}')

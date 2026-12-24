@@ -31,7 +31,7 @@ SETTINGS = {r['key']: _parse(r['value']) for r in json.load(open('settings.json'
 SOURCES = json.load(open('sources.json'))
 
 LOG_LINES = []
-_DELETED_THIS_RUN = set()  # 本轮 scan_source_deleted 已删除的 bvid，防止 save_archive 用旧archive写回(resurrect)
+_DELETED_THIS_RUN = {}  # 本轮 scan_source_deleted 已删除的 bvid，按 source_id 隔离防止多源并发误排除
 _SYNC_WRITE_FAILURES = [0]  # D1 写回失败计数，供 report 判定任务成败
 _SYNC_ITEMS_COLS_READY = False
 _AUTO_SUBSCRIBE_COL_READY = False
@@ -191,14 +191,14 @@ class Cloud139:
         return items
 
     def ensure_dir(self, path):
-        # 139 的 /file/create 无幂等：并发创建同名目录时会自动加时间戳后缀(auto_rename)，
-        # 导致文件分散到两个目录、且 D1 映射路径错配。实例级锁保证同实例内目录创建串行。
+        # 139 的 /file/create 无幂等：并发创建同名目录会自动加时间戳后缀(auto_rename)，
+        # 导致文件分散到两个目录、D1 映射路径错配。类级共享锁 + 共享别名表保证跨源并发也互斥。
         import threading as _th_e
-        if not hasattr(self, '_dir_lock'):
-            self._dir_lock = _th_e.Lock()
-        if not hasattr(self, '_dir_alias'):
-            self._dir_alias = {}
-        with self._dir_lock:
+        cls = type(self)
+        if not hasattr(cls, '_dir_lock'):
+            cls._dir_lock = _th_e.Lock()
+            cls._dir_alias = {}
+        with cls._dir_lock:
             parent = '/'
             cur = ''
             for part in [p for p in path.split('/') if p.strip()]:
@@ -225,7 +225,7 @@ class Cloud139:
 
     def real_path(self, path):
         """把期望路径按 139 auto_rename 的别名还原为真实路径。"""
-        alias = getattr(self, '_dir_alias', {})
+        alias = getattr(type(self), '_dir_alias', {})
         p = str(path or '').strip('/')
         if p in alias:
             return p.rsplit('/', 1)[0] + '/' + alias[p] if '/' in p else alias[p]
@@ -890,13 +890,13 @@ def save_archive_to_d1(src_id, archive_path, titles=None, metas=None, exclude_id
         m = _re_sav.match(r'^(BV[0-9A-Za-z]{10})_p\d+$', str(v or ''))
         return m.group(1) if m else str(v or '')
     _excl_norm = {_norm_sv(x) for x in (exclude_ids or [])}
-    _excl_norm |= _DELETED_THIS_RUN  # 排除本轮已下架删除的视频，防止用旧archive写回
+    _excl_norm |= _DELETED_THIS_RUN.get(src_id, set())  # 只排除本源已下架删除的视频
     for line in Path(archive_path).read_text(encoding='utf-8').splitlines():
         key = line.strip()
         if not key:
             continue
         vid = key.split()[-1]
-        if _excl_norm and vid in _excl_norm:
+        if _excl_norm and _norm_sv(vid) in _excl_norm:
             continue
         meta = metas.get(vid) or metas.get(_norm_sv(vid)) or {}
         title = meta.get('title') or titles.get(vid, '')
@@ -1814,7 +1814,7 @@ def scan_source_deleted(src, cloud, remote_root, platform, stats):
         _del_sync_ids.append(row_id)
         # 记录被删 bvid：save_archive 重放旧archive时必须排除，否则下架视频被写回(resurrect)
         try:
-            _DELETED_THIS_RUN.add(_norm_bv(str(key or '').split()[-1]))
+            _DELETED_THIS_RUN.setdefault(src.get('id'), set()).add(_norm_bv(str(key or '').split()[-1]))
         except Exception:
             pass
     # 整目录删：解析目录 fileId，用 batchTrash 删整个目录（递归，连 D1 未登记的文件一起删）
@@ -2966,11 +2966,12 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
         if src.get('audio_only_m4a_only'):
             # 仅M4A：只选 m4a 音轨，强制转码输出 .m4a（原版 audio_only 恒输出 m4a）
             afmt = 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]'
-            cmd += ['-f', afmt, '--extract-audio', '--audio-format', 'm4a']
+            cmd += ['-f', afmt, '--extract-audio', '--audio-format', 'm4a', '--write-info-json']
         else:
             # 仅音频：纯音轨，不要 best 兜底（best会选DASH混合流浪费流量）
             afmt = 'bestaudio'
-            cmd += ['-f', afmt, '--extract-audio']
+            cmd += ['-f', afmt, '--extract-audio', '--write-info-json']
+        # info.json 是 archive/下载任务/NFO 的数据源，audio_only 也必须写
     else:
         # yt-dlp 没有 --write-nfo；用 info.json + description，下载后由 generate_nfo 生成 NFO
         cmd += ['--write-thumbnail', '--write-info-json', '--write-description']
@@ -3840,7 +3841,8 @@ def refresh_danmaku_due(cloud):
         for r in rows_:
             page = int(r.get('page') or 1)
             data = res.get(page)
-            if not data or not data.get('ass'):
+            # 0条弹幕不写空ASS（对齐初始下载逻辑）
+            if not data or int(data.get('count') or 0) <= 0 or not str(data.get('ass') or '').strip():
                 continue
             try:
                 fn = r.get('file_name') or 'danmaku.ass'
@@ -4111,7 +4113,7 @@ def process_pending_danmaku(cloud):
             for dr in drows:
                 page = int(dr.get('page') or 1)
                 data = res.get(page)
-                if not data:
+                if not data or int(data.get('count') or 0) <= 0 or not str(data.get('ass') or '').strip():
                     continue
                 fn = dr.get('file_name') or 'danmaku.ass'
                 tmp = tmpdir / fn
@@ -4345,6 +4347,7 @@ def sync_subscribed_sources(cloud, remote_root):
             except Exception:
                 pass
             d1_exec('DELETE FROM danmaku_refresh WHERE source_id=?', (rid,))
+            d1_exec('DELETE FROM download_tasks WHERE source_id=?', (rid,))
             d1_exec('DELETE FROM synced_items WHERE source_id=?', (rid,))
             d1_exec('DELETE FROM sources WHERE id=?', (rid,))
             removed += 1
@@ -4748,13 +4751,14 @@ def process_pending_source_moves(cloud):
                         pass
                     cloud.download_file(fid, str(tmp))
                     did = cloud.ensure_dir(new_path)
+                    _real_new = cloud.real_path(new_path)
                     new_fid = cloud.upload(did, str(tmp))
                     now_s = time.strftime('%Y-%m-%d %H:%M:%S')
                     d1_exec('UPDATE cloud_files SET remote_path=?, remote_file_id=?, size=?, created_at=? WHERE id=?',
-                            (new_path, new_fid, sz, now_s, m.get('id')))
+                            (_real_new, new_fid, sz, now_s, m.get('id')))
                     try:
                         d1_exec('UPDATE danmaku_refresh SET item_key=?, remote_path=?, remote_file_id=? WHERE item_key=?',
-                                (new_path + '/' + str(m.get('file_name') or ''), new_path, new_fid,
+                                (_real_new + '/' + str(m.get('file_name') or ''), _real_new, new_fid,
                                  old_path + '/' + str(m.get('file_name') or '')))
                     except Exception:
                         pass
@@ -5010,7 +5014,6 @@ def main():
     ensure_danmaku_refresh_table()
     stats = {'uploaded': 0, 'deleted': 0, 'failed': 0, 'videos': [], 'video_titles': []}
     # 启动清理放到后台线程，与源处理(下载/上传)并行；结束前再汇总数
-    import threading as _thr_su
     _su_state = {'uploaded': 0, 'deleted': 0}
 
     def _bg_startup_cleanups():
@@ -5521,7 +5524,6 @@ def main():
             _failed_vids = set()
             _cancelled_vids = set()
             _task_vids = set()
-            _task_status_cache = {}
             _task_started = set()
             _retry_uploads = []
             try:

@@ -4698,7 +4698,7 @@ def _regen_existing_nfos(cloud):
                                               _nfo._aired_dt(first, cfg), cfg, total_episodes=len(infos),
                                               bvid=str(first.get('id') or ''), uploader=uploader,
                                               uploader_face=face, uploader_id=uid,
-                                              poster_url=poster, fanart_url=poster)
+                                              poster_url=poster, fanart_url=poster, genres=_nfo._genres(first, cfg))
                 else:
                     info = infos.get(bv)
                     if not info:

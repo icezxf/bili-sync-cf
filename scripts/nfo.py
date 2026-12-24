@@ -329,7 +329,7 @@ def _season_cn(n):
     return _CN_NUM.get(n, str(n))
 
 
-def season_nfo(show_name, season, intro, uploaded, cfg=None, rating='', total_episodes=None, bvid='', season_id='', media_id='', uploader='', uploader_face='', uploader_id='', poster_url='', fanart_url=''):
+def season_nfo(show_name, season, intro, uploaded, cfg=None, rating='', total_episodes=None, bvid='', season_id='', media_id='', uploader='', uploader_face='', uploader_id='', poster_url='', fanart_url='', genres=None):
     """季信息 season.nfo（对齐原版 Season NFO 字段）。"""
     cfg = cfg or {}
     base_name = _clean(show_name).strip()
@@ -361,6 +361,10 @@ def season_nfo(show_name, season, intro, uploaded, cfg=None, rating='', total_ep
         lines.append(f'  <uniqueid type="bilibili_season">{_x(season_id)}</uniqueid>')
     if media_id:
         lines.append(f'  <uniqueid type="bilibili_media">{_x(media_id)}</uniqueid>')
+    if cfg.get('nfo_include_genre', True):
+        for g in list(genres or []):
+            if g:
+                lines.append(f'  <genre>{_x(g)}</genre>')
     _country = _clean(cfg.get('nfo_default_country') or '') or '中国'
     lines.append(f'  <country>{_x(_country)}</country>')
     lines.append(f'  <status>{_x(cfg.get("nfo_default_tvshow_status") or "Continuing")}</status>')
@@ -509,7 +513,7 @@ def write_series_nfos(series_root, src, infos, cfg=None):
         # 原版：season.nfo 只在 Season 文件夹结构下生成；平铺模式只有 tvshow.nfo + 每集 nfo
         if use_season:
             (sdir / 'season.nfo').write_text(
-                season_nfo(show_name, season, intro, _aired_dt(first, cfg), cfg, _srate, total_episodes=len(eps), bvid=str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or ''), uploader=uploader, uploader_face=first.get('uploader_face') or '', uploader_id=str(first.get('uploader_id') or ''), poster_url=poster, fanart_url=poster), encoding='utf-8')
+                season_nfo(show_name, season, intro, _aired_dt(first, cfg), cfg, _srate, total_episodes=len(eps), bvid=str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or ''), uploader=uploader, uploader_face=first.get('uploader_face') or '', uploader_id=str(first.get('uploader_id') or ''), poster_url=poster, fanart_url=poster, genres=_genres(first, cfg)), encoding='utf-8')
         for jf, info, ep in sorted(eps, key=lambda x: x[2]):
             ep_path = Path(str(jf).replace('.info.json', '.nfo'))
             ep_path.write_text(episode_nfo(info, season, ep, cfg), encoding='utf-8')

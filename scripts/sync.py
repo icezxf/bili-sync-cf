@@ -2798,10 +2798,12 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
         _mode = str(SETTINGS.get('collection_folder_mode') or 'unified').strip().lower()
         _cname = __import__('re').sub(r'[\\/:*?"<>|]', '_', str(src.get('name') or '合集')).replace('%', '%%').strip() or '合集'
         _cu = (SETTINGS.get('collection_unified_name') or 'S01E{{episode_pad}}{{#if is_multi_page}}P{{pid_pad}}{{/if}} - {{title}}').strip()
-        if src.get('collection_aggregate_enabled') or _mode == 'up_seasonal':
+        # 对齐原版 workflow.rs:5056-5065：合集源不走全局 up_seasonal 归并，
+        # 只有源级 collection_aggregate_enabled 才启用同UP聚合；否则保持独立合集目录。
+        if src.get('collection_aggregate_enabled'):
             video_tpl = '{{upper_name}}/{{upper_name}}合集'
             page_tpl = _cu
-        elif _mode == 'unified':
+        elif _mode in ('unified', 'up_seasonal'):
             video_tpl = _cname
             page_tpl = _cu
         elif is_list:

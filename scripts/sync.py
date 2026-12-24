@@ -4241,6 +4241,11 @@ def sync_subscribed_sources(cloud, remote_root):
         except Exception:
             pass
         _AUTO_SUBSCRIBE_COL_READY = True
+    # 稍后再看是固定单源(无ID)，纳入自动订阅管理；与订阅合集/收藏夹一起走接管/新增逻辑
+    subs.append({
+        'key': 'watch_later:', 'type': 'watch_later', 'sid': '',
+        'name': '稍后再看', 'up_mid': '', 'up_name': '',
+    })
     # 2) 读取当前 auto_subscribe=1 的源
     try:
         rows = (d1_exec('SELECT id,type,source_id,name FROM sources WHERE auto_subscribe=1').get('result') or [{}])[0].get('results') or []

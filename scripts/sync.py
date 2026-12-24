@@ -5453,6 +5453,15 @@ def main():
     except Exception as _e:
         log(f'订阅自动同步异常: {str(_e)[:120]}')
     _bg_startup_cleanups()
+    if str(SETTINGS.get('nfo_regen_requested') or '').strip().lower() in ('1', 'true', 'yes'):
+        try:
+            _regen_existing_nfos(cloud)
+        except Exception as _e:
+            log(f'NFO重建异常: {str(_e)[:120]}')
+        try:
+            d1_exec("UPDATE settings SET value='false' WHERE key='nfo_regen_requested'")
+        except Exception:
+            pass
 
     _start_t = time.time()
     _new_videos = 0
@@ -6233,15 +6242,6 @@ def main():
 
     stats['uploaded'] += _su_state.get('uploaded', 0)
     stats['deleted'] += _su_state.get('deleted', 0)
-    if str(SETTINGS.get('nfo_regen_requested') or '').strip().lower() in ('1', 'true', 'yes'):
-        try:
-            _regen_existing_nfos(cloud)
-        except Exception as _e:
-            log(f'NFO重建异常: {str(_e)[:120]}')
-        try:
-            d1_exec("UPDATE settings SET value='false' WHERE key='nfo_regen_requested'")
-        except Exception:
-            pass
     _run_auto_cleanups()
     try:
         refresh_danmaku_due(cloud)

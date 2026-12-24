@@ -4253,6 +4253,92 @@ def _resolve_ffmpeg(exe=False):
     return raw
 
 
+def _migrate_auto_source_path(cloud, srow, remote_root):
+    """把无 cloud_dir 的自动订阅源迁到快捷路径模板目录（合集进 合集/<名>/Season 01）。"""
+    typ = str(srow.get('type') or '')
+    nm = str(srow.get('name') or '')
+    if typ not in ('collection', 'favorite') or not nm:
+        return 0
+    desired = _render_quick_path(typ, nm)
+    if not desired:
+        return 0
+    rr = str(remote_root or '').strip('/')
+    platform = platform_of(srow)
+    old_root = '/'.join([p for p in [rr, platform, nm] if p])
+    tmp_src = dict(srow)
+    tmp_src['cloud_dir'] = desired
+    new_base = _source_rel_dir(tmp_src, platform)
+    if typ == 'collection':
+        new_root = '/'.join([p for p in [rr, new_base, nm] if p])
+        _fs = str(SETTINGS.get('folder_structure') or 'Season {{season_pad}}').strip()
+        _fs = (_fs.replace('{{season_pad}}', '01').replace('{{season}}', '1').replace('{{year}}', '').strip('/') or 'Season 01')
+        season_dir = '/'.join([new_root, _fs])
+    else:
+        new_root = '/'.join([p for p in [rr, new_base] if p])
+        season_dir = ''
+    try:
+        maps = (d1_exec('SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE remote_path=? OR remote_path LIKE ?',
+                        (old_root, old_root + '/%')).get('result') or [{}])[0].get('results') or []
+    except Exception:
+        maps = []
+    moved = 0
+    failed = 0
+    for m in maps:
+        rp = str(m.get('remote_path') or '')
+        suffix = rp[len(old_root):] if rp.startswith(old_root) else ''
+        fname = str(m.get('file_name') or '')
+        if typ == 'collection':
+            import re as _re_mv
+            if _re_mv.match(r'^S\d+E\d+', fname) or fname.lower() == 'season.nfo':
+                target = season_dir
+            else:
+                target = new_root
+        else:
+            target = new_root + suffix
+        if not target or target == rp:
+            continue
+        fid = str(m.get('remote_file_id') or '')
+        tmp = WORKDIR / 'auto_mig_tmp' / f"{m.get('id')}_{fname}"
+        try:
+            tmp.parent.mkdir(parents=True, exist_ok=True)
+            if fid:
+                cloud.download_file(fid, str(tmp))
+            did = cloud.ensure_dir(target)
+            real_target = cloud.real_path(target)
+            new_fid = cloud.upload(did, str(tmp))
+            d1_exec('UPDATE cloud_files SET remote_path=?, remote_file_id=? WHERE id=?', (real_target, new_fid, m.get('id')))
+            try:
+                d1_exec('UPDATE danmaku_refresh SET item_key=?, remote_path=?, remote_file_id=? WHERE item_key=?',
+                        (real_target + '/' + fname, real_target, new_fid, rp + '/' + fname))
+            except Exception:
+                pass
+            try:
+                if fid:
+                    cloud.remove([fid])
+            except Exception:
+                pass
+            moved += 1
+        except Exception as e:
+            failed += 1
+            log(f'自动订阅路径迁移失败 {rp}/{fname}: {str(e)[:100]}')
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except Exception:
+                pass
+    if failed:
+        log(f'自动订阅路径迁移未完成(失败 {failed} 个)，保留 cloud_dir 下轮重试: {nm}')
+        return moved
+    try:
+        d1_exec('UPDATE sources SET cloud_dir=?, updated_at=? WHERE id=?',
+                (desired, time.strftime('%Y-%m-%d %H:%M:%S'), srow['id']))
+    except Exception:
+        pass
+    log(f'自动订阅路径迁移: {nm} -> {desired}, 迁移 {moved} 个文件')
+    return moved
+
+
 def sync_subscribed_sources(cloud, remote_root):
     """对齐用户需求：自动同步B站订阅的合集/收藏夹。
     每次同步枚举 /x/v3/fav/folder/collected/list：
@@ -4295,6 +4381,20 @@ def sync_subscribed_sources(cloud, remote_root):
     except Exception as e:
         log(f'订阅自动同步：枚举失败，跳过本轮（不删除任何源）: {str(e)[:100]}')
         return
+    # 自己的收藏夹（“我的收藏”同样自动同步）
+    try:
+        jc = _bili_http_get(f'https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid={uid}', timeout=20).json()
+        if jc.get('code') == 0:
+            for it in ((jc.get('data') or {}).get('list') or []):
+                fid = str(it.get('id') or it.get('fid') or '')
+                if not fid:
+                    continue
+                subs.append({
+                    'key': f'favorite:{fid}', 'type': 'favorite', 'sid': fid,
+                    'name': str(it.get('title') or '').strip(), 'up_mid': '', 'up_name': '',
+                })
+    except Exception as e:
+        log(f'订阅自动同步：枚举我的收藏夹失败，跳过该部分: {str(e)[:80]}')
     if not subs:
         log('订阅自动同步：订阅列表为空，跳过本轮（不删除任何源）')
         return
@@ -4313,7 +4413,7 @@ def sync_subscribed_sources(cloud, remote_root):
     })
     # 2) 读取当前 auto_subscribe=1 的源
     try:
-        rows = (d1_exec('SELECT id,type,source_id,name FROM sources WHERE auto_subscribe=1').get('result') or [{}])[0].get('results') or []
+        rows = (d1_exec('SELECT id,type,source_id,name,cloud_dir FROM sources WHERE auto_subscribe=1').get('result') or [{}])[0].get('results') or []
     except Exception as e:
         log(f'订阅自动同步：读取源失败，跳过: {str(e)[:80]}')
         return
@@ -4327,6 +4427,16 @@ def sync_subscribed_sources(cloud, remote_root):
     existing = {_norm_key(r.get('type'), r.get('source_id')): r for r in rows}
     want = {s['key']: s for s in subs}
     now_s = time.strftime('%Y-%m-%d %H:%M:%S')
+    # 已有自动源若 cloud_dir 为空：按快捷路径模板补齐并迁移已有云盘文件（单调一次）
+    for _r in rows:
+        try:
+            if str(_r.get('cloud_dir') or '').strip():
+                continue
+            if _r.get('type') not in ('collection', 'favorite'):
+                continue
+            _migrate_auto_source_path(cloud, _r, remote_root)
+        except Exception as _e:
+            log(f'自动订阅路径迁移异常 {_r.get("name")}: {str(_e)[:100]}')
     # 3) 新增订阅源；若已有同类型同ID的手动源则直接接管(标记auto_subscribe=1)，避免重复
     try:
         all_rows = (d1_exec('SELECT id,type,source_id FROM sources').get('result') or [{}])[0].get('results') or []
@@ -4357,7 +4467,7 @@ def sync_subscribed_sources(cloud, remote_root):
                 'INSERT INTO sources(type,name,enabled,source_id,cloud_dir,property,scan_deleted_videos,'
                 'scan_deleted_once,download_subtitle,download_danmaku,download_charge_videos,auto_subscribe,created_at,updated_at) '
                 'VALUES(?,?,1,?,?,?,?,?,?,?,?,?,?,?)',
-                (s['type'], s['name'], source_id, '', '{}', 1, 0, 1, 1, 1, 1, now_s, now_s))
+                (s['type'], s['name'], source_id, _render_quick_path(s['type'], s['name']), '{}', 1, 0, 1, 1, 1, 1, now_s, now_s))
             added += 1
             log(f'订阅自动同步：新增源 {s["type"]} {s["name"]} ({source_id})')
         except Exception as e:
@@ -4370,6 +4480,9 @@ def sync_subscribed_sources(cloud, remote_root):
         try:
             rid = r['id']
             sub_dir = _source_rel_dir(r, platform_of(r))
+            # 合集实际文件在 <base>/<合集名>/Season 01 下：删除 rel 精确到合集目录
+            if r.get('type') == 'collection' and r.get('name'):
+                sub_dir = sub_dir + '/' + str(r.get('name'))
             rel_dir = '/'.join([p for p in [remote_root, sub_dir] if p])
             d1_exec('INSERT INTO pending_source_deletions(source_id,name,type,rel_dir,created_at) VALUES(?,?,?,?,?)',
                     (rid, r.get('name') or '', r.get('type') or '', rel_dir, now_s))
@@ -4394,16 +4507,48 @@ def sync_subscribed_sources(cloud, remote_root):
         log(f'订阅自动同步完成：新增 {added}，删除 {removed}')
 
 
+_QUICK_PATH_DEFAULTS = {
+    'favorite': 'B站/收藏夹/{{name}}',
+    'collection': 'B站/合集/{{name}}',
+    'submission': 'B站/{{upper_name}}/{{name}}',
+    'bangumi': 'B站/番剧/{{name}}',
+}
+
+
+def _render_quick_path(stype, name):
+    """按快捷订阅路径模板（与前端 quickPathFor 同默认值）渲染 cloud_dir。"""
+    import re as _re_qp
+    key = str(stype or '') + '_quick_path'
+    tpl = SETTINGS.get(key)
+    if tpl is None or not str(tpl).strip():
+        tpl = _QUICK_PATH_DEFAULTS.get(stype, '')
+    tpl = str(tpl or '').strip()
+    if not tpl:
+        return ''
+    nm = _re_qp.sub(r'[\\/:*?"<>|]', '_', str(name or '')).strip()
+    out = tpl.replace('{{name}}', nm).replace('{{upper_name}}', '').replace('//', '/').strip('/')
+    return out
+
+
 def _source_rel_dir(src, platform):
-    """源的云盘根目录：优先 cloud_dir；否则按平台/源名自动分。
-    合集源(unified)例外：源名常与合集名相同，若再拼 high-level 源名会重复一层，
-    对齐原版"源根/合集名"：cloud_dir 空时合集源只用平台名当源根。"""
-    custom = str((src or {}).get('cloud_dir') or '').strip()
+    """源的云盘目录前缀：优先 cloud_dir；否则按平台/类型自动分（合集/收藏夹/番剧分类层）。"""
+    custom = str((src or {}).get('cloud_dir') or '').strip().strip('/')
+    st = (src or {}).get('type')
+    nm = str((src or {}).get('name') or '').strip()
     if custom:
-        return custom
-    if (src or {}).get('type') == 'collection':
-        return str(platform or 'B站')
-    return f'{platform}/{src["name"]}'
+        # 合集统一模板还会再加一次合集名：cloud_dir 已以合集名结尾时去重，避免 合集名/合集名
+        if st == 'collection' and nm:
+            if custom == nm:
+                custom = ''
+            elif custom.endswith('/' + nm):
+                custom = custom[:-len(nm) - 1].strip('/')
+        if custom:
+            return custom
+    if st == 'collection':
+        return f'{platform}/合集'
+    if st == 'favorite':
+        return f'{platform}/收藏夹/{nm}'
+    return f'{platform}/{nm}'
 
 
 def _protected_source_rel_dirs():

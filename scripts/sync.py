@@ -1320,6 +1320,31 @@ def fix_multi_page_season_layout(out, src):
                                 pass
 
 
+def drop_playlist_metadata(out):
+    """yt-dlp 下载合集/播放列表后会额外写 playlist 级元数据（S01E00 - 合集·xxx.info.json，
+    _type=playlist，id 为 mid_sid），它不是视频：若不过滤会被当成视频生成 NFO/封面并上传云盘。
+    """
+    dropped = 0
+    for jf in list(out.rglob('*.info.json')):
+        try:
+            info = json.loads(jf.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        if str(info.get('_type') or '') != 'playlist':
+            continue
+        base = jf.name[:-len('.info.json')]
+        for f in list(jf.parent.iterdir()):
+            if f.is_file() and (f.name == base or f.name.startswith(base + '.') or f.name.startswith(base + '-')):
+                try:
+                    f.unlink()
+                except Exception:
+                    pass
+        dropped += 1
+    if dropped:
+        log(f'清理playlist级元数据 {dropped} 个(非视频条目)')
+    return dropped
+
+
 def skip_bangumi_preview_files(out, src):
     """skip_bangumi_preview: 删除番剧预告集文件并从 archive 移除。"""
     if src.get('type') != 'bangumi':
@@ -2837,6 +2862,13 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
             page_tpl = _cu
         elif is_list:
             page_tpl = (SETTINGS.get('multi_page_name') or 'P{{pid_pad}}.{{ptitle}}').strip()
+        # 对齐原版 workflow.rs：合集源 collection_use_season_structure=true 时放入 Season NN 子目录
+        if SETTINGS.get('collection_use_season_structure', True) and not src.get('flat_folder'):
+            _fs = str(SETTINGS.get('folder_structure') or 'Season {{season_pad}}').strip()
+            _fs = (_fs.replace('{{season_pad}}', '01').replace('{{season}}', '1')
+                   .replace('{{year}}', '').strip('/') or 'Season 01')
+            if _fs and not video_tpl.endswith('/' + _fs):
+                video_tpl = video_tpl + '/' + _fs
     elif is_list and _stype != 'watch_later':
         page_tpl = (SETTINGS.get('multi_page_name') or 'P{{pid_pad}}.{{ptitle}}').strip()
     if src.get('flat_folder'):
@@ -4313,9 +4345,13 @@ def sync_subscribed_sources(cloud, remote_root):
             except Exception:
                 pass
             continue
-        if not s['name'] or not s['sid']:
+        if not s['name'] or (not s['sid'] and s['type'] != 'watch_later'):
             continue
-        source_id = s['sid'] if s['type'] == 'favorite' else (f"{s['up_mid']}:{s['sid']}" if s['up_mid'] else s['sid'])
+        # watch_later 是固定单源，无 source_id
+        if s['type'] == 'watch_later':
+            source_id = ''
+        else:
+            source_id = s['sid'] if s['type'] == 'favorite' else (f"{s['up_mid']}:{s['sid']}" if s['up_mid'] else s['sid'])
         try:
             d1_exec(
                 'INSERT INTO sources(type,name,enabled,source_id,cloud_dir,property,scan_deleted_videos,'
@@ -4397,6 +4433,39 @@ def _protected_source_rel_dirs():
     except Exception:
         pass
     return sorted(dirs, key=len, reverse=True)
+
+
+def _clean_playlist_meta_uploads(cloud):
+    """清理历史 bug 上传的 playlist 级元数据垃圾（yt-dlp 把合集 playlist 写成 S01E00 条目）。
+    这些不是视频（集号从1开始，E00 永不合法），删除云盘文件与 D1 映射。"""
+    try:
+        rows = (d1_exec("SELECT id,remote_file_id,remote_path,file_name FROM cloud_files WHERE file_name LIKE 'S%E00 - %'").get('result') or [{}])[0].get('results') or []
+    except Exception:
+        rows = []
+    if not rows:
+        return 0
+    fids = [str(r.get('remote_file_id')) for r in rows if r.get('remote_file_id')]
+    try:
+        if fids:
+            cloud.remove(fids)
+            time.sleep(1.5)
+    except Exception as e:
+        log(f'删除playlist元数据垃圾失败: {e}')
+    dirs = set()
+    for r in rows:
+        try:
+            d1_exec('DELETE FROM cloud_files WHERE id=?', (r.get('id'),))
+        except Exception:
+            pass
+        if r.get('remote_path'):
+            dirs.add(str(r.get('remote_path')))
+    for d in sorted(dirs, key=lambda x: len(str(x)), reverse=True):
+        try:
+            cloud.cleanup_empty_dirs(d)
+        except Exception:
+            pass
+    log(f'清理playlist级元数据垃圾 {len(rows)} 个(S01E00)')
+    return len(rows)
 
 
 def _clean_zero_byte_cloud_files(cloud):
@@ -5046,6 +5115,7 @@ def main():
             ('清理错误季级NFO', lambda: _clean_wrong_series_metadata(cloud), 'deleted'),
             ('清理空壳视频目录', lambda: _clean_empty_video_dirs(cloud), 'deleted'),
             ('清理历史中间产物', lambda: _clean_legacy_intermediate_cloud_files(cloud), 'deleted'),
+            ('清理playlist元数据垃圾', lambda: _clean_playlist_meta_uploads(cloud), 'deleted'),
             ('清理多余封面', lambda: _clean_legacy_extra_covers(cloud), 'deleted'),
             ('重传待上传文件', lambda: process_pending_file_uploads(cloud), 'uploaded'),
         ]
@@ -5252,6 +5322,11 @@ def main():
                     _out = (_r.stdout or '')[-500:]
                     log('yt-dlp 失败: ' + (_err or _out))
                     raise RuntimeError('yt-dlp exit %d' % _r.returncode)
+            # 先剔除 yt-dlp 的 playlist 级元数据（非视频，避免被当视频生成/上传）
+            try:
+                drop_playlist_metadata(out)
+            except Exception:
+                pass
             # 下载的文件列表（--download-archive 已跳过已下的）
             downloaded = [f for f in out.rglob('*') if f.is_file()]
             if not downloaded:

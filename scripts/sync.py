@@ -4675,6 +4675,7 @@ def _regen_existing_nfos(cloud):
             except Exception:
                 pass
         first = infos.get(order[0]) if order else {}
+        _src_cnt = 0
         show_name = str(src.get('name') or '')
         uploader = _nfo._clean(first.get('uploader') or '')
         face = first.get('uploader_face') or ''
@@ -4729,6 +4730,7 @@ def _regen_existing_nfos(cloud):
                 d1_exec('UPDATE cloud_files SET remote_file_id=?, size=?, remote_path=? WHERE id=?',
                         (new_fid, tmp.stat().st_size, real_dir, r.get('id')))
                 total += 1
+                _src_cnt += 1
             except Exception as e:
                 log(f'NFO重建上传失败 {fname}: {str(e)[:100]}')
             finally:
@@ -4737,8 +4739,8 @@ def _regen_existing_nfos(cloud):
                         tmp.unlink()
                 except Exception:
                     pass
-        if total:
-            log(f'NFO重建: 已更新 {src.get("name")} 的 {total} 个 nfo')
+        if _src_cnt:
+            log(f'NFO重建: 已更新 {src.get("name")} 的 {_src_cnt} 个 nfo')
     if total:
         log(f'NFO重建完成: 共更新 {total} 个 nfo')
     return total
@@ -4897,8 +4899,22 @@ def _clean_empty_video_dirs(cloud):
         rows = (d1_exec("SELECT id,remote_file_id,remote_path,file_name,video_key FROM cloud_files").get('result') or [{}])[0].get('results') or []
     except Exception:
         return 0
-    # 源根目录集合（保护）
+    # 源根目录集合（保护）：必须包含合集的实际目录（base + /合集名），
+    # 否则会把合集根目录（只有 tvshow/poster/folder，媒体在 Season 子目录）误判空壳并整目录递归删除。
     protected_roots = set(_protected_source_rel_dirs() or [])
+    try:
+        _src_rows = (d1_exec("SELECT id,name,type,cloud_dir FROM sources").get('result') or [{}])[0].get('results') or []
+    except Exception:
+        _src_rows = []
+    for _s in _src_rows:
+        if str(_s.get('type') or '') != 'collection':
+            continue
+        _nm = str(_s.get('name') or '').strip()
+        if not _nm:
+            continue
+        _b = _source_rel_dir(_s, platform_of(_s))
+        _rr = str(SETTINGS.get('mobile139_remote_root') or '').strip()
+        protected_roots.add('/'.join([x for x in [_rr, _b, _nm] if x]))
     # 按目录分组
     by_dir = {}
     for r in rows:
@@ -4915,6 +4931,9 @@ def _clean_empty_video_dirs(cloud):
             continue
         # 必须是某个源根目录的子目录
         if not any(rp.startswith(p + '/') for p in protected_roots):
+            continue
+        # 有子目录/其他目录下文件的父目录不能整目录删（避免递归误删 Season 内容）
+        if any(_p != rp and str(_p).startswith(rp + '/') for _p in by_dir):
             continue
         # 若该目录没有任何 video_key 文件 → 全是残留封面，整目录删
         has_video = any(f.get('video_key') for f in files)
@@ -4967,6 +4986,10 @@ def _clean_legacy_extra_covers(cloud):
         _legacy_roots = _protected_source_rel_dirs() or []
     except Exception:
         _legacy_roots = []
+    try:
+        _tv_roots = {str(x.get('remote_path') or '') for x in ((d1_exec("SELECT remote_path FROM cloud_files WHERE lower(file_name)='tvshow.nfo'").get('result') or [{}])[0].get('results') or []) if x.get('remote_path')}
+    except Exception:
+        _tv_roots = set()
     to_remove = []
     for r in rows:
         name = str(r.get('file_name') or '').lower()
@@ -4976,8 +4999,11 @@ def _clean_legacy_extra_covers(cloud):
             _is_src_root = any(str(rp).strip('/') == str(p).strip('/') for p in _legacy_roots)
             if not _is_src_root:
                 continue
-        # SeasonXX 图：只在非 Season 目录（源根目录）才删；真正 Season 目录里的保留
+        # SeasonXX 图：合集根（tvshow.nfo 所在系列根）与 Season 目录里的合法，保留；
+        # 只删源根/其它误生成位置的 SeasonXX 图
         if name.startswith('season') and (name.endswith('-thumb.jpg') or name.endswith('-poster.jpg') or name.endswith('-fanart.jpg')):
+            if rp in _tv_roots:
+                continue  # 系列根，SeasonXX 封面合法
             if _sre.search(r'Season\s*\d+', rp, _sre.I):
                 continue  # 真正的季目录，保留
         to_remove.append(r)

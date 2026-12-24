@@ -4338,9 +4338,10 @@ def _migrate_auto_source_path(cloud, srow, remote_root):
         if not target or target == rp:
             continue
         fid = str(m.get('remote_file_id') or '')
-        tmp = WORKDIR / 'auto_mig_tmp' / f"{m.get('id')}_{fname}"
+        _md = WORKDIR / 'auto_mig_tmp' / str(m.get('id'))
+        tmp = _md / fname
         try:
-            tmp.parent.mkdir(parents=True, exist_ok=True)
+            _md.mkdir(parents=True, exist_ok=True)
             if fid:
                 cloud.download_file(fid, str(tmp))
             did = cloud.ensure_dir(target)
@@ -4715,9 +4716,10 @@ def _regen_existing_nfos(cloud):
                 continue
             rdir = str(r.get('remote_path') or '').strip()
             old_fid = str(r.get('remote_file_id') or '')
-            tmp = WORKDIR / 'nfo_regen' / f"{sid}_{r.get('id')}.nfo"
+            _rp = WORKDIR / 'nfo_regen' / f"{sid}_{r.get('id')}"
+            tmp = _rp / fname
             try:
-                tmp.parent.mkdir(parents=True, exist_ok=True)
+                _rp.mkdir(parents=True, exist_ok=True)
                 tmp.write_text(content, encoding='utf-8')
                 try:
                     if old_fid:
@@ -5147,10 +5149,11 @@ def process_pending_source_moves(cloud):
                 old_path = str(m.get('remote_path') or '')
                 suffix = old_path[len(old):] if old_path.startswith(old) else ''
                 new_path = new + suffix
-                tmp = WORKDIR / 'move_tmp' / f"{m.get('id')}_{m.get('file_name') or 'file'}"
+                _mvm = WORKDIR / 'move_tmp' / str(m.get('id'))
+                tmp = _mvm / str(m.get('file_name') or 'file')
                 try:
                     try:
-                        tmp.parent.mkdir(parents=True, exist_ok=True)
+                        _mvm.mkdir(parents=True, exist_ok=True)
                     except Exception:
                         pass
                     cloud.download_file(fid, str(tmp))

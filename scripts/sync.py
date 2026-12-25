@@ -3077,6 +3077,61 @@ def _image_post_note(src, platform):
             log(f'{platform}图文作品：generate_image_post_video 关闭，仅保留图集原图')
 
 
+def _parse_selected_videos(src):
+    """返回 (是否启用选择模式, BVID列表)。对齐原版 get_selected_videos：
+    JSON 数组 [] 也算启用（表示不选历史、只追新）；None/空串表示未启用（全量）。"""
+    sel_v = (src or {}).get('selected_videos')
+    if sel_v is None:
+        return (False, [])
+    if isinstance(sel_v, list):
+        return (True, [str(x).strip() for x in sel_v if str(x).strip()])
+    if isinstance(sel_v, str):
+        t = sel_v.strip()
+        if not t:
+            return (False, [])
+        try:
+            v = json.loads(t)
+            if isinstance(v, list):
+                return (True, [str(x).strip() for x in v if str(x).strip()])
+        except Exception:
+            return (True, [x.strip() for x in t.replace('\n', ',').split(',') if x.strip()])
+        return (True, [])
+    return (False, [])
+
+
+def _is_new_since_source_created(src, pub_ts):
+    """对齐原版 utils/model.rs:456：视频发布时间 > 源创建时间 = 新投稿，自动放行。"""
+    if pub_ts in (None, ''):
+        return False
+    try:
+        pub_ts = float(pub_ts)
+    except Exception:
+        return False
+    ca = str((src or {}).get('created_at') or '').strip()
+    if not ca:
+        return False
+    try:
+        if 'T' in ca:
+            import datetime as _dt
+            created = _dt.datetime.fromisoformat(ca.replace('Z', '+00:00')).timestamp()
+        else:
+            import datetime as _dt
+            created = _dt.datetime.strptime(ca[:19], '%Y-%m-%d %H:%M:%S').replace(tzinfo=_dt.timezone(_dt.timedelta(hours=8))).timestamp()
+        return pub_ts > created
+    except Exception:
+        return False
+
+
+def _selected_videos_allowed(src, bvid, pub_ts=None):
+    """对齐原版选择性下载：未启用选择模式→全放行；启用→新视频自动放行，历史按列表。"""
+    enabled, sel = _parse_selected_videos(src)
+    if not enabled:
+        return True
+    if _is_new_since_source_created(src, pub_ts):
+        return True
+    return str(bvid) in sel
+
+
 def ytdlp_cmd(src, out, platform, fmt, large_active=False):
     """构造 yt-dlp 命令，带凭证/增量/参数。"""
     url = normalize_source_url(src)
@@ -3296,20 +3351,8 @@ def ytdlp_cmd(src, out, platform, fmt, large_active=False):
         filters.append(f'upload_date>={pa.replace("-", "")}')
     if pb:
         filters.append(f'upload_date<={pb.replace("-", "")}')
-    # 源级选择投稿视频：仅下载 selected_videos 里的 BVID（match-filter id 正则）
-    sel_v = src.get('selected_videos')
-    sel_list = []
-    if isinstance(sel_v, list):
-        sel_list = [str(x).strip() for x in sel_v if str(x).strip()]
-    elif isinstance(sel_v, str) and sel_v.strip():
-        try:
-            v = json.loads(sel_v)
-            sel_list = [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
-        except Exception:
-            sel_list = [x.strip() for x in sel_v.replace('\n', ',').split(',') if x.strip()]
-    if sel_list:
-        import re as _re
-        filters.append('id~=^(?:' + '|'.join(_re.escape(x) for x in sel_list) + ')$')
+    # 源级选择投稿视频：不在这里用 --match-filter 硬过滤（会连新投稿一起滤掉），
+    # 改为下载后按 _selected_videos_allowed(src, bvid, timestamp) 判定，对齐原版 utils/model.rs。
     if filters:
         cmd += ['--match-filter', ' & '.join(filters)]
     # 凭证
@@ -4251,6 +4294,26 @@ def _parallel_download(cmd, archive_path, platform, conc, timeout, src=None, ent
         if platform == 'B站' and not all(_re.match(r'^BV[0-9A-Za-z]{10}$', vid) for _, vid in entries):
             log('并发下载: 检测到合集/分P条目，回退普通下载')
             return (False, 0)
+    # 选择性下载（对齐原版 utils/model.rs）：历史视频按 selected_videos 过滤，
+    # 发布时间 > 源 created_at 的新投稿自动放行（selected_videos=[] 即「只追新」）
+    if platform == 'B站' and src is not None:
+        _sel_on, _sel_list = _parse_selected_videos(src)
+        if _sel_on:
+            _kept = []
+            _skipped = 0
+            for key, vid in entries:
+                _pub_ts = None
+                try:
+                    _vj = _bili_http_get('https://api.bilibili.com/x/web-interface/view?bvid=' + str(vid), timeout=20).json()
+                    _pub_ts = (_vj.get('data') or {}).get('pubdate')
+                except Exception:
+                    pass
+                if _selected_videos_allowed(src, vid, _pub_ts):
+                    _kept.append((key, vid))
+                else:
+                    _skipped += 1
+            entries = _kept
+            log(f'选择性下载: 保留 {len(entries)} 条，跳过历史 {_skipped} 条')
     # 充电专享视频过滤（download_charge_videos=false 时跳过）
     if platform == 'B站' and src is not None and not src.get('download_charge_videos'):
         kept = []

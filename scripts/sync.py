@@ -4886,6 +4886,88 @@ def _regen_existing_nfos(cloud):
     return total
 
 
+def _regen_collection_assets(cloud):
+    """按 _fetch_collection_meta 重新生成合集根目录的季级图片（原版 5 张图），
+    覆盖旧的用视频封面凑合的 Season01-* / folder.jpg / poster.jpg。"""
+    import re as _re_ca
+    try:
+        srcs = (d1_exec("SELECT * FROM sources WHERE type='collection' AND enabled=1").get('result') or [{}])[0].get('results') or []
+    except Exception:
+        return 0
+    cnt = 0
+    for src in srcs:
+        cm = _fetch_collection_meta(src)
+        if not cm.get('cover'):
+            continue
+        rr = str(SETTINGS.get('mobile139_remote_root') or '').strip('/')
+        platform = platform_of(src)
+        sub = _source_rel_dir(src, platform)
+        nm = str(src.get('name') or '')
+        base = '/'.join([x for x in [rr, sub, nm] if x])
+        _fs = str(SETTINGS.get('folder_structure') or 'Season {{season_pad}}').strip()
+        _fs = (_fs.replace('{{season_pad}}', '01').replace('{{season}}', '1').replace('{{year}}', '').strip('/') or 'Season 01')
+        _cd = WORKDIR / 'collection_assets' / str(src.get('id') or '0')
+        _cd.mkdir(parents=True, exist_ok=True)
+        def _dl(url, fn):
+            if not url:
+                return None
+            p = _cd / fn
+            try:
+                p.write_bytes(_bili_http_get(url, timeout=30).content)
+                return p if p.stat().st_size > 0 else None
+            except Exception:
+                return None
+        cover = _dl(cm.get('cover'), 'cover.jpg')
+        horiz = _dl(cm.get('horizontal_cover'), 'horizontal.jpg')
+        if not cover:
+            continue
+        def _conv(srcp, dst_path, scale=None):
+            nonlocal cnt
+            if not srcp or not srcp.exists():
+                return
+            tmp = _cd / ('out_' + dst_path.replace('/', '_'))
+            try:
+                ff = _resolve_ffmpeg(True)
+                if ff:
+                    cmd = [ff, '-y', '-loglevel', 'error', '-i', str(srcp)]
+                    if scale:
+                        cmd += ['-vf', 'scale=' + scale]
+                    cmd += ['-q:v', '3', str(tmp)]
+                    r = subprocess.run(cmd, capture_output=True, timeout=90)
+                    if r.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+                        shutil.copyfile(srcp, tmp)
+                else:
+                    shutil.copyfile(srcp, tmp)
+                did = cloud.ensure_dir(dst_path.rsplit('/', 1)[0])
+                fid = cloud.upload(did, str(tmp))
+                fname = dst_path.rsplit('/', 1)[-1]
+                old = (d1_exec("SELECT id,remote_file_id FROM cloud_files WHERE remote_path=? AND file_name=?",
+                               (dst_path.rsplit('/', 1)[0], fname)).get('result') or [{}])[0].get('results') or []
+                for r in old:
+                    if r.get('remote_file_id'):
+                        try: cloud.remove([str(r['remote_file_id'])])
+                        except Exception: pass
+                    d1_exec('DELETE FROM cloud_files WHERE id=?', (r.get('id'),))
+                d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key,source_id) VALUES(?,?,?,?,?,?,?,?)',
+                        (str(tmp), dst_path.rsplit('/', 1)[0], fid, fname, tmp.stat().st_size,
+                         time.strftime('%Y-%m-%d %H:%M:%S'), None, src.get('id')))
+                cnt += 1
+            except Exception as e:
+                log(f'合集季级封面重建失败 {dst_path}: {str(e)[:100]}')
+            finally:
+                try:
+                    if tmp.exists(): tmp.unlink()
+                except Exception: pass
+        _conv(horiz or cover, base + '/Season01-thumb.jpg')
+        _conv(cover, base + '/Season01-fanart.jpg')
+        _conv(cover, base + '/Season01-poster.jpg', '400:600')
+        _conv(cover, base + '/folder.jpg', '400:600')
+        _conv(cover, base + '/poster.jpg', '400:600')
+    if cnt:
+        log(f'合集季级封面重建完成: 共 {cnt} 张')
+    return cnt
+
+
 def _clean_playlist_meta_uploads(cloud):
     """清理历史 bug 上传的 playlist 级元数据垃圾（yt-dlp 把合集 playlist 写成 S01E00 条目）。
     这些不是视频（集号从1开始，E00 永不合法），删除云盘文件与 D1 映射。"""
@@ -5620,6 +5702,15 @@ def main():
     except Exception as _e:
         log(f'订阅自动同步异常: {str(_e)[:120]}')
     _bg_startup_cleanups()
+    if str(SETTINGS.get('collection_assets_regen_requested') or '').strip().lower() in ('1', 'true', 'yes'):
+        try:
+            _regen_collection_assets(cloud)
+        except Exception as _e:
+            log(f'合集季级封面重建异常: {str(_e)[:120]}')
+        try:
+            d1_exec("UPDATE settings SET value='false' WHERE key='collection_assets_regen_requested'")
+        except Exception:
+            pass
     if str(SETTINGS.get('nfo_regen_requested') or '').strip().lower() in ('1', 'true', 'yes'):
         try:
             _regen_existing_nfos(cloud)

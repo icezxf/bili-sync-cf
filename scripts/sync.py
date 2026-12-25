@@ -2018,8 +2018,47 @@ def write_cookie_file(content, name):
     p.write_text(text, encoding='utf-8')
     return p
 
+_GOT_BUVID = [False]
+
+
+def _ensure_buvid():
+    """对齐原版完整 Cookie：缺 buvid3/buvid4 时调 finger/spi 自动获取并写入 SETTINGS（每进程一次）。
+    yt-dlp 访问 www.bilibili.com/video/BVxxx 网页端点缺 buvid3 极易触发 412。
+    """
+    if _GOT_BUVID[0]:
+        return
+    _GOT_BUVID[0] = True
+    if SETTINGS.get('buvid3') and SETTINGS.get('buvid4'):
+        return
+    try:
+        r = _bili_http_get('https://api.bilibili.com/x/frontend/finger/spi', timeout=15)
+        d = (r.json().get('data') or {})
+        b3, b4 = str(d.get('b_3') or ''), str(d.get('b_4') or '')
+        if b3 and not SETTINGS.get('buvid3'):
+            SETTINGS['buvid3'] = b3
+            try:
+                d1_exec("INSERT INTO settings(key,value,updated_at) VALUES('buvid3',?,?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                        (json.dumps(b3), time.strftime('%Y-%m-%d %H:%M:%S')))
+            except Exception:
+                pass
+        if b4 and not SETTINGS.get('buvid4'):
+            SETTINGS['buvid4'] = b4
+            try:
+                d1_exec("INSERT INTO settings(key,value,updated_at) VALUES('buvid4',?,?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                        (json.dumps(b4), time.strftime('%Y-%m-%d %H:%M:%S')))
+            except Exception:
+                pass
+        if b3 or b4:
+            log('已自动补全 B站 buvid3/buvid4（防 412 风控）')
+    except Exception as e:
+        log(f'自动获取 buvid 失败: {str(e)[:80]}')
+
+
 def bili_cookie_str():
-    """组装 B 站完整 Cookie（SESSDATA 等），供 yt-dlp 使用。"""
+    """组装 B 站完整 Cookie（SESSDATA 等 + 自动补全 buvid3/4），供 yt-dlp 使用。"""
+    _ensure_buvid()
     parts = []
     for key, name in [('sessdata','SESSDATA'), ('bili_jct','bili_jct'), ('buvid3','buvid3'),
                       ('buvid4','buvid4'), ('dedeuserid','DedeUserID'),
@@ -5800,6 +5839,10 @@ def main():
         log('云盘未启用或未配置凭据，跳过')
         return
     cloud = Cloud139(auth)
+    try:
+        _ensure_buvid()
+    except Exception:
+        pass
     _set_job_progress('准备同步')
     _ensure_d1_indexes()
     ensure_danmaku_refresh_table()

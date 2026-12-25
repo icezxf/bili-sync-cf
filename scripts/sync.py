@@ -4886,6 +4886,118 @@ def _regen_existing_nfos(cloud):
     return total
 
 
+def _regen_missing_episode_assets(cloud):
+    """一次性补齐 S01E01/S01E02 这类只有 mp4、缺 nfo/ass/fanart 的附属文件。
+    从 D1 synced_items + B站 view API 取元数据，不重下视频。"""
+    import re as _re_me
+    import nfo as _nfo
+    import danmaku as _dm
+    cfg = SETTINGS
+    try:
+        srcs = (d1_exec("SELECT * FROM sources WHERE enabled=1").get('result') or [{}])[0].get('results') or []
+    except Exception:
+        return 0
+    cnt = 0
+    for src in srcs:
+        sid = src.get('id')
+        stype = str(src.get('type') or '')
+        if stype not in ('collection', 'bangumi'):
+            continue
+        try:
+            files = (d1_exec("SELECT id,remote_path,file_name,remote_file_id,video_key,size FROM cloud_files WHERE source_id=?", (sid,)).get('result') or [{}])[0].get('results') or []
+        except Exception:
+            files = []
+        try:
+            vrows = (d1_exec("SELECT item_key,title FROM synced_items WHERE source_id=?", (sid,)).get('result') or [{}])[0].get('results') or []
+        except Exception:
+            vrows = []
+        vmap = {}
+        for vr in vrows:
+            bv = _re_me.sub(r'_p\d+$', '', str(vr.get('item_key') or '').split()[-1])
+            if bv:
+                vmap[bv] = str(vr.get('title') or '')
+        by_vid = {}
+        for f in files:
+            bv = str(f.get('video_key') or '')
+            if bv:
+                by_vid.setdefault(bv, []).append(f)
+        for bv, flist in by_vid.items():
+            names = {str(f.get('file_name') or '') for f in flist}
+            has_mp4 = any(n.lower().endswith(('.mp4', '.mkv', '.flv', '.webm')) for n in names)
+            if not has_mp4:
+                continue
+            if any(n.lower().endswith('.nfo') for n in names) and any(n.lower().endswith('.ass') for n in names) and any('-fanart.jpg' in n.lower() for n in names):
+                continue
+            info = {'id': bv}
+            try:
+                _enrich_bili_info(info)
+            except Exception:
+                pass
+            if not info.get('title'):
+                info['title'] = vmap.get(bv, '')
+            ep_f = next((f for f in flist if str(f.get('file_name') or '').lower().endswith(('.mp4', '.mkv', '.flv', '.webm'))), None)
+            if not ep_f:
+                continue
+            rp = str(ep_f.get('remote_path') or '')
+            base = str(ep_f.get('file_name') or '').rsplit('.', 1)[0]
+            mm = _re_me.match(r'^S(\d+)E(\d+)', base)
+            season = int(mm.group(1)) if mm else 1
+            ep = int(mm.group(2)) if mm else 1
+            _cd = WORKDIR / 'ep_assets_regen' / str(sid) / bv
+            _cd.mkdir(parents=True, exist_ok=True)
+            def _upload_fn(fn, content=None, srcp=None):
+                nonlocal cnt
+                tmp = _cd / fn
+                try:
+                    if content is not None:
+                        tmp.write_text(content, encoding='utf-8')
+                    elif srcp and srcp.exists():
+                        shutil.copyfile(srcp, tmp)
+                    else:
+                        return
+                    did = cloud.ensure_dir(rp)
+                    fid = cloud.upload(did, str(tmp))
+                    old = (d1_exec("SELECT id,remote_file_id FROM cloud_files WHERE remote_path=? AND file_name=?", (rp, fn)).get('result') or [{}])[0].get('results') or []
+                    for r in old:
+                        if r.get('remote_file_id'):
+                            try: cloud.remove([str(r['remote_file_id'])])
+                            except Exception: pass
+                        d1_exec('DELETE FROM cloud_files WHERE id=?', (r.get('id'),))
+                    d1_exec('INSERT OR REPLACE INTO cloud_files(local_path,remote_path,remote_file_id,file_name,size,created_at,video_key,source_id) VALUES(?,?,?,?,?,?,?,?)',
+                            (str(tmp), cloud.real_path(rp), fid, fn, tmp.stat().st_size,
+                             time.strftime('%Y-%m-%d %H:%M:%S'), bv, sid))
+                    cnt += 1
+                except Exception as e:
+                    log(f'补齐附属文件失败 {fn}: {str(e)[:100]}')
+                finally:
+                    try:
+                        if tmp.exists(): tmp.unlink()
+                    except Exception: pass
+            if not any(n.lower().endswith('.nfo') for n in names):
+                _upload_fn(base + '.nfo', content=_nfo.episode_nfo(info, season, ep, cfg))
+            try:
+                pages = _dm.download_danmaku_for_video(bv, info.get('title') or vmap.get(bv, ''), cfg=cfg)
+                data = (pages or {}).get(1)
+                if data and int(data.get('count') or 0) > 0 and str(data.get('ass') or '').strip():
+                    if not any(n.lower().endswith('.ass') for n in names):
+                        _upload_fn(base + '.zh-CN.default.ass', content=data['ass'])
+            except Exception:
+                pass
+            thumb = info.get('thumbnail') or ''
+            if thumb and not any('-fanart.jpg' in n.lower() for n in names):
+                _cd2 = WORKDIR / 'ep_assets_regen' / str(sid) / (bv + '_img')
+                _cd2.mkdir(parents=True, exist_ok=True)
+                p = _cd2 / 'img.jpg'
+                try:
+                    p.write_bytes(_bili_http_get(thumb, timeout=30).content)
+                    _upload_fn(base + '-fanart.jpg', srcp=p)
+                except Exception:
+                    pass
+    if cnt:
+        log(f'补齐缺失分集附属文件完成: 共 {cnt} 个')
+    return cnt
+
+
 def _regen_collection_assets(cloud):
     """按 _fetch_collection_meta 重新生成合集根目录的季级图片（原版 5 张图），
     覆盖旧的用视频封面凑合的 Season01-* / folder.jpg / poster.jpg。"""
@@ -5705,6 +5817,15 @@ def main():
     except Exception as _e:
         log(f'订阅自动同步异常: {str(_e)[:120]}')
     _bg_startup_cleanups()
+    if str(SETTINGS.get('episode_assets_regen_requested') or '').strip().lower() in ('1', 'true', 'yes'):
+        try:
+            _regen_missing_episode_assets(cloud)
+        except Exception as _e:
+            log(f'分集附属文件补齐异常: {str(_e)[:120]}')
+        try:
+            d1_exec("UPDATE settings SET value='false' WHERE key='episode_assets_regen_requested'")
+        except Exception:
+            pass
     if str(SETTINGS.get('collection_assets_regen_requested') or '').strip().lower() in ('1', 'true', 'yes'):
         try:
             _regen_collection_assets(cloud)

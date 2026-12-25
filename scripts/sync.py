@@ -4837,7 +4837,7 @@ def sync_subscribed_sources(cloud, remote_root):
 _QUICK_PATH_DEFAULTS = {
     'favorite': 'B站/收藏夹/{{name}}',
     'collection': 'B站/合集/{{name}}',
-    'submission': 'B站/{{upper_name}}/{{name}}',
+    'submission': 'B站',
     'bangumi': 'B站/番剧/{{name}}',
 }
 

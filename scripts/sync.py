@@ -4925,7 +4925,10 @@ def _regen_collection_assets(cloud):
             nonlocal cnt
             if not srcp or not srcp.exists():
                 return
-            tmp = _cd / ('out_' + dst_path.replace('/', '_'))
+            fname = dst_path.rsplit('/', 1)[-1]
+            _odir = _cd / 'out'
+            _odir.mkdir(parents=True, exist_ok=True)
+            tmp = _odir / fname
             try:
                 ff = _resolve_ffmpeg(True)
                 if ff:

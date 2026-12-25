@@ -6242,7 +6242,7 @@ def main():
                     log('yt-dlp 失败: ' + (_err or _out))
                     if platform == 'B站' and '412' in (_err or _out):
                         log('检测到 B站网页 412 风控，切换 API 降级下载（不访问 www.bilibili.com 网页）')
-                        _ok, _fl = _download_bili_via_api(src, out, platform, fmt, archive)
+                        _ok, _fl = _download_bili_via_api(src, out, platform, fmt, load_archive_from_d1(src['id']))
                         log(f'API 降级下载完成: 成功 {_ok}, 失败 {_fl}')
                         return _ok
                     raise RuntimeError('yt-dlp exit %d' % _r.returncode)

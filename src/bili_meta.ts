@@ -394,7 +394,9 @@ export async function getUserFollowings(cookie: string, uid = ''): Promise<any[]
     const j = await biliApi(`/x/relation/followings?vmid=${encodeURIComponent(u)}&pn=${pn}&ps=50`, cookie);
     const list = j?.data?.list || [];
     if (!list.length) break;
-    for (const x of list) out.push({ mid: String(x.mid || ''), name: x.uname || '', face: x.face || '', sign: x.sign || '' });
+    for (const x of list) out.push({ mid: String(x.mid || ''), name: x.uname || '', face: x.face || '', sign: x.sign || '',
+      official_verify: x.official_verify ? { type: Number(x.official_verify.type ?? -1), desc: x.official_verify.desc || '' } : null,
+      follower: x.follower ?? null });
     if (list.length < 50) break;
   }
   return out;

@@ -605,7 +605,7 @@ function renderAddSource(){return '<div class="card"><div class="vhead"><h2 styl
 '<div class="card" id="addFavCard" style="display:none"><div class="field"><label>我的收藏夹</label><div class="row"><div class="act"><button class="ghost" onclick="loadMyFavs()">获取收藏夹</button></div></div><p class="muted" id="myFavTip">点击右侧按钮获取您的收藏夹列表</p></div><hr style="border:0;border-top:1px solid var(--border);margin:12px 0"><div class="field"><label>他人的公开收藏夹</label><div class="row"><input id="favUpQ" placeholder="搜索UP主名称..." onkeydown="if(event.key===\'Enter\'){event.preventDefault();doSourceSearch()}"><div class="act"><button onclick="doSearchFavUp()">搜索</button></div></div><p class="muted">或者手动输入收藏夹ID：<br>1. 打开想要添加的收藏夹页面<br>2. 复制URL中 "fid=" 后面的数字<br>3. 在下方输入框中填写该数字</p></div></div>'+
 '<div class="card"><div class="field-row" id="addCollFields" style="display:none"><div class="field"><label>UP主ID</label><input id="sUpId" placeholder="请输入UP主ID" onblur="loadUserCollectionsFromInput()"></div><div class="field"><label>合集类型</label><select id="sCollType"><option value="season">合集</option><option value="series">系列</option></select></div></div>'+
 '<label class="chk" id="addCollAggWrap" style="display:none"><input type="checkbox" id="sCollAgg" style="width:auto"> 合集聚合：按同UP合集绝对顺序聚合</label>'+
-'<div class="field" id="sIdField"><label id="sIdLabel">合集ID</label><input id="sId" placeholder="请输入合集ID" oninput="onAddIdInput()"><p class="muted" id="sIdTip" style="margin:2px 0 0"></p></div>'+
+'<div class="field" id="sIdField"><label id="sIdLabel">合集ID</label><input id="sId" placeholder="请输入合集ID" oninput="onAddIdInput()" onblur="onAddIdBlur()"><p class="muted" id="sIdTip" style="margin:2px 0 0"></p></div>'+
 '<div class="field-row" id="addBangumiOpts" style="display:none"><label class="chk"><input type="checkbox" id="sAllSeasons" style="width:auto" onchange="onAllSeasonsChange()"> 下载所有季度</label></div>'+
 '<label class="chk" id="addOnlyNewWrap" style="display:none"><input type="checkbox" id="sOnlyNew" style="width:auto"> 仅追更：不下载历史投稿，只同步添加后新发布的视频</label>'+
 '<div class="field-row" id="addSubPickWrap" style="display:none"><button class="ghost" onclick="pickSubmissionBeforeAdd()">选择历史投稿</button><span class="muted" id="addSubPickTip" style="font-size:12px;align-self:center"></span></div>'+
@@ -613,12 +613,12 @@ function renderAddSource(){return '<div class="card"><div class="vhead"><h2 styl
 '</div>'+
 '<div class="card"><div class="field"><label>名称</label><input id="sName" placeholder="留空自动从B站获取名称"></div><div class="field" style="margin-top:8px"><label>云盘保存路径</label><input id="sCloudDir" placeholder="例如：B站/我的合集（留空自动分配）" oninput="updatePathPreview()"><p class="muted" style="margin:2px 0 0">139 云盘内的相对目录，基于根路径（默认 BiliSync）；留空则按平台/源名自动分类</p></div><p class="muted" id="pathPreview" style="margin:8px 0 0;font-size:12px"></p></div>'+
 '<div class="card"><h3>'+srcSvg('download',18)+' 下载选项</h3><div class="chk-grid">'+
-'<label class="chk"><input type="checkbox" id="add_audio_only" style="width:auto"> 仅下载音频</label>'+
-'<label class="chk"><input type="checkbox" id="add_m4a" style="width:auto"> 仅保留M4A</label>'+
+'<label class="chk"><input type="checkbox" id="add_audio_only" style="width:auto" onchange="onAddOptionChange()"> 仅下载音频</label>'+
+'<label class="chk" id="add_m4a_wrap" style="display:none"><input type="checkbox" id="add_m4a" style="width:auto"> 仅保留M4A</label>'+
 '<label class="chk"><input type="checkbox" id="add_flat" style="width:auto"> 平铺目录</label>'+
-'<label class="chk"><input type="checkbox" id="add_split" style="width:auto"> 分章下载</label>'+
-'<label class="chk"><input type="checkbox" id="add_charge" style="width:auto"> 下载充电视频</label>'+
-'<label class="chk"><input type="checkbox" id="add_dynamic" style="width:auto"> 使用动态API</label>'+
+'<label class="chk" id="add_split_wrap"><input type="checkbox" id="add_split" style="width:auto"> 分章下载</label>'+
+'<label class="chk" id="add_charge_wrap"><input type="checkbox" id="add_charge" checked style="width:auto"> 下载充电视频</label>'+
+'<label class="chk" id="add_dynamic_wrap" style="display:none"><input type="checkbox" id="add_dynamic" style="width:auto"> 使用动态API（每次仅12条，无分页）</label>'+
 '<label class="chk"><input type="checkbox" id="add_danmaku" checked style="width:auto"> 下载弹幕</label>'+
 '<label class="chk"><input type="checkbox" id="add_subtitle" checked style="width:auto"> 下载字幕</label>'+
 '<label class="chk"><input type="checkbox" id="add_ai_subtitle" style="width:auto"> 下载AI字幕</label>'+
@@ -943,6 +943,10 @@ function pickSubmissionBeforeAdd(){
     toast(arr.length?('已选择 '+arr.length+' 个历史投稿'):'未选择历史投稿（仅追更）');
   }});
 }
+function onAddOptionChange(){
+  const _ao=(document.getElementById('add_audio_only')||{}).checked;
+  const m=document.getElementById('add_m4a_wrap');if(m)m.style.display=_ao?'':'none';
+}
 function updatePathPreview(){
   const el=document.getElementById('pathPreview');if(!el)return;
   const t=document.getElementById('sType')?.value||'';
@@ -965,7 +969,29 @@ function doSearchFavUp(){const q=(document.getElementById('favUpQ')||{}).value||
 function fetchFollowedCollections(){const box=document.getElementById('srcPick');if(box)box.innerHTML='<div class="spanel"><div class="spanel-head purple"><div><div class="st">关注的合集</div><div class="ss">正在获取…</div></div></div><div class="spanel-body"><p class="muted">加载中…</p></div></div>';apiFull('/api/bili/collections').then(d=>{const list=d.data||[];_PICK=list;if(!box)return;if(!list.length){box.innerHTML='<div class="spanel"><div class="spanel-head purple"><div><div class="st">关注的合集</div><div class="ss">共 0 个</div></div></div><div class="spanel-body"><p class="muted">暂无关注的合集</p></div></div>';toast('暂无关注的合集');return}box.innerHTML='<div class="spanel"><div class="spanel-head purple"><div><div class="st">关注的合集</div><div class="ss">共 '+list.length+' 个，点击选择</div></div><button class="ghost" onclick="clearPickPanel()">'+srcSvg('close',16)+'</button></div><div class="spanel-body"><div class="spgrid">'+list.map((x,i)=>pickCard(x,i,'pickCollection')).join('')+'</div></div></div>'}).catch(e=>{if(box)box.innerHTML='<p class="muted">加载失败：'+esc(String(e))+'</p>'})}
 async function loadUserCollectionsFromInput(){const mid=(document.getElementById('sUpId')||{}).value||'';if(!mid)return;await loadUserCollections(mid)}
 function onAllSeasonsChange(){const all=(document.getElementById('sAllSeasons')||{}).checked;if(all){_srcSelectedSeasons=[];const tip=document.getElementById('sIdTip');if(tip)tip.textContent='勾选后将下载该番剧的所有季度，无需单独选择'}}
-function onAddIdInput(){const t=document.getElementById('sType')?.value||'';if(t==='collection'){const cb=document.getElementById('addCollFields');if(cb&&cb.style.display==='none'){const tip=document.getElementById('sIdTip');if(tip)tip.textContent=srcSvg('warning',12)+' 手动输入合集ID时需要指定类型，建议从右侧合集列表中选择'}}}
+let _idDebounce=null;
+function onAddIdBlur(){if(_idDebounce){clearTimeout(_idDebounce);_idDebounce=null}autoValidateAddId()}
+function onAddIdDebounced(){if(_idDebounce)clearTimeout(_idDebounce);_idDebounce=setTimeout(()=>{_idDebounce=null;autoValidateAddId()},500)}
+async function autoValidateAddId(){
+  const t=document.getElementById('sType')?.value||'';
+  const sid=(document.getElementById('sId')?.value||'').trim();
+  const tip=document.getElementById('sIdTip');
+  if(t==='favorite'&&sid){
+    if(!/^\d+$/.test(sid)){if(tip)tip.textContent='⚠️ 收藏夹ID必须为纯数字';return}
+    try{
+      const x=await api('/api/bili/favs/validate?fid='+encodeURIComponent(sid));
+      if(x&&x.valid){
+        if(tip)tip.textContent='✓ 有效收藏夹：'+x.title+'（'+x.count+' 个视频）';
+        const nm=document.getElementById('sName');
+        if(nm&&!nm.value.trim()){nm.value=x.title||'';const cd=document.getElementById('sCloudDir');if(cd&&!cd.value.trim())cd.value=quickPathFor('favorite',x.title||'');updatePathPreview()}
+      }else{if(tip)tip.textContent='⚠️ '+(x&&x.error||'收藏夹不存在或不公开')}
+    }catch(e){if(tip)tip.textContent='⚠️ 校验失败：'+esc(String(e))}
+  }else if(t==='collection'&&sid){
+    const m=/space\.bilibili\.com\/(\d+)\//.exec(sid);
+    if(m&&/sid=(\d+)/.test(sid)){const u=document.getElementById('sUpId');if(u&&!u.value.trim())u.value=m[1]}
+  }
+}
+function onAddIdInput(){onAddIdDebounced();const t=document.getElementById('sType')?.value||'';if(t==='collection'){const cb=document.getElementById('addCollFields');if(cb&&cb.style.display==='none'){const tip=document.getElementById('sIdTip');if(tip)tip.textContent=srcSvg('warning',12)+' 手动输入合集ID时需要指定类型，建议从右侧合集列表中选择'}}}
 function onSrcTypeChange(){const t=document.getElementById('sType')?.value||'';const labels={collection:'合集ID',favorite:'收藏夹ID',submission:'UP主ID',watch_later:'',bangumi:'Season ID',pugv:'课程 Season ID',manga:'漫画 ID'};const ph={collection:'请输入合集ID',favorite:'请输入任意公开收藏夹ID',submission:'请输入UP主ID',watch_later:'',bangumi:'请输入SeasonID',pugv:'请输入课程 SeasonID',manga:'粘贴漫画链接或 comic_id，例如 https://manga.bilibili.com/detail/mc25969'};
  const set=(id,prop,v)=>{const el=document.getElementById(id);if(el){if(prop==='style')el.style.display=v;else el[prop]=v}};
  set('sIdLabel','textContent',labels[t]||'ID');set('sId','placeholder',ph[t]||'ID');
@@ -984,6 +1010,10 @@ function onSrcTypeChange(){const t=document.getElementById('sType')?.value||'';c
  set('addSubPickWrap','style',(t==='submission')?'':'none');
  const _pt=document.getElementById('addSubPickTip');if(_pt)_pt.textContent=_srcSelectedVideos.length?('已选 '+_srcSelectedVideos.length+' 个历史投稿'):'';
  updatePathPreview();
+ onAddOptionChange();
+ const _isBili=(SRC_ADD_PLATFORM==='bilibili');
+ for(const id of ['add_split_wrap','add_charge_wrap']){const e=document.getElementById(id);if(e)e.style.display=_isBili?'':'none'}
+ const _dyn=document.getElementById('add_dynamic_wrap');if(_dyn)_dyn.style.display=(_isBili&&t==='submission')?'':'none';
  // 番剧选项/合并
  set('addBangumiOpts','style',(t==='bangumi')?'':'none');
  set('addMergeWrap','style',(t==='bangumi')?'':'none');
@@ -997,7 +1027,86 @@ function _renderPick(items,subFn){_PICK=items||[];const box=document.getElementB
 function pickPick(i){const x=_PICK[i];if(!x)return;const t=document.getElementById('sType').value;const sidEl=document.getElementById('sId');const nmEl=document.getElementById('sName');if(t==='favorite'){sidEl.value=x.id||'';nmEl.value=x.name||'';}else if(t==='collection'){sidEl.value=x.id||'';if(x.mid){const u=document.getElementById('sUpId');if(u)u.value=x.mid;}nmEl.value=x.name||'';const ct=document.getElementById('sCollType');if(ct)ct.value=x.collType||'season';}else if(t==='submission'){sidEl.value=x.mid||'';nmEl.value=x.name||'';}else if(t==='pugv'){sidEl.value=x.season_id||'';nmEl.value=x.title||'';}const box=document.getElementById('srcPick');if(box)box.innerHTML='';}
 async function pickFavs(){const box=document.getElementById('srcPick');if(box)box.innerHTML='<p class="muted">加载中…</p>';try{const d=await api('/api/bili/favs');const list=Array.isArray(d)?d:(d.data||[]);_renderPick(list,x=>'id '+x.id+(x.count?' · '+x.count+' 个':'')+(x.up_name?' · '+x.up_name:''));}catch(e){if(box)box.innerHTML='<p class="muted">加载失败：'+esc(String(e))+'</p>';}}
 async function pickCollections(){const box=document.getElementById('srcPick');if(box)box.innerHTML='<p class="muted">加载中…</p>';try{const d=await api('/api/bili/collections');const list=Array.isArray(d)?d:(d.data||[]);_renderPick(list,x=>'id '+x.id+' · UP '+x.mid+(x.count?' · '+x.count+' 个':'')+' · '+(x.collType||''));}catch(e){if(box)box.innerHTML='<p class="muted">加载失败：'+esc(String(e))+'</p>';}}
-async function pickFollowings(){const box=document.getElementById('srcPick');if(box)box.innerHTML='<p class="muted">加载中…</p>';try{const d=await api('/api/bili/followings');const list=Array.isArray(d)?d:(d.data||[]);_renderPick(list,x=>'mid '+x.mid);}catch(e){if(box)box.innerHTML='<p class="muted">加载失败：'+esc(String(e))+'</p>';}}
+window.__FOLLOW = { list:[], mode:'single', sel:new Set(), loading:false };
+async function pickFollowings(){
+  const box=document.getElementById('srcPick');if(!box)return;
+  window.__FOLLOW={list:[],mode:'single',sel:new Set(),loading:true};
+  box.innerHTML='<div class="spanel"><div class="spanel-head blue"><div><div class="st">关注的UP主</div><div class="ss">正在获取…</div></div><button class="ghost" onclick="clearPickPanel()">'+srcSvg('close',16)+'</button></div><div class="spanel-body"><p class="muted">加载中…</p></div></div>';
+  try{
+    const d=await apiFull('/api/bili/followings');
+    if(!d.success)throw new Error(d.error||'加载失败');
+    window.__FOLLOW.list=Array.isArray(d.data)?d.data:[];
+    window.__FOLLOW.loading=false;
+    renderFollowings();
+    toast('获取关注UP主成功','ok');
+  }catch(e){
+    window.__FOLLOW.loading=false;
+    box.innerHTML='<div class="spanel"><div class="spanel-head blue"><div class="st">关注的UP主</div></div><div class="spanel-body"><p class="muted">加载失败：'+esc(String(e))+'</p><button class="ghost" onclick="pickFollowings()">重试</button></div></div>';
+  }
+}
+function renderFollowings(){
+  const box=document.getElementById('srcPick');const st=window.__FOLLOW;if(!box||!st)return;
+  const t=document.getElementById('sType')?.value||'submission';
+  const list=st.list;
+  const isAdded=x=>t==='submission'&&isSrcAdded(x.mid,'submission');
+  const batch=st.mode==='batch';
+  const head='<div class="spanel-head blue"><div><div class="st">关注的UP主</div><div class="ss">共 '+list.length+' 个UP主</div></div>'+
+    '<button class="ghost" onclick="toggleFollowBatch()">'+(batch?'退出批量':'批量添加')+'</button>'+
+    (batch?'<button class="ghost" onclick="followBatchAll()">全选</button>':'')+
+    '<button class="ghost" onclick="clearPickPanel()">'+srcSvg('close',16)+'</button></div>';
+  const cards=list.length?('<div class="spgrid">'+list.map((x,i)=>{
+    const added=isAdded(x);
+    const on=st.sel.has(String(x.mid));
+    return '<div class="hcard" style="'+(added?'opacity:.55;cursor:not-allowed':(batch&&on?'outline:2px solid var(--accent);background:var(--accent)':''))+'" onclick="'+(added?'':(batch?'toggleFollowSel(\''+esc(String(x.mid))+'\')':'selectFollowing('+i+')'))+'">'+
+      '<div class="himg" style="width:40px;height:40px;border-radius:999px">'+(x.face?coverImg(x.face):srcSvg('user',20))+'</div>'+
+      '<div class="hinfo"><div style="display:flex;align-items:center;gap:6px;min-width:0">'+
+      (batch?'<input type="checkbox" style="width:auto" '+(on?'checked':'')+' onclick="event.stopPropagation();toggleFollowSel(\''+esc(String(x.mid))+'\')">':'')+
+      '<span class="htitle">'+esc(x.name||'-')+'</span>'+
+      (x.official_verify&&Number(x.official_verify.type)>=0?'<span class="htag" style="background:#fef08a;color:#854d0e">V</span>':'')+
+      (added?'<span class="htag">已添加</span>':'')+'</div>'+
+      '<div class="hmeta">UID '+esc(String(x.mid))+(x.follower?' · 粉丝 '+esc(String(x.follower)):'')+'</div>'+
+      (x.sign?'<div class="hdesc">'+esc(x.sign)+'</div>':'')+'</div></div>'
+  }).join('')+'</div>'):'<p class="muted">暂无关注的UP主</p>';
+  const foot=batch?'<div style="display:flex;justify-content:flex-end;gap:8px;padding:10px;border-top:1px solid var(--border)"><button class="ghost" onclick="clearPickPanel()">取消</button><button onclick="addBatchFollowings()">添加所选 ('+st.sel.size+')</button></div>':'';
+  box.innerHTML='<div class="spanel">'+head+'<div class="spanel-body">'+cards+'</div>'+foot+'</div>';
+}
+function toggleFollowBatch(){const st=window.__FOLLOW;if(!st)return;st.mode=st.mode==='batch'?'single':'batch';st.sel.clear();renderFollowings()}
+function toggleFollowSel(mid){const st=window.__FOLLOW;if(!st)return;if(st.sel.has(mid))st.sel.delete(mid);else st.sel.add(mid);renderFollowings()}
+function followBatchAll(){const st=window.__FOLLOW;if(!st)return;const t=document.getElementById('sType')?.value||'submission';st.list.forEach(x=>{if(!(t==='submission'&&isSrcAdded(x.mid,'submission')))st.sel.add(String(x.mid))});renderFollowings()}
+async function addBatchFollowings(){
+  const st=window.__FOLLOW;if(!st)return;const t=document.getElementById('sType')?.value||'submission';
+  const items=st.list.filter(x=>st.sel.has(String(x.mid)));
+  if(!items.length){toast('请先勾选UP主','bad');return}
+  let ok=0,fail=0;
+  for(const x of items){
+    const sid=String(x.mid||'');const nm=x.name||('UID '+sid);
+    const payload={type:t,name:nm,source_id:t==='collection'?sid:sid,cloud_dir:quickPathFor(t,nm),enabled:true};
+    if(t==='collection'&&document.getElementById('sCollType'))payload.collection_type=document.getElementById('sCollType').value;
+    try{const d=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(d&&d.success===false)fail++;else ok++}catch(e){fail++}
+  }
+  toast('已添加 '+ok+' 个UP主'+(fail?'，失败 '+fail:''),fail?'bad':'ok');
+  clearPickPanel();if(ok){current='sources';renderNav();loadAll()}
+}
+function selectFollowing(i){
+  const st=window.__FOLLOW;const x=st&&st.list[i];if(!x)return;
+  const t=document.getElementById('sType')?.value||'submission';
+  const sv=(id,v)=>{const el=document.getElementById(id);if(el)el.value=v};
+  clearPickPanel();
+  if(t==='collection'){
+    sv('sUpId',String(x.mid||''));
+    toast('已填充UP主信息','ok');
+    loadUserCollections(String(x.mid||''));
+  }else if(t==='submission'){
+    sv('sId',String(x.mid||''));sv('sName',x.name||'');
+    const cd=document.getElementById('sCloudDir');if(cd)cd.value=quickPathFor('submission',x.name||'');
+    updatePathPreview();
+    toast('已填充UP主信息','ok');
+    openSubmissionPicker({mid:String(x.mid||''),selected:_srcSelectedVideos,onConfirm:arr=>{
+      _srcSelectedVideos=arr;const _pt=document.getElementById('addSubPickTip');if(_pt)_pt.textContent=arr.length?('已选 '+arr.length+' 个历史投稿'):'未选（仅追更）';
+      toast(arr.length?('已选择 '+arr.length+' 个历史投稿'):'未选择历史投稿（仅追更）');
+    }});
+  }
+}
 async function pickPugvCourses(){const box=document.getElementById('srcPick');if(box)box.innerHTML='<div class="spanel"><div class="spanel-head green"><div><div class="st">'+srcSvg('graduation',16)+' UP 的课程</div><div class="ss">正在获取…</div></div></div><div class="spanel-body"><p class="muted">加载中…</p></div></div>';const upEl=document.getElementById('sUpId');const uid=(upEl?upEl.value.trim():'')||(document.getElementById('sId').value||'').trim();if(!uid){if(box)box.innerHTML='<div class="spanel"><div class="spanel-head green"><div><div class="st">'+srcSvg('graduation',16)+' UP 的课程</div></div></div><div class="spanel-body"><p class="muted">先在上面的「UP主ID」填讲师 mid</p></div></div>';return;}try{const d=await api('/api/bili/pugv?mid='+encodeURIComponent(uid));const list=Array.isArray(d)?d:(d.data||[]);if(!list.length){if(box)box.innerHTML='<div class="spanel"><div class="spanel-head green"><div><div class="st">'+srcSvg('graduation',16)+' UP 的课程</div><div class="ss">共 0 个</div></div></div><div class="spanel-body"><p class="muted">该 UP 主没有课程</p></div></div>';return;}window.__pvList=list;window.__pvSel=new Set();if(box)box.innerHTML='<div class="spanel"><div class="spanel-head green"><div><div class="st">'+srcSvg('graduation',16)+' UP 的课程</div><div class="ss">共 '+list.length+' 门，可多选（每门一个源）</div></div><button class="ghost" onclick="clearPickPanel()">'+srcSvg('close',16)+'</button></div><div class="spanel-body"><div class="spgrid">'+list.map((x,i)=>pickCard(x,i,'togglePugv','课程').replace('class="hcard"','class="hcard" id="pvc'+i+'"')).join('')+'</div></div><div style="display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--border);padding:14px"><button class="ghost" onclick="clearPickPanel()">取消</button><button onclick="addSelectedPugvCourses()">添加所选课程</button></div></div>'}catch(e){if(box)box.innerHTML='<p class="muted">加载失败：'+esc(String(e))+'</p>'}}
 function togglePugv(i){const s=window.__pvSel||new Set();if(s.has(i))s.delete(i);else s.add(i);window.__pvSel=s;const el=document.getElementById('pvc'+i);if(el)el.style.outline=s.has(i)?'2px solid oklch(0.6 0.13 250)':'none'}
 
@@ -1010,8 +1119,12 @@ async function validateFavBtn(){const box=document.getElementById('srcPick');con
 
 async function resolveNameBtn(){const type=document.getElementById('sType').value;const sid=document.getElementById('sId').value.trim();if(!sid&&type!=='watch_later'){toast('请先填写源ID/链接','bad');return}try{const d=await api('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name){document.getElementById('sName').value=d.name;updateSrcHint();document.getElementById('srcHint').textContent='已获取名称：'+d.name}else{toast('获取失败：'+(d&&d.error||'未知错误'),'bad')}}catch(e){toast('获取失败：'+e,'bad')}}
 function quickPathFor(type,name,subType){const map={submission:'submission_quick_path',favorite:'favorite_quick_path',collection:'collection_quick_path',bangumi:'bangumi_quick_path',youtube:'qp_yt_channel',douyin:'qp_dy_author',tiktok:'qp_tt_favorite',manga:'manga_quick_path',pugv:'pugv_quick_path'};const subMap={channel:'qp_yt_channel',playlist:'qp_yt_playlist',subscriptions:'qp_yt_subscriptions',liked:'qp_yt_liked',watch_later:'qp_yt_watch_later',douyin:'qp_dy_author',douyin_liked:'qp_dy_liked',douyin_collection:'qp_dy_collection',douyin_watch_later:'qp_dy_watch_later',douyin_theater:'qp_dy_theater',douyin_series:'qp_dy_series',douyin_mix:'qp_dy_mix',tiktok_favorite:'qp_tt_favorite',tiktok_collection:'qp_tt_collection'};const qpDef={favorite_quick_path:'B站/收藏夹/{{name}}',collection_quick_path:'B站/合集/{{name}}',submission_quick_path:'B站',bangumi_quick_path:'B站/番剧/{{name}}',qp_yt_channel:'YouTube/{{name}}',qp_yt_playlist:'YouTube/{{name}}',qp_yt_subscriptions:'YouTube/{{name}}',qp_yt_liked:'YouTube/{{name}}',qp_yt_watch_later:'YouTube/{{name}}',qp_dy_author:'抖音/{{name}}',qp_dy_liked:'抖音/{{name}}',qp_dy_collection:'抖音/{{name}}',qp_dy_watch_later:'抖音/{{name}}',qp_dy_theater:'抖音/{{name}}',qp_dy_series:'抖音/{{name}}',qp_dy_mix:'抖音/{{name}}',qp_tt_favorite:'TikTok/{{name}}',qp_tt_collection:'TikTok/{{name}}'};const k=(subType&&subMap[subType])||map[type];const tpl=k?(ST[k]||qpDef[k]||''):'';if(!tpl)return '';return tpl.replace(/\{\{name\}\}/g,name||'').replace(/{{upper_name}}/g,'').replace(/\/+/g,'/').replace(/^\/+|\/+$/g,'')}
-async function addSource(){let type=document.getElementById('sType').value;if(type==='manga'){toast('B站漫画暂不支持同步（需DRM解密与CBZ打包，尚未实现），请勿添加','bad');return}const subType=type;const plat=SRC_ADD_PLATFORM;if(plat!=='bilibili')type=plat;const sid=document.getElementById('sId').value.trim();let name=document.getElementById('sName').value.trim();if(!name&&(sid||type==='watch_later')){try{const d=await api('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name)name=d.name}catch(e){}}if(!name&&type==='watch_later')name='稍后再看';if(!name){toast('无法自动获取名称，请手动填写源名称','bad');return}const cd=document.getElementById('sCloudDir').value.trim()||quickPathFor(type,name);const payload={type:type,name:name,source_id:sid,cloud_dir:cd,enabled:true};if(plat!=='bilibili'){payload.source_type=subType;payload.property=JSON.stringify({source_type:subType})}if(type==='collection'){const _up=(document.getElementById('sUpId')?.value||'').trim();if(_up&&sid)payload.source_id=_up+':'+sid;const _ct=document.getElementById('sCollType');if(_ct)payload.collection_type=_ct.value;const _ag=document.getElementById('sCollAgg');if(_ag&&_ag.checked)payload.collection_aggregate_enabled=1;}if(type==='bangumi'){if(_srcSelectedSeasons.length)payload.selected_seasons=JSON.stringify(_srcSelectedSeasons);const _as=document.getElementById('sAllSeasons');if(_as&&_as.checked)payload.download_all_seasons=1;}if(type==='submission'||type==='favorite'){
-  const _onlyNew=(document.getElementById('sOnlyNew')||{}).checked;
+async function addSource(){let _onlyNew=false;let type=document.getElementById('sType').value;if(type==='manga'){toast('B站漫画暂不支持同步（需DRM解密与CBZ打包，尚未实现），请勿添加','bad');return}const subType=type;const plat=SRC_ADD_PLATFORM;if(plat!=='bilibili')type=plat;const sid=document.getElementById('sId').value.trim();let name=document.getElementById('sName').value.trim();if(!name&&(sid||type==='watch_later')){try{const d=await api('/api/sources/resolve?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(sid));if(d&&d.name)name=d.name}catch(e){}}if(!name&&type==='watch_later')name='稍后再看';if(!name){toast('无法自动获取名称，请手动填写源名称','bad');return}const cd=document.getElementById('sCloudDir').value.trim()||quickPathFor(type,name);const payload={type:type,name:name,source_id:sid,cloud_dir:cd,enabled:true};
+const _optMap={add_audio_only:'audio_only',add_m4a:'audio_only_m4a_only',add_flat:'flat_folder',add_split:'split_chapters_after_download',add_charge:'download_charge_videos',add_dynamic:'use_dynamic_api',add_danmaku:'download_danmaku',add_subtitle:'download_subtitle',add_ai_subtitle:'download_ai_subtitle'};
+for(const _id in _optMap){const _el=document.getElementById(_id);if(_el)payload[_optMap[_id]]=_el.checked?1:0}
+const _al=document.getElementById('add_ai_lang');if(_al)payload.ai_subtitle_language=_al.value;
+const _air=document.getElementById('add_ai_rename');if(_air)payload.ai_rename=_air.checked?1:0;if(plat!=='bilibili'){payload.source_type=subType;payload.property=JSON.stringify({source_type:subType})}if(type==='collection'){const _up=(document.getElementById('sUpId')?.value||'').trim();if(_up&&sid)payload.source_id=_up+':'+sid;const _ct=document.getElementById('sCollType');if(_ct)payload.collection_type=_ct.value;const _ag=document.getElementById('sCollAgg');if(_ag&&_ag.checked)payload.collection_aggregate_enabled=1;}if(type==='bangumi'){if(_srcSelectedSeasons.length)payload.selected_seasons=JSON.stringify(_srcSelectedSeasons);const _as=document.getElementById('sAllSeasons');if(_as&&_as.checked)payload.download_all_seasons=1;}if(type==='submission'||type==='favorite'){
+  _onlyNew=(document.getElementById('sOnlyNew')||{}).checked;
   if(_onlyNew)payload.selected_videos='[]';
   else if(type==='submission'&&_srcSelectedVideos.length)payload.selected_videos=JSON.stringify(_srcSelectedVideos);
 }const d=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(d&&d.success===false){toast(d.error||'添加失败','bad');return}toast('已添加：'+name+(type==='submission'&&_srcSelectedVideos.length?'（已选 '+_srcSelectedVideos.length+' 个历史投稿）':''));current='sources';renderNav();await loadAll();

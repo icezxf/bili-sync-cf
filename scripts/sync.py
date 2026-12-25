@@ -4974,6 +4974,133 @@ def _regen_existing_nfos(cloud):
     return total
 
 
+def _api_info_for_bvid(bvid, page=1):
+    """用 api.bilibili.com（非网页）构造 yt-dlp 可直接 --load-info-json 的 info.json。
+    返回 (info_dict, list_of_page_bvids)；用于 B站网页 412 风控时降级下载。
+    """
+    import datetime as _dt
+    vj = _bili_http_get('https://api.bilibili.com/x/web-interface/view?bvid=' + bvid, timeout=20).json()
+    v = vj.get('data') or {}
+    aid, cid = v.get('aid'), v.get('cid')
+    if not aid or not cid:
+        raise RuntimeError('view API 无 aid/cid')
+    pages = v.get('pages') or []
+    if page > 1 and pages:
+        cid = pages[page - 1].get('cid') or cid
+    pj = _bili_http_get(_wbi_signed_url('/x/player/playurl', {
+        'aid': str(aid), 'cid': str(cid), 'bvid': bvid, 'qn': '80', 'fnval': '16', 'fourk': '1',
+    }), timeout=20).json()
+    dash = ((pj.get('data') or {}).get('dash') or {})
+    owner = v.get('owner') or {}
+    pubdate = int(v.get('pubdate') or 0)
+    hd = {'Referer': 'https://www.bilibili.com/',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36'}
+    formats = []
+    for i, f in enumerate(dash.get('video') or []):
+        vc = str(f.get('codecs') or '').split('.')[0]
+        formats.append({
+            'format_id': f'v{i}', 'format': f"{f.get('height')}p {vc}",
+            'url': f['baseUrl'], 'vcodec': vc or 'avc1', 'acodec': 'none',
+            'width': f.get('width'), 'height': f.get('height'),
+            'ext': 'm4s', 'protocol': 'http', 'http_headers': hd,
+            'filesize': f.get('size'), 'tbr': round(float(f.get('bandwidth') or 0) / 1000, 1),
+        })
+    for i, f in enumerate(dash.get('audio') or []):
+        ac = str(f.get('codecs') or '').split('.')[0]
+        formats.append({
+            'format_id': f'a{i}', 'format': f'audio {ac}',
+            'url': f['baseUrl'], 'vcodec': 'none', 'acodec': ac or 'mp4a',
+            'ext': 'm4s', 'protocol': 'http', 'http_headers': hd,
+            'filesize': f.get('size'), 'tbr': round(float(f.get('bandwidth') or 0) / 1000, 1),
+        })
+    if not formats:
+        raise RuntimeError('playurl 无 DASH 流')
+    vid = f'{bvid}_p{page}' if len(pages) > 1 else bvid
+    info = {
+        'id': vid, 'extractor': 'bilibili', 'extractor_key': 'BiliBili',
+        'title': v.get('title') or bvid, 'webpage_url': f'https://www.bilibili.com/video/{bvid}',
+        'ext': 'mp4', 'formats': formats,
+        'uploader': owner.get('name') or '', 'uploader_id': str(owner.get('mid') or ''),
+        'timestamp': pubdate,
+        'upload_date': _dt.datetime.utcfromtimestamp(pubdate + 28800).strftime('%Y%m%d') if pubdate else '',
+        'description': v.get('desc') or '', 'thumbnail': v.get('pic') or '',
+        'duration': v.get('duration') or 0,
+        'view_count': (v.get('stat') or {}).get('view'),
+        'like_count': (v.get('stat') or {}).get('like'),
+        'categories': [v.get('tname')] if v.get('tname') else [],
+        'tags': [], 'playlist': (v.get('title') or bvid), 'playlist_index': page,
+    }
+    return info, [f'{bvid}_p{i}' for i in range(1, len(pages) + 1)] if len(pages) > 1 else [bvid]
+
+
+def _download_bili_via_api(src, out, platform, fmt, archive, log_fn=None):
+    """B站网页 412 风控时的降级下载：全走 api.bilibili.com 枚举 + playurl，
+    用 --load-info-json 让 yt-dlp 仅下载/合并媒体，不访问 www.bilibili.com 网页。
+    返回 (成功数, 失败数)。
+    """
+    import re as _re_da
+    url = normalize_source_url(src)
+    try:
+        enum = _bili_enum_via_api(src, url)
+    except Exception:
+        enum = None
+    if not enum:
+        return (0, 1)
+    archived = set()
+    try:
+        for ln in Path(archive).read_text(encoding='utf-8').splitlines():
+            toks = ln.split()
+            if len(toks) >= 2:
+                archived.add(toks[-1])
+    except Exception:
+        pass
+    tpl = (SETTINGS.get('page_name') or '{{pubtime}}-{{bvid}}').strip()
+    if str(src.get('type') or '') == 'collection':
+        tpl = (SETTINGS.get('collection_unified_name') or 'S01E{{episode_pad}} - {{title}}').strip()
+        tpl = tpl.replace('{{#if is_multi_page}}P{{pid_pad}}{{/if}}', '')
+    ok = 0
+    fail = 0
+    for idx, (_k, bvid) in enumerate(enum, 1):
+        if not _re_da.match(r'^BV[0-9A-Za-z]{10}$', str(bvid)):
+            continue
+        if bvid in archived:
+            continue
+        try:
+            info, _ = _api_info_for_bvid(bvid, 1)
+            _base = tpl.replace('{{pubtime}}', info.get('upload_date') or '').replace('{{bvid}}', bvid)
+            _base = _base.replace('{{upper_name}}', info.get('uploader') or '').replace('{{title}}', info.get('title') or '')
+            _base = _base.replace('{{episode_pad}}', '%02d' % idx).replace('{{episode}}', str(idx))
+            _base = _re_da.sub(r'[\\/:*?"<>|]', '_', _base).strip() or bvid
+            _b = str(SETTINGS.get('page_name') or '{{pubtime}}-{{bvid}}').strip()
+            # 合集命名时 season/episode 目录层级由 out_tpl 决定，这里只给文件名基名
+            _ifile = WORKDIR / f'api_info_{bvid}.json'
+            _ifile.write_text(json.dumps(info, ensure_ascii=False), encoding='utf-8')
+            cmd = ['yt-dlp', '--no-warnings', '--load-info-json', str(_ifile), '-f', fmt,
+                   '-o', str(out / (info.get('uploader') or 'B站') / (_base + '.%(ext)s'))]
+            if SETTINGS.get('ffmpeg_path'):
+                cmd += ['--ffmpeg-location', str(SETTINGS['ffmpeg_path'])]
+            else:
+                _ffp = _resolve_ffmpeg(False)
+                if _ffp:
+                    cmd += ['--ffmpeg-location', _ffp]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=int(SETTINGS.get('timeout') or 900))
+            if r.returncode != 0:
+                fail += 1
+                log(f'API降级下载失败 {bvid}: {(r.stderr or "")[-180:]}')
+            else:
+                ok += 1
+                with open(archive, 'a', encoding='utf-8') as f:
+                    f.write(f'BiliBili {bvid}\n')
+            try:
+                _ifile.unlink()
+            except Exception:
+                pass
+        except Exception as e:
+            fail += 1
+            log(f'API降级下载异常 {bvid}: {str(e)[:120]}')
+    return (ok, fail)
+
+
 def _regen_missing_episode_assets(cloud):
     """一次性补齐 S01E01/S01E02 这类只有 mp4、缺 nfo/ass/fanart 的附属文件。
     从 D1 synced_items + B站 view API 取元数据，不重下视频。"""
@@ -6113,6 +6240,11 @@ def main():
                     _err = (_r.stderr or '')[-3000:]
                     _out = (_r.stdout or '')[-500:]
                     log('yt-dlp 失败: ' + (_err or _out))
+                    if platform == 'B站' and '412' in (_err or _out):
+                        log('检测到 B站网页 412 风控，切换 API 降级下载（不访问 www.bilibili.com 网页）')
+                        _ok, _fl = _download_bili_via_api(src, out, platform, fmt, archive)
+                        log(f'API 降级下载完成: 成功 {_ok}, 失败 {_fl}')
+                        return _ok
                     raise RuntimeError('yt-dlp exit %d' % _r.returncode)
             # 先剔除 yt-dlp 的 playlist 级元数据（非视频，避免被当视频生成/上传）
             try:

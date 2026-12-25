@@ -688,7 +688,7 @@ function svRender(){
     const on=st.sel.has(v.bvid);
     return '<label class="svcard" style="display:flex;gap:8px;padding:8px;border:1px solid '+(on?'var(--accent)':'var(--border)')+';border-radius:8px;cursor:pointer;background:'+(on?'var(--accent-soft,rgba(0,0,0,.04))':'transparent')+'">'+
       '<input type="checkbox" class="svcheck" value="'+esc(v.bvid)+'" '+(on?'checked':'')+' onchange="svToggle(this.value,this.checked)" style="width:auto;align-self:flex-start">'+
-      (v.cover?'<img src="'+esc(coverImg(v.cover))+'" style="width:96px;height:60px;object-fit:cover;border-radius:4px;flex-shrink:0" loading="lazy">':'')+
+      (v.cover?coverImg(v.cover,'','width:96px;height:60px;object-fit:cover;border-radius:4px;flex-shrink:0'):'')+
       '<div style="min-width:0;flex:1"><div style="font-size:13px;font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">'+esc(v.title||'-')+'</div>'+
       '<div class="muted" style="font-size:11px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden">'+esc(v.description||'无简介')+'</div>'+
       '<div class="muted" style="font-size:11px;margin-top:4px">🎬 '+fmt(v.play)+' · 💬 '+fmt(v.danmaku)+' · 📅 '+fmtDate(v.pubdate||v.created)+' · '+esc(v.bvid)+'</div></div></label>'

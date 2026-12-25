@@ -1629,13 +1629,15 @@ def generate_nfo_and_covers(local_dir, src=None):
         _enrich_favorite_time(src, infos)
     except Exception:
         pass
+    # 合集元数据（原版来自 seasons_series_list 接口，与视频元数据分开）
+    _cm = _fetch_collection_meta(src) if str(src.get('type') or '') == 'collection' else {}
     # 剧集结构判定对齐原版：由视频自身上下文决定，普通视频列表(含稍后再看)用 movie.nfo
     series = _nfo.should_use_series(src, infos, SETTINGS)
     if SETTINGS.get('nfo_enabled', True):
         if series and infos:
             # 合集/番剧：写剧集级 NFO + 每集 episode.nfo
             try:
-                _nfo.write_series_nfos(local_dir, src, infos, cfg)
+                _nfo.write_series_nfos(local_dir, src, infos, cfg, col_meta=_cm)
             except Exception as e:
                 warn_msg = f'分季NFO生成失败: {e}'
                 log(warn_msg)
@@ -1747,10 +1749,30 @@ def generate_nfo_and_covers(local_dir, src=None):
                 _write_jpg(vdir / 'poster.jpg', vdir / 'folder.jpg')
     # 合集/番剧：tvshow.nfo 所在根目录补 poster/folder + SeasonXX 素材
     if series:
+        _col_img = None
+        _col_thumb = None
+        if _cm:
+            _cd = WORKDIR / 'collection_assets' / str(src.get('id') or '0')
+            _cd.mkdir(parents=True, exist_ok=True)
+            def _dl_col(url, fn):
+                if not url:
+                    return None
+                p = _cd / fn
+                try:
+                    if not p.exists() or p.stat().st_size == 0:
+                        p.write_bytes(_bili_http_get(url, timeout=30).content)
+                    return p if p.stat().st_size > 0 else None
+                except Exception:
+                    return None
+            _col_img = _dl_col(_cm.get('cover'), 'cover.jpg')
+            _col_thumb = _dl_col(_cm.get('horizontal_cover'), 'horizontal.jpg')
         for _tn in local_dir.rglob('tvshow.nfo'):
             _root = _tn.parent
             _ps = [p for p in _root.rglob('poster.jpg') if p.parent != _root]
-            if _ps:
+            if _cm and _col_img:
+                _write_jpg(_col_img, _root / 'poster.jpg', '400:600')
+                _write_jpg(_col_img, _root / 'folder.jpg')
+            elif _ps:
                 _write_jpg(_ps[0], _root / 'poster.jpg')
                 _write_jpg(_ps[0], _root / 'folder.jpg')
             _seasons = {}
@@ -1768,13 +1790,17 @@ def generate_nfo_and_covers(local_dir, src=None):
                     try:
                         _f0, _ = _items[0]
                         _b0 = _f0.name[:-len('.info.json')]
-                        _img = _f0.parent / (_b0 + '-fanart.jpg')
-                        if not _img.exists():
-                            _img = _f0.parent / (_b0 + '-thumb.jpg')
-                        if _img.exists():
-                            _write_jpg(_img, _root / ('Season%02d-thumb.jpg' % _sn))
-                            _write_jpg(_img, _root / ('Season%02d-fanart.jpg' % _sn))
-                            _write_jpg(_img, _root / ('Season%02d-poster.jpg' % _sn), '400:600')
+                        _fallback = _f0.parent / (_b0 + '-fanart.jpg')
+                        if not _fallback.exists():
+                            _fallback = _f0.parent / (_b0 + '-thumb.jpg')
+                        # 原版：thumb 用横版封面，fanart/poster 用合集竖版封面
+                        _thumb_src = _col_thumb or _col_img or _fallback
+                        _fanart_src = _col_img or _fallback
+                        if _thumb_src and _thumb_src.exists():
+                            _write_jpg(_thumb_src, _root / ('Season%02d-thumb.jpg' % _sn))
+                        if _fanart_src and _fanart_src.exists():
+                            _write_jpg(_fanart_src, _root / ('Season%02d-fanart.jpg' % _sn))
+                            _write_jpg(_fanart_src, _root / ('Season%02d-poster.jpg' % _sn), '400:600')
                     except Exception:
                         pass
 
@@ -2176,6 +2202,81 @@ _BILI_VIEW_CACHE = {}
 
 
 _BILI_SIGN_CACHE = {}
+
+
+_COLLECTION_META_CACHE = {}
+
+
+def _fetch_collection_meta(src):
+    """对齐原版 workflow.rs:107 fetch_collection_cover_url + client.rs:933 get_user_collections：
+    调 /x/polymer/web-space/seasons_series_list?mid=<mid>&page_num=1&page_size=30&web_location=333.1387，
+    按 meta.season_id / meta.series_id 匹配，返回
+    {name, cover, horizontal_cover, square_cover, description, total, ptime, link, mid, sid, type}。
+    失败返回 {}（由调用方回退首视频信息）。
+    """
+    import re as _re_cm
+    src = src or {}
+    if str(src.get('type') or '') != 'collection':
+        return {}
+    sid_raw = str(src.get('source_id') or '')
+    m = _re_cm.search(r'space\.bilibili\.com/(\d+)/lists/(\d+)', sid_raw) or _re_cm.match(r'^(\d+):(\d+)$', sid_raw)
+    if m:
+        mid, sid = m.group(1), m.group(2)
+    else:
+        mid, sid = '', _re_cm.search(r'(\d+)$', sid_raw).group(1) if _re_cm.search(r'(\d+)$', sid_raw) else ''
+    if not sid:
+        return {}
+    key = (mid, sid)
+    if key in _COLLECTION_META_CACHE:
+        return _COLLECTION_META_CACHE[key]
+    meta = {'mid': mid, 'sid': sid, 'type': str(src.get('collection_type') or 'season')}
+    try:
+        if mid:
+            # 原版 client.rs:895 降级：page_size 30 可能 -400，依次 20/10
+            for ps in (30, 20, 10):
+                found = None
+                for page in range(1, 6):
+                    u = _wbi_signed_url('/x/polymer/web-space/seasons_series_list', {
+                        'mid': mid, 'page_num': page, 'page_size': ps, 'web_location': '333.1387',
+                    })
+                    try:
+                        j = _bili_http_get(u, timeout=20).json()
+                    except Exception:
+                        break
+                    if j.get('code') != 0:
+                        break
+                    d = j.get('data') or {}
+                    il = d.get('items_lists') or {}
+                    for grp, ctype in ((il.get('seasons_list') or [], 'season'), (il.get('series_list') or [], 'series')):
+                        for it in grp:
+                            mm = it.get('meta') or {}
+                            if str(mm.get('season_id') or '') == sid or str(mm.get('series_id') or '') == sid:
+                                found = (mm, it, ctype)
+                                break
+                        if found:
+                            break
+                    if found:
+                        break
+                    if not (il.get('seasons_list') or il.get('series_list')):
+                        break
+                if found:
+                    mm, it, ctype = found
+                    meta['name'] = str(mm.get('name') or '').strip()
+                    meta['description'] = str(mm.get('description') or '').strip()
+                    meta['total'] = int(mm.get('total') or 0)
+                    meta['ptime'] = int(mm.get('ptime') or 0)
+                    meta['type'] = ctype
+                    # 原版优先级：根级 cover > meta.cover > meta.square_cover > meta.horizontal_cover
+                    meta['cover'] = str(it.get('cover') or mm.get('cover') or mm.get('square_cover') or mm.get('horizontal_cover') or '').strip()
+                    meta['horizontal_cover'] = str(mm.get('horizontal_cover') or it.get('horizontal_cover') or '').strip()
+                    meta['square_cover'] = str(mm.get('square_cover') or '').strip()
+                    break
+    except Exception as e:
+        log(f'合集元数据获取失败({src.get("name")}): {str(e)[:100]}')
+    meta['link'] = (f'https://space.bilibili.com/{mid}/lists/{sid}?type={meta["type"]}'
+                    if mid else f'https://space.bilibili.com/lists/{sid}?type={meta["type"]}')
+    _COLLECTION_META_CACHE[key] = meta
+    return meta
 
 
 def _get_uploader_sign(mid):
@@ -4711,11 +4812,14 @@ def _regen_existing_nfos(cloud):
                 pass
         first = infos.get(order[0]) if order else {}
         _src_cnt = 0
-        show_name = str(src.get('name') or '')
+        _cm = _fetch_collection_meta(src) if stype == 'collection' else {}
+        show_name = _cm.get('name') or str(src.get('name') or '')
         uploader = _nfo._clean(first.get('uploader') or '')
         face = first.get('uploader_face') or ''
         uid = str(first.get('uploader_id') or '')
-        poster = first.get('thumbnail') or ''
+        poster = _cm.get('cover') or first.get('thumbnail') or ''
+        _col_uid = _cm.get('link') or str(first.get('id') or '')
+        _col_total = _cm.get('total') or len(infos)
         for r in rows:
             fname = str(r.get('file_name') or '')
             low = fname.lower()
@@ -4726,12 +4830,12 @@ def _regen_existing_nfos(cloud):
                 if low == 'tvshow.nfo':
                     content = _nfo.tvshow_nfo(show_name, uploader, first.get('uploader_sign') or '',
                                               _nfo._aired_dt(first, cfg), poster, poster, cfg, face, uid,
-                                              total_seasons=1, total_episodes=len(infos),
-                                              bvid=str(first.get('id') or ''))
+                                              total_seasons=1, total_episodes=_col_total,
+                                              bvid=_col_uid)
                 elif low == 'season.nfo':
                     content = _nfo.season_nfo(show_name, 1, first.get('description') or '',
-                                              _nfo._aired_dt(first, cfg), cfg, total_episodes=len(infos),
-                                              bvid=str(first.get('id') or ''), uploader=uploader,
+                                              _nfo._aired_dt(first, cfg), cfg, total_episodes=_col_total,
+                                              bvid=_col_uid, uploader=uploader,
                                               uploader_face=face, uploader_id=uid,
                                               poster_url=poster, fanart_url=poster, genres=_nfo._genres(first, cfg))
                 else:

@@ -425,7 +425,7 @@ def should_use_series(src, infos, cfg=None):
     return False
 
 
-def write_series_nfos(series_root, src, infos, cfg=None):
+def write_series_nfos(series_root, src, infos, cfg=None, col_meta=None):
     """为合集/番剧源写 tvshow.nfo + season.nfo + 每集 episode.nfo。
     季/集优先取 yt-dlp 的 season_number/episode_number，并按 *_use_season_structure 判断结构。
     """
@@ -473,12 +473,16 @@ def write_series_nfos(series_root, src, infos, cfg=None):
             _seen[t[2]] = max(_seen.get(t[2], 0), t[3])
 
     first = infos[0][1] if infos else {}
-    show_name = first.get('series') or src.get('name') or '合集'
+    cm = col_meta or {}
+    show_name = cm.get('name') or first.get('series') or src.get('name') or '合集'
     uploader = first.get('uploader') or first.get('channel') or ''
-    intro = first.get('description') or ''
+    # 原版 collection tvshow plot 用 UP主签名，season plot 用视频简介
+    intro = first.get('uploader_sign') or ''
     uploaded = first.get('upload_date') or ''
-    poster = first.get('thumbnail') or ''
-    fanart = ''
+    poster = cm.get('cover') or first.get('thumbnail') or ''
+    fanart = poster
+    total_eps = cm.get('total') or len(entries)
+    col_uid = cm.get('link') or ''
 
     if use_season and entries:
         try:
@@ -501,7 +505,7 @@ def write_series_nfos(series_root, src, infos, cfg=None):
         seasons.setdefault(season, []).append((jf, info, ep))
     show_root.mkdir(parents=True, exist_ok=True)
     (show_root / 'tvshow.nfo').write_text(
-        tvshow_nfo(show_name, uploader, first.get('uploader_sign') or '', _aired_dt(first, cfg), poster, poster, cfg, first.get('uploader_face') or '', str(first.get('uploader_id') or ''), first.get('rating_score') or '', first.get('view_count') or '', first.get('like_count') or '', total_seasons=len(seasons), total_episodes=len(entries), bvid=str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or '')), encoding='utf-8')
+        tvshow_nfo(show_name, uploader, first.get('uploader_sign') or '', _aired_dt(first, cfg), poster, poster, cfg, first.get('uploader_face') or '', str(first.get('uploader_id') or ''), first.get('rating_score') or '', first.get('view_count') or '', first.get('like_count') or '', total_seasons=len(seasons), total_episodes=total_eps, bvid=col_uid or str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or '')), encoding='utf-8')
     for season, eps in sorted(seasons.items()):
         sdir = eps[0][0].parent if use_season else series_root
         sdir.mkdir(parents=True, exist_ok=True)
@@ -513,7 +517,7 @@ def write_series_nfos(series_root, src, infos, cfg=None):
         # 原版：season.nfo 只在 Season 文件夹结构下生成；平铺模式只有 tvshow.nfo + 每集 nfo
         if use_season:
             (sdir / 'season.nfo').write_text(
-                season_nfo(show_name, season, intro, _aired_dt(first, cfg), cfg, _srate, total_episodes=len(eps), bvid=str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or ''), uploader=uploader, uploader_face=first.get('uploader_face') or '', uploader_id=str(first.get('uploader_id') or ''), poster_url=poster, fanart_url=poster, genres=_genres(first, cfg)), encoding='utf-8')
+                season_nfo(show_name, season, first.get('description') or '', _aired_dt(first, cfg), cfg, _srate, total_episodes=total_eps, bvid=col_uid or str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or ''), uploader=uploader, uploader_face=first.get('uploader_face') or '', uploader_id=str(first.get('uploader_id') or ''), poster_url=poster, fanart_url=poster, genres=_genres(first, cfg)), encoding='utf-8')
         for jf, info, ep in sorted(eps, key=lambda x: x[2]):
             ep_path = Path(str(jf).replace('.info.json', '.nfo'))
             ep_path.write_text(episode_nfo(info, season, ep, cfg), encoding='utf-8')

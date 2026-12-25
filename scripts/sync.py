@@ -5117,10 +5117,12 @@ def _download_bili_via_api(src, out, platform, fmt, archive, log_fn=None):
                 archived.add(toks[-1])
     except Exception:
         pass
-    tpl = (SETTINGS.get('page_name') or '{{pubtime}}-{{bvid}}').strip()
+    _vtpl = (SETTINGS.get('video_name') or '{{upper_name}}/{{title}}').strip()
+    _ptpl = (SETTINGS.get('page_name') or '{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}').strip()
     if str(src.get('type') or '') == 'collection':
-        tpl = (SETTINGS.get('collection_unified_name') or 'S01E{{episode_pad}} - {{title}}').strip()
-        tpl = tpl.replace('{{#if is_multi_page}}P{{pid_pad}}{{/if}}', '')
+        _vtpl = (SETTINGS.get('collection_unified_name') or 'S01E{{episode_pad}} - {{title}}').strip()
+        _ptpl = ''
+        _vtpl = _vtpl.replace('{{#if is_multi_page}}P{{pid_pad}}{{/if}}', '')
     ok = 0
     fail = 0
     for idx, (_k, bvid) in enumerate(enum, 1):
@@ -5130,16 +5132,14 @@ def _download_bili_via_api(src, out, platform, fmt, archive, log_fn=None):
             continue
         try:
             info, _ = _api_info_for_bvid(bvid, 1)
-            _base = tpl.replace('{{pubtime}}', info.get('upload_date') or '').replace('{{bvid}}', bvid)
-            _base = _base.replace('{{upper_name}}', info.get('uploader') or '').replace('{{title}}', info.get('title') or '')
-            _base = _base.replace('{{episode_pad}}', '%02d' % idx).replace('{{episode}}', str(idx))
-            _base = _re_da.sub(r'[\\/:*?"<>|]', '_', _base).strip() or bvid
-            _b = str(SETTINGS.get('page_name') or '{{pubtime}}-{{bvid}}').strip()
-            # 合集命名时 season/episode 目录层级由 out_tpl 决定，这里只给文件名基名
+            _itpl = _vtpl if str(src.get('type') or '') == 'collection' else (_vtpl + '/' + _ptpl)
+            if str(src.get('type') or '') == 'collection':
+                _itpl = _itpl.replace('{{episode_pad}}', '%02d' % idx).replace('{{episode}}', str(idx))
+            _out_tpl = template_to_ytdlp(_itpl)
             _ifile = WORKDIR / f'api_info_{bvid}.json'
             _ifile.write_text(json.dumps(info, ensure_ascii=False), encoding='utf-8')
             cmd = ['yt-dlp', '--no-warnings', '--load-info-json', str(_ifile), '-f', fmt,
-                   '-o', str(out / (info.get('uploader') or 'B站') / (_base + '.%(ext)s'))]
+                   '-o', str(out / _out_tpl)]
             if SETTINGS.get('ffmpeg_path'):
                 cmd += ['--ffmpeg-location', str(SETTINGS['ffmpeg_path'])]
             else:

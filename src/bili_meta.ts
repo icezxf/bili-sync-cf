@@ -344,7 +344,14 @@ export async function getUserVideosPage(mid: string, cookie = '', page = 1, page
   if (!j) throw new Error('获取投稿视频失败（B站接口可能要求登录或风控）');
   const vlist = j?.data?.list?.vlist || [];
   const total = Number(j?.data?.page?.count || 0);
-  return { list: vlist.map((v: any) => ({ bvid: v.bvid || '', title: v.title || '', cover: v.pic || '', created: v.created || 0, length: v.length || '', play: v.play || 0 })), total };
+  return {
+    list: vlist.map((v: any) => ({
+      bvid: v.bvid || '', title: v.title || '', cover: v.pic || '',
+      description: v.description || '', created: v.created || 0, pubdate: v.created || 0,
+      length: v.length || '', play: v.play || 0, danmaku: v.video_review || 0,
+    })),
+    total,
+  };
 }
 
 export async function getUserVideos(mid: string, cookie = '', keyword = ''): Promise<any[]> {

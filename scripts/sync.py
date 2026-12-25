@@ -36,6 +36,42 @@ _SYNC_WRITE_FAILURES = [0]  # D1 写回失败计数，供 report 判定任务成
 _SYNC_ITEMS_COLS_READY = False
 _AUTO_SUBSCRIBE_COL_READY = False
 
+class _BiliRateLimiter:
+    """对齐原版 BiliClient RateLimiter：默认每 250ms 最多 4 次请求（config/item.rs:203）。
+    线程安全，供所有 _bili_http_get 调用共享，避免并发源/元数据枚举瞬间打爆 B站触发 412。
+    """
+    def __init__(self, limit, duration_ms):
+        self.limit = max(1, int(limit))
+        self.duration = max(1, int(duration_ms)) / 1000.0
+        self._ts = []
+        self._lock = __import__('threading').Lock()
+
+    def acquire(self):
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                self._ts = [t for t in self._ts if now - t < self.duration]
+                if len(self._ts) < self.limit:
+                    self._ts.append(now)
+                    return
+                wait = self.duration - (now - self._ts[0])
+            time.sleep(max(0.001, wait))
+
+
+def _make_bili_limiter():
+    try:
+        rl = str(SETTINGS.get('rate_limit') or '').strip()
+        rd = str(SETTINGS.get('rate_duration') or '').strip()
+        if rl.isdigit() and rd.isdigit() and int(rl) > 0 and int(rd) > 0:
+            return _BiliRateLimiter(int(rl), int(rd))
+    except Exception:
+        pass
+    return _BiliRateLimiter(4, 250)  # 原版默认
+
+
+_BILI_LIMITER = _make_bili_limiter()
+
+
 def log(msg):
     line = str(msg)
     LOG_LINES.append(line)
@@ -1998,7 +2034,7 @@ _CHARGE_CACHE = {}
 
 
 def _bili_http_get(url, timeout=20):
-    """用当前 Cookie/代理请求 B站 API。"""
+    """用当前 Cookie/代理请求 B站 API；全局令牌桶限流（对齐原版 4 req/250ms）+ 412 退避重试。"""
     if requests is None:
         raise RuntimeError('requests 未安装')
     hd = {
@@ -2008,7 +2044,20 @@ def _bili_http_get(url, timeout=20):
     ck = bili_cookie_str()
     if ck:
         hd['Cookie'] = ck
-    return requests.get(url, headers=hd, timeout=timeout)
+    last = None
+    for _att in range(1, 4):
+        _BILI_LIMITER.acquire()
+        try:
+            r = requests.get(url, headers=hd, timeout=timeout)
+            if r.status_code == 412:
+                last = RuntimeError('B站 412 风控')
+                time.sleep(3 * _att)
+                continue
+            return r
+        except Exception as _e:
+            last = _e
+            time.sleep(2 * _att)
+    raise last or RuntimeError('B站请求失败')
 
 
 def _wbi_signed_url(path, params):
@@ -6589,6 +6638,12 @@ def main():
             except Exception:
                 pass
             if not _first_source:
+                try:
+                    _sdelay = float(SETTINGS.get('source_delay_seconds', 2) or 0)
+                    if _sdelay > 0:
+                        time.sleep(_sdelay)
+                except Exception:
+                    pass
                 try:
                     _dk = 'submission_source_delay' if _src.get('type') == 'submission' else 'source_delay'
                     _delay = min(float(SETTINGS.get(_dk) or SETTINGS.get(_dk + '_seconds') or (5 if _dk == 'submission_source_delay' else 2)), 600.0)

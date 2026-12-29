@@ -102,16 +102,17 @@ def sign(body, ts, rnd):
 
 
 def _note_upload_bytes(nbytes):
-    """记录本轮已上传字节数；持续低速(<100KB/s)则标记 slow_abort 快速失败本轮剩余上传。"""
+    """记录已上传字节；只有持续 <20KB/s 超过 20 分钟（真卡死）才标记 slow_abort。
+    50~90KB/s 属于慢但可用，允许继续传完，避免误伤正常上传。"""
     try:
         if Cloud139._up_t0 is None:
             Cloud139._up_t0 = time.time()
         Cloud139._up_bytes += int(nbytes or 0)
         _el = time.time() - Cloud139._up_t0
-        if _el >= 600 and Cloud139._up_bytes >= 8 * 1024 * 1024:
-            if Cloud139._up_bytes / _el < 100 * 1024:
+        if _el >= 1200 and Cloud139._up_bytes >= 4 * 1024 * 1024:
+            if Cloud139._up_bytes / _el < 20 * 1024:
                 if not Cloud139._slow_abort:
-                    log(f'上传速度过低({Cloud139._up_bytes / _el / 1024:.0f}KB/s)，本轮放弃剩余上传等下一轮')
+                    log(f'上传几乎停滞({Cloud139._up_bytes / _el / 1024:.0f}KB/s)，放弃剩余分片等下轮')
                 Cloud139._slow_abort = True
     except Exception:
         pass
@@ -136,7 +137,7 @@ def _relay_url(base, kind, **params):
 
 class Cloud139:
     _relay_only = False  # 本进程内一旦直连不可用就只用 Worker 中转，避免每片等 300s 超时
-    _slow_abort = False  # 本轮上传速度持续低于阈值时放弃剩余上传，避免跑满 6h 被超时取消
+    _slow_abort = False  # 仅当上传几乎停滞(<20KB/s持续20分钟)才放弃剩余分片
     _up_bytes = 0
     _up_t0 = None
 
@@ -388,7 +389,7 @@ class Cloud139:
         for attempt in range(1, _max_attempts + 1):
             try:
                 if Cloud139._slow_abort:
-                    raise RuntimeError('本轮上传速度过低(<100KB/s)，跳过剩余上传等待下轮')
+                    raise RuntimeError('上传几乎停滞(<20KB/s持续20分钟)，跳过剩余分片等待下轮')
                 created = self.call('/file/create', {
                     'parentFileId': dir_id, 'name': name, 'type': 'file', 'contentHash': digest,
                     'contentHashAlgorithm': 'SHA256', 'contentType': 'application/octet-stream',
@@ -426,7 +427,7 @@ class Cloud139:
                 def _do_part(i_pi):
                     i, pi = i_pi
                     if Cloud139._slow_abort:
-                        raise RuntimeError('本轮上传速度过低，跳过剩余上传')
+                        raise RuntimeError('上传几乎停滞，跳过剩余分片')
                     url = pi.get('uploadUrl') or ''
                     if not url:
                         raise RuntimeError(f'分片 {i+1} 无 uploadUrl: {name}')

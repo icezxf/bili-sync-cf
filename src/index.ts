@@ -30,13 +30,25 @@ const PWA_MANIFEST = JSON.stringify({
     { src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
   ],
 });
-const SW_JS = `self.addEventListener('install', function(e){ self.skipWaiting(); });
-self.addEventListener('activate', function(e){ e.waitUntil(self.clients.claim()); });
+const SW_JS = `self.addEventListener('install', function(e){
+  e.waitUntil(caches.open('bili-sync-shell').then(function(c){ return c.add('/'); }).then(function(){ self.skipWaiting(); }));
+});
+self.addEventListener('activate', function(e){
+  e.waitUntil(caches.keys().then(function(keys){ return Promise.all(keys.filter(function(k){ return k !== 'bili-sync-shell'; }).map(function(k){ return caches.delete(k); })); }).then(function(){ return self.clients.claim(); }));
+});
 self.addEventListener('fetch', function(e){
   if (e.request.method !== 'GET') return;
   var u = new URL(e.request.url);
   if (u.pathname.indexOf('/api/') === 0) return;
-  e.respondWith(fetch(e.request).catch(function(){ return caches.match('/'); }));
+  e.respondWith(caches.match('/').then(function(cached){
+    return fetch(e.request).then(function(res){
+      if (res.ok && u.pathname === '/') {
+        var copy = res.clone();
+        caches.open('bili-sync-shell').then(function(c){ return c.put('/', copy); });
+      }
+      return res;
+    }).catch(function(){ return cached; });
+  }));
 });
 `;
 
@@ -228,8 +240,12 @@ export default {
     }
     // ===== 静态页面 =====
     if (path === "/" || path === "/index.html") {
+      const etag = '"' + INDEX_HTML.length.toString(16) + '-' + INDEX_HTML.slice(0, 64).length.toString(16) + '"';
+      if (request.headers.get("If-None-Match") === etag) {
+        return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": "no-cache" } });
+      }
       return new Response(INDEX_HTML, {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache", ETag: etag },
       });
     }
     return new Response("Not Found", { status: 404 });

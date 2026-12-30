@@ -329,7 +329,7 @@ def _season_cn(n):
     return _CN_NUM.get(n, str(n))
 
 
-def season_nfo(show_name, season, intro, uploaded, cfg=None, rating='', total_episodes=None, bvid='', season_id='', media_id='', uploader='', uploader_face='', uploader_id='', poster_url='', fanart_url='', genres=None):
+def season_nfo(show_name, season, intro, uploaded, cfg=None, rating='', total_episodes=None, bvid='', season_id='', media_id='', uploader='', uploader_face='', uploader_id='', poster_url='', fanart_url='', genres=None, suppress_season_label=False):
     """季信息 season.nfo（对齐原版 Season NFO 字段）。"""
     cfg = cfg or {}
     base_name = _clean(show_name).strip()
@@ -340,14 +340,14 @@ def season_nfo(show_name, season, intro, uploaded, cfg=None, rating='', total_ep
         sn = int(season)
     except Exception:
         sn = 1
-    display_title = f'第{_season_cn(sn)}季 {base_name}'
+    display_title = base_name if suppress_season_label else f'第{_season_cn(sn)}季 {base_name}'
     lines = [
         '<?xml version="1.0" encoding="utf-8" standalone="yes"?>',
         '<season>',
         f'  <title>{_x(display_title)}</title>',
         f'  <originaltitle>{_x(base_name)}</originaltitle>',
         f'  <seasonnumber>{sn}</seasonnumber>',
-        f'  <sorttitle>{_x(base_name)} 第{sn:02d}季</sorttitle>',
+        f'  <sorttitle>{_x(base_name if suppress_season_label else base_name + " 第%02d季" % sn)}</sorttitle>',
         f'  <set><name>{_x(base_name)}</name></set>',
         f'  <plot>{_cdata(_clean(intro))}</plot>',
         '  <outline/>',
@@ -482,7 +482,7 @@ def write_series_nfos(series_root, src, infos, cfg=None, col_meta=None):
     poster = cm.get('cover') or first.get('thumbnail') or ''
     fanart = poster
     total_eps = cm.get('total') or len(entries)
-    col_uid = cm.get('link') or ''
+    col_uid = cm.get('link') or ''  # season.nfo 用合集链接；tvshow.nfo 用视频 BV（对齐原版）
 
     if use_season and entries:
         try:
@@ -505,7 +505,7 @@ def write_series_nfos(series_root, src, infos, cfg=None, col_meta=None):
         seasons.setdefault(season, []).append((jf, info, ep))
     show_root.mkdir(parents=True, exist_ok=True)
     (show_root / 'tvshow.nfo').write_text(
-        tvshow_nfo(show_name, uploader, first.get('uploader_sign') or '', _aired_dt(first, cfg), poster, poster, cfg, first.get('uploader_face') or '', str(first.get('uploader_id') or ''), first.get('rating_score') or '', first.get('view_count') or '', first.get('like_count') or '', total_seasons=len(seasons), total_episodes=total_eps, bvid=col_uid or str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or '')), encoding='utf-8')
+        tvshow_nfo(show_name, uploader, first.get('uploader_sign') or '', _aired_dt(first, cfg), poster, poster, cfg, first.get('uploader_face') or '', str(first.get('uploader_id') or ''), first.get('rating_score') or '', first.get('view_count') or '', first.get('like_count') or '', total_seasons=len(seasons), total_episodes=total_eps, bvid=str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or '')), encoding='utf-8')
     for season, eps in sorted(seasons.items()):
         sdir = eps[0][0].parent if use_season else series_root
         sdir.mkdir(parents=True, exist_ok=True)
@@ -517,7 +517,7 @@ def write_series_nfos(series_root, src, infos, cfg=None, col_meta=None):
         # 原版：season.nfo 只在 Season 文件夹结构下生成；平铺模式只有 tvshow.nfo + 每集 nfo
         if use_season:
             (sdir / 'season.nfo').write_text(
-                season_nfo(show_name, season, first.get('description') or '', _aired_dt(first, cfg), cfg, _srate, total_episodes=total_eps, bvid=col_uid or str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or ''), uploader=uploader, uploader_face=first.get('uploader_face') or '', uploader_id=str(first.get('uploader_id') or ''), poster_url=poster, fanart_url=poster, genres=_genres(first, cfg)), encoding='utf-8')
+                season_nfo(show_name, season, first.get('description') or '', _aired_dt(first, cfg), cfg, _srate, total_episodes=total_eps, bvid=col_uid or str(first.get('id') or ''), season_id=str(first.get('season_id') or ''), media_id=str(first.get('media_id') or ''), uploader=uploader, uploader_face=first.get('uploader_face') or '', uploader_id=str(first.get('uploader_id') or ''), poster_url=poster, fanart_url=poster, genres=_genres(first, cfg), suppress_season_label=use_season), encoding='utf-8')
         for jf, info, ep in sorted(eps, key=lambda x: x[2]):
             ep_path = Path(str(jf).replace('.info.json', '.nfo'))
             ep_path.write_text(episode_nfo(info, season, ep, cfg), encoding='utf-8')

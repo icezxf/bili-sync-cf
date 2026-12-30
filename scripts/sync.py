@@ -4983,13 +4983,13 @@ def _regen_existing_nfos(cloud):
                     content = _nfo.tvshow_nfo(show_name, uploader, first.get('uploader_sign') or '',
                                               _nfo._aired_dt(first, cfg), poster, poster, cfg, face, uid,
                                               total_seasons=1, total_episodes=_col_total,
-                                              bvid=_col_uid)
+                                              bvid=str(first.get('id') or ''))
                 elif low == 'season.nfo':
                     content = _nfo.season_nfo(show_name, 1, first.get('description') or '',
                                               _nfo._aired_dt(first, cfg), cfg, total_episodes=_col_total,
                                               bvid=_col_uid, uploader=uploader,
                                               uploader_face=face, uploader_id=uid,
-                                              poster_url=poster, fanart_url=poster, genres=_nfo._genres(first, cfg))
+                                              poster_url=poster, fanart_url=poster, genres=_nfo._genres(first, cfg), suppress_season_label=True)
                 else:
                     info = infos.get(bv)
                     if not info:

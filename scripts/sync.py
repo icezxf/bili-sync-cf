@@ -1748,14 +1748,10 @@ def generate_nfo_and_covers(local_dir, src=None):
                     _thumb_src = _tp
             except Exception:
                 pass
+        # 原版 workflow.rs:8106-8130：每集都有 <base>-thumb.jpg（主下载目标），
+        # <base>-fanart.jpg 从 thumb 复制，poster.jpg 从 fanart 压成 2:3 竖版
+        _write_jpg(_thumb_src, _jf.parent / (_base + '-thumb.jpg'))
         _write_jpg(_src, _jf.parent / (_base + '-fanart.jpg'))
-        # 只有 thumb 源与 fanart 源不同(如番剧竖版封面)时才生成 -thumb.jpg，相同则跳过(冗余)
-        try:
-            _same = (_thumb_src.resolve() == _src.resolve())
-        except Exception:
-            _same = False
-        if not _same:
-            _write_jpg(_thumb_src, _jf.parent / (_base + '-thumb.jpg'))
         # 竖版 poster.jpg：原版把横版 fanart 直接压缩成 2:3(宽=高*2/3, 保持高度)
         _fanart = _jf.parent / (_base + '-fanart.jpg')
         if _fanart.exists():

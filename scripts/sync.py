@@ -1754,6 +1754,8 @@ def generate_nfo_and_covers(local_dir, src=None):
                     _c.unlink()
                 except Exception:
                     pass
+        # Emby 首选与视频同名的 <base>.jpg 作为单集封面（清理原图后写，避免被误删）
+        _write_jpg(_src, _jf.parent / (_base + '.jpg'))
     # 兜底：其他封面图 -> poster/folder（仅合集/番剧）
     if series:
         for c in list(local_dir.rglob('*')):
@@ -1791,6 +1793,12 @@ def generate_nfo_and_covers(local_dir, src=None):
             elif _ps:
                 _write_jpg(_ps[0], _root / 'poster.jpg')
                 _write_jpg(_ps[0], _root / 'folder.jpg')
+            # 原版 workflow.rs:6620：系列根补 Emby 常用背景图别名 fanart.jpg / landscape.jpg
+            for _alias in ('fanart.jpg', 'landscape.jpg'):
+                if not (_root / _alias).exists():
+                    _baseimg = (_root / 'folder.jpg') if (_root / 'folder.jpg').exists() else (_root / 'poster.jpg')
+                    if _baseimg.exists():
+                        _write_jpg(_baseimg, _root / _alias)
             _seasons = {}
             for _jf, _info in infos:
                 try:

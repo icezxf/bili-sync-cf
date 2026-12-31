@@ -1737,20 +1737,9 @@ def generate_nfo_and_covers(local_dir, src=None):
         if not _imgs:
             continue
         _src = _imgs[0]
-        _thumb_src = _src
-        _pc = _info.get('portrait_cover')
-        if _pc and str(_pc).startswith('http'):
-            try:
-                _tp = _jf.parent / (_base + '-thumb.jpg')
-                if not _tp.exists():
-                    _resp = _bili_http_get(str(_pc), timeout=30)
-                    _tp.write_bytes(_resp.content)
-                    _thumb_src = _tp
-            except Exception:
-                pass
-        # 原版 workflow.rs:8106-8130：每集都有 <base>-thumb.jpg（主下载目标），
-        # <base>-fanart.jpg 从 thumb 复制，poster.jpg 从 fanart 压成 2:3 竖版
-        _write_jpg(_thumb_src, _jf.parent / (_base + '-thumb.jpg'))
+        # 原版 workflow.rs:8106-8130 + 8919：每集下载视频横版封面(video.cover)为
+        # <base>-thumb.jpg，再复制为 <base>-fanart.jpg，poster.jpg 从 fanart 压成 2:3 竖版
+        _write_jpg(_src, _jf.parent / (_base + '-thumb.jpg'))
         _write_jpg(_src, _jf.parent / (_base + '-fanart.jpg'))
         # 竖版 poster.jpg：原版把横版 fanart 直接压缩成 2:3(宽=高*2/3, 保持高度)
         _fanart = _jf.parent / (_base + '-fanart.jpg')

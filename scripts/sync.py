@@ -4788,10 +4788,14 @@ def sync_subscribed_sources(cloud, remote_root):
         except Exception as e:
             log(f'订阅自动同步：新增源失败 {s["name"]}: {str(e)[:80]}')
     # 4) 删除已取消订阅的自动源（只处理 auto_subscribe=1）
+    # 安全护栏：B站订阅接口偶发分页/字段波动，单轮只删 1 个；超过 1 个一律不删并告警，
+    # 避免一次 API 抖动把多个合集及云盘文件全清掉。
+    to_remove = [r for key, r in existing.items() if key not in want]
+    if len(to_remove) > 1:
+        log(f'订阅自动同步：检测到 {len(to_remove)} 个源可能取消订阅（{", ".join(str(r.get("name")) for r in to_remove)}），超过单轮删除上限 1，全部跳过以防误删')
+        to_remove = []
     removed = 0
-    for key, r in existing.items():
-        if key in want:
-            continue
+    for r in to_remove:
         try:
             rid = r['id']
             sub_dir = _source_rel_dir(r, platform_of(r))

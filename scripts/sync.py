@@ -1757,9 +1757,7 @@ def generate_nfo_and_covers(local_dir, src=None):
         if _fanart.exists():
             # scale=trunc(ih*2/3):ih 对齐原版(width=height*2/3)
             _write_jpg(_fanart, _jf.parent / 'poster.jpg', 'trunc(ih*2/3):ih')
-        # folder.jpg 仅合集/番剧目录级生成（普通单P视频靠 poster/NFO）
-        if series:
-            _write_jpg(_src, _jf.parent / 'folder.jpg')
+        # 原版 folder.jpg 只放系列根/UP根，不在每集的 Season 目录里生成
         # 清理重复的原图（fanart 已生成即可，thumb 可能跳过）
         if (_jf.parent / (_base + '-fanart.jpg')).exists():
             for _c in _imgs:
@@ -1776,10 +1774,6 @@ def generate_nfo_and_covers(local_dir, src=None):
                 continue
             _write_jpg(c, c.with_name('poster.jpg'), '400:600')
             _write_jpg(c, c.with_name('folder.jpg'))
-        # 含视频目录确保有 folder.jpg
-        for vdir in {f.parent for f in local_dir.rglob('*') if f.suffix.lower() in ('.mp4', '.mkv', '.flv', '.webm')}:
-            if (vdir / 'poster.jpg').exists():
-                _write_jpg(vdir / 'poster.jpg', vdir / 'folder.jpg')
     # 合集/番剧：tvshow.nfo 所在根目录补 poster/folder + SeasonXX 素材
     if series:
         _col_img = None

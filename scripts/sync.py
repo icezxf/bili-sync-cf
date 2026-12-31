@@ -5128,6 +5128,15 @@ def _download_bili_via_api(src, out, platform, fmt, archive, log_fn=None):
             if str(src.get('type') or '') == 'collection':
                 _itpl = _itpl.replace('{{episode_pad}}', '%02d' % idx).replace('{{episode}}', str(idx))
             _out_tpl = template_to_ytdlp(_itpl)
+            # 把 CDN URL 重写走 CF Worker 中转（worker 出口不被 B站 412/403 风控）
+            _wbase = str(SETTINGS.get('worker_url') or '').strip().rstrip('/')
+            _wtoken = str(SETTINGS.get('admin_password') or 'admin123').strip()
+            if _wbase and str(SETTINGS.get('relay_provider') or 'cf').lower() != 'edgeone':
+                import urllib.parse as _up_q
+                for _f in info.get('formats') or []:
+                    _u = str(_f.get('url') or '')
+                    if _u.startswith('http'):
+                        _f['url'] = _wbase + '/api/bili/relay?token=' + _up_q.quote(_wtoken, safe='') + '&url=' + _up_q.quote(_u, safe='')
             _ifile = WORKDIR / f'api_info_{bvid}.json'
             _ifile.write_text(json.dumps(info, ensure_ascii=False), encoding='utf-8')
             cmd = ['yt-dlp', '--no-warnings', '--load-info-json', str(_ifile), '-f', fmt,

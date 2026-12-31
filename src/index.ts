@@ -204,7 +204,7 @@ export default {
         }
       }
       // Cloudflare Actions 中转上传/API：自带 admin_password 鉴权（?token=），跳过全局 Bearer 校验
-      if (path === "/api/cloud/relay-put" || path === "/api/cloud/relay-api") {
+      if (path === "/api/cloud/relay-put" || path === "/api/cloud/relay-api" || path === "/api/bili/relay") {
         try {
           return await handleApi(request, env, path, method, url);
         } catch (e) {
@@ -784,6 +784,35 @@ async function handleApi(request: Request, env: Env, path: string, method: strin
       ).bind(k, JSON.stringify(v), now()).run();
     }
     return json({ success: true });
+  }
+
+  // B站媒体中转：Actions -> Worker -> B站 CDN（解决 GitHub runner 出口被 B站 412/403 风控）
+  // 只放行 B站媒体域名，带 admin_password 鉴权，支持 Range 流式透传。
+  if (path === "/api/bili/relay" && method === "GET") {
+    const token = url.searchParams.get("token") || bearer(request);
+    const pwd = await getPassword(env);
+    if (!token || token !== pwd) return json({ success: false, error: "unauthorized" }, 401);
+    const target = url.searchParams.get("url") || "";
+    try {
+      const u = new URL(target);
+      const hostOk = /(^|\.)(hdslb\.com|bilivideo\.com|biliapi\.net|bilibili\.com)$/i.test(u.hostname);
+      if (u.protocol !== "https:" || !hostOk) return json({ success: false, error: "bad host" }, 400);
+      const headers: Record<string, string> = {
+        "Referer": "https://www.bilibili.com/",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      };
+      const range = request.headers.get("Range");
+      if (range) headers["Range"] = range;
+      const r = await fetch(target, { headers });
+      const outHeaders = new Headers();
+      for (const h of ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag"]) {
+        const v = r.headers.get(h);
+        if (v) outHeaders.set(h, v);
+      }
+      return new Response(r.body, { status: r.status, headers: outHeaders });
+    } catch (e) {
+      return json({ success: false, error: String(e) }, 502);
+    }
   }
 
   // 云盘上传中转：Actions -> Worker -> 139 OSS（解决 GitHub runner 到 139 带宽过低）
